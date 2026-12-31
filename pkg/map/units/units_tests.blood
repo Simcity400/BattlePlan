@@ -287,7 +287,7 @@ priv fn some_standing(unit: map.base.Unit, occupant: u64, part: u32) -> Standing
 }
 test "figures on land grow when they come and shrink when nobody sees them any more" {
     let shown = UnitsShown.new()
-    shown.lands = [some_standing(.Division(1), 1, 0), some_standing(.Division(2), 2, 0)]
+    shown.wanted = [some_standing(.Division(1), 1, 0), some_standing(.Division(2), 2, 0)]
     // One may come in a picture, the other one waits.
     shown.stand_lands(some_picture(false, true, 0.5), 0, 2, 0, 0, 1)
     assert [own.scale for own in shown.figures] == [0.0f32] && shown.grows
@@ -303,7 +303,7 @@ test "figures on land grow when they come and shrink when nobody sees them any m
     assert [(own.identity, own.scale) for own in shown.figures] == [(2u32, 0.25f32)]
     // Who is not in the hour any more is gone at once, and another model comes in place of the old one.
     shown.begin_figures()
-    shown.lands = [Standing { entity: EntityId { at: 5 }, ..some_standing(.Division(2), 2, 0) }]
+    shown.wanted = [Standing { entity: EntityId { at: 5 }, ..some_standing(.Division(2), 2, 0) }]
     shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 1, 1)
     assert shown.figures.len() == 1 && shown.figures[0].standing.entity == EntityId { at: 5 } && shown.figures[0].scale == 1.0f32 && shown.figures[0].identity == 3
     shown.begin_figures()
@@ -393,7 +393,7 @@ test "a new model is counted on the first picture that submits it alongside its 
         let drag = PictureStep { whole: true, ..some_picture(true, true, 0.02) }
         let first = some_standing(.Division(1), 1, 0)
         let second = Standing { entity: EntityId { at: 0 }, ..some_standing(.Division(2), 2, 0) }
-        shown.lands = [first, second]
+        shown.wanted = [first, second]
         shown.places = [stood_alone(first.unit, first.origin), stood_alone(second.unit, second.origin)]
         stock.shelves = [Shelf { place: 0, name: "neighbour", why: "" }]
         let figures: Vec<DrawnFigure> = []
@@ -447,7 +447,7 @@ test "the motion comparison reads the submitted division and the origin of a tur
 
 test "a division and a ship that arrived in a drag have their own animation on release" {
     let shown = UnitsShown.new()
-    shown.lands = [some_standing(.Division(1), 1, 0)]
+    shown.wanted = [some_standing(.Division(1), 1, 0)]
     shown.hulls = [some_hull(1, CAPITAL_SHIPS)]
     shown.formations = [Formation { force: 7, province: 1, kind: 0, hulls: Span { first: 0, count: 1 } }]
     shown.chosen = [0]
@@ -482,12 +482,12 @@ test "a late layer keeps an unread division but loses it on the first picture of
         let (shown, glides, stock) = (UnitsShown.new(), map.reads.routes.Glides.new(), Stock.new())
         stock.shelves = Vec.filled(2, Shelf { place: 0, name: "", why: "" })
         let unit = map.base.Unit.Division(136300787143273)
-        shown.lands = [Standing { province: 4637, ..some_standing(unit, 1, 0) }]
+        shown.wanted = [Standing { province: 4637, ..some_standing(unit, 1, 0) }]
         let stack = map.reads.routes.StackAt { province: 4637, kind: 0, count: 1 }
         shown.places = [StoodAt { stack, ..stood_alone(unit, [0.0f32; 3]) }]
         for tick in 0..5i32 {
             let hour = if tick == 0 { 60817656i32 } else if tick == 4 { 60817658i32 } else { 60817657i32 }
-            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() * 0.04f32, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() * 0.04f32, hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
             shown.follow(mut glides, { units, mut glides =>
                 assert units.len() == 1 && units[0] == unit
                 if tick == 0 || tick == 4 { glides.follow(unit, hour, 4637, 0, .None, [0.0f32; 3], .None, .None, 4096.0) }
@@ -518,7 +518,7 @@ test "a figure and its counter are at one place and go evenly, whichever layer i
                 for tick in 0..60i32 {
                     let (hour, behind) = (hour_at(tick), std.num.max(clock_at(tick) - 1.0, 100.0))
                     let head = map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }
-                    glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+                    glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
                     if !glides.knows(unit, hour) { glides.follow(unit, hour, hour.to_u32(), 0, .None, place_at(hour, goes_once), .None, .None, 4096.0) }
                     shown.places = [stood_alone(unit, place_at(hour_at(tick - figures), goes_once))]
                     shown.glide(mut glides)
@@ -548,7 +548,7 @@ test "the figure of a stack stays with the divisions that stay, however late its
             for tick in 0..60i32 {
                 let (hour, behind) = (hour_at(tick), std.num.max(clock_at(tick) - 1.0, 100.0))
                 let head = map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }
-                glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+                glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
                 let of = hour_at(tick - late)
                 let (is_split, goal) = (of >= 107 && goes_in != 107, if goes_in == 107 { 2u32 } else { 3 })
                 let figure: map.base.Unit = .Division(if is_split { 2 } else { 1 })
@@ -569,6 +569,7 @@ test "the figure of a stack stays with the divisions that stay, however late its
                         glides.follow(unit, hour, if !goes { 1 } else if unit == .Division(1) { 2 } else { goal }, 0, .None, [if goes { 10.0f32 } else { 0.0f32 }, 0.0, 0.0], .None, .None, 4096.0)
                     }
                 })
+                shown.keep_coming(mut glides)
                 shown.glide(mut glides)
                 let at = if shown.glide_of(figure) is .Some(own) { own.at[0] } else if of < goes_in { 0.0f32 } else { 10.0f32 }
                 assert at - last >= -0.001f32 && at - last < 4.01f32 && (goes_in < 110 || at == 0.0f32)
@@ -584,6 +585,52 @@ test "the figure of a stack stays with the divisions that stay, however late its
     }
 }
 
+priv fn placed_at(x: f32, province: u32, unit: map.base.Unit, count: u32) -> UnitPlace { UnitPlace { unit, position: map.reads.routes.Position.still([x, 0.0, 0.0]), rotation: 0.0, scale: 1.0, stack: map.reads.routes.StackAt { province, kind: 0, count }, first: 0 } }
+priv fn stands_at(x: f32, province: u32, unit: map.base.Unit) -> Standing {
+    let own = some_standing(unit, 1, 0)
+    own.province = province
+    own.instance.position = [x, 0.0, 0.0]
+    own
+}
+
+test "the figure of a newcomer walks in to the end, and the one of those who stand there stays until then" {
+    provide { sys.maths.C } {
+        // 1 goes in hour 107 from 0 to where 2 stands at 10. From then on the layer has one stack of both and names 1.
+        for late in [0i32, 1, 3] {
+            let (shown, glides, stock, built, both): (UnitsShown, map.reads.routes.Glides, Stock, i32, u32) = (UnitsShown.new(), map.reads.routes.Glides.new(), Stock.new(), 0, 0)
+            stock.shelves = Vec.filled(2, Shelf { place: 0, name: "", why: "" })
+            let (one, two) = (map.base.Unit.Division(1), map.base.Unit.Division(2))
+            for tick in 0..40i32 {
+                let (hour, behind, of) = (hour_at(tick), std.num.max(clock_at(tick) - 1.0, 100.0), hour_at(tick - late))
+                glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head: map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+                if built != of {
+                    built = of
+                    if of < 107 { shown.take([stands_at(0.0, 1, one), stands_at(10.0, 2, two)], [placed_at(0.0, 1, one, 1), placed_at(10.0, 2, two, 1)], [], .None, false) } else { shown.take([stands_at(10.0, 2, one)], [placed_at(10.0, 2, one, 2)], [one, two], .None, false) }
+                }
+                shown.follow(mut glides, { units, mut glides =>
+                    for unit in units { if !glides.knows(unit, hour) {
+                        let is_there = unit == two || hour >= 107
+                        glides.follow(unit, hour, if is_there { 2 } else { 1 }, 0, .None, [if is_there { 10.0f32 } else { 0.0f32 }, 0.0, 0.0], .None, .None, 4096.0)
+                    } }
+                })
+                shown.begin_figures()
+                shown.keep_coming(mut glides)
+                let split = shown.wanted.view_of().partition_point({ own => own.province < 2 })
+                let old = shown.before.view_of().partition_point({ own => own.standing.province < 2 })
+                shown.stand_lands(some_picture(true, true, 0.02), 0, split, 0, old, 9)
+                shown.stand_lands(some_picture(true, true, 0.02), split, shown.wanted.len(), old, shown.before.len(), 9)
+                shown.glide(mut glides)
+                shown.place(stock, false)
+                let there = [own.instance.position[0] for own in shown.placed]
+                let way = ((behind - 106.0) * 10.0).clamp(0.0, 10.0).to_f32()
+                if behind < 107.0 { assert there.len() == 2 && there.any({ x => x == 10.0f32 }) && there.any({ x => (x - way).abs() < 0.01f32 }) } else { assert there.any({ x => x == 10.0f32 }) && there.all({ x => x == 10.0f32 }) }
+                if of >= 107 && behind < 107.0 { both += 1 }
+            }
+            assert late == 3 || both > 0
+        }
+    }
+}
+
 test "a counter goes into a port and out of it without a leap" {
     provide { sys.maths.C } {
         let (glides, unit) = (map.reads.routes.Glides.new(), map.base.Unit.TaskForce(9))
@@ -592,7 +639,7 @@ test "a counter goes into a port and out of it without a leap" {
         for tick in 0..60i32 {
             let (hour, behind) = (hour_at(tick), std.num.max(clock_at(tick) - 1.0, 100.0))
             let head = map.reads.routes.Head { hour: behind.to_i32(), fraction: (behind - behind.floor()).to_f32() }
-            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, clock_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
+            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32() / 60.0f32, hour, head, game_speed: .Some(4), speeds: [1.0, 1.0], still: false, starts: tick == 0 })
             let stands: f32 = if hour < 105 { 0.0 } else if hour < 112 { 10.0 } else { 20.0 }
             let is_in_port = hour >= 105 && hour < 112
             if !glides.knows(unit, hour) { glides.follow(unit, hour, stands.to_u32(), 0, .None, [stands, 0.0, 0.0], if is_in_port { .Some([13.0f32, 0.0f32, 0.0f32]) } else { .None }, .None, 4096.0) }
@@ -613,7 +660,7 @@ test "where nothing glides a figure and its counter stand at the hour" {
         let (shown, glides, unit) = (UnitsShown.new(), map.reads.routes.Glides.new(), map.base.Unit.Division(9))
         for tick in 0..4i32 {
             let hour = 100 + (if tick < 3 { std.num.min(tick, 1) } else { 2 })
-            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32(), hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, clock_speed: if tick == 3 { .None } else { .Some(2) }, speeds: [1.0, 1.0], still: tick == 2, starts: tick == 0 })
+            glides.begin(map.reads.routes.GlideFrame { time: tick.to_f32(), hour, head: map.reads.routes.Head { hour, fraction: 0.0 }, game_speed: if tick == 3 { .None } else { .Some(2) }, speeds: [1.0, 1.0], still: tick == 2, starts: tick == 0 })
             if !glides.knows(unit, hour) { glides.follow(unit, hour, hour.to_u32(), 0, .None, place_at(hour, false), .None, .None, 4096.0) }
             // In the pause the layer of figures still shows the hour before, and so it does at the end, where the speed of the game's clock is not recorded and nothing glides. In a drag all
             // are of one hour.
@@ -646,7 +693,7 @@ test "a ship keeps its place in the formation while another one goes" {
 }
 
 priv fn some_candidate(unit: map.base.Unit, ordinal: u32, priority: u8, province: u32, path: Span) -> Candidate {
-    Candidate { unit, province, ordinal, kind: 3, priority, is_ours: priority == 3, may_stand_on_land: false, points: path.count, next_arc: 0.5, path, speed: 1.0, least_arc: 0.0, may_arrive: true }
+    Candidate { unit, province, ordinal, kind: 3, priority, is_ours: priority == 3, may_stand_on_land: false, points: path.count, next_arc: 0.5, path, speed: 1.0, may_arrive: true }
 }
 
 test "a force that has reached the next province goes there to the end before it goes on" {
@@ -683,7 +730,7 @@ test "our own force stands for its province, and among ours the one that is chos
     assert shown.chosen == [1]
     // Nor does one that has left since the layer was made, as long as another one is there. 9 is there, but does something else.
     let glides = map.reads.routes.Glides.new()
-    glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 11, head: map.reads.routes.Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false })
+    glides.begin(map.reads.routes.GlideFrame { time: 1.0, hour: 11, head: map.reads.routes.Head { hour: 11, fraction: 0.0 }, game_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false })
     for (force, province, kind) in [(7u64, 2u32, 3u32), (8, 1, 3), (9, 1, 4)] { glides.follow(.TaskForce(force), 11, province, kind, .None, [0.0, 0.0, 0.0], .None, .None, 100.0) }
     shown.choose(0, 3, step, [], glides)
     assert shown.chosen == [1]
@@ -763,11 +810,11 @@ test "ships are called by the tag of their country, also where nothing else is k
 
 test "a division whose model is another one shows the old one until its turn comes" {
     let shown = UnitsShown.new()
-    shown.lands = [some_standing(.Division(2), 2, 0)]
+    shown.wanted = [some_standing(.Division(2), 2, 0)]
     shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 0, 1)
     shown.begin_figures()
     assert !shown.grows
-    shown.lands = [Standing { entity: EntityId { at: 5 }, ..some_standing(.Division(2), 2, 0) }]
+    shown.wanted = [Standing { entity: EntityId { at: 5 }, ..some_standing(.Division(2), 2, 0) }]
     shown.stand_lands(some_picture(true, true, 0.5), 0, 1, 0, 1, 0)
     assert shown.figures[0].standing.entity == EntityId { at: 1 } && shown.grows
 }

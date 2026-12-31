@@ -91,12 +91,25 @@ pub fn GameSpeeds.read(defines: content.defines_values.Defines) -> GameSpeeds fa
     GameSpeeds { seconds }
 }
 
-/// Which speed of the game this is most like, 0 to 4.
+/// Which speed of the game this is most like, 0 to 4. Reckoned in 32 bits, as the game has its seconds: in 64 a tenth of a second would be too long for ten hours a second.
 pub fn GameSpeeds.level(speeds: GameSpeeds, hours_per_second: f64) -> u64 {
-    for at in 0..5 { if speeds.seconds[at] <= 0.0 || speeds.seconds[at] * hours_per_second <= 1.0 { return at } }
+    for at in 0..5 { if speeds.seconds[at] <= 0.0 || speeds.seconds[at].to_f32() * hours_per_second.to_f32() <= 1.0f32 { return at } }
     FASTEST
 }
-priv const FASTEST: u64 = 4
+const FASTEST: u64 = 4
+
+/// The speed at which units go: the fastest one beyond the pace at which the game walks them, and at every pace when nobody knows its speeds. `GlideHead` goes by the same two rules, so that units never stand where their hour goes on.
+fn unit_speed(speeds: Option<GameSpeeds>, hours_per_second: f64) -> u64 {
+    let .Some(own) = speeds else { return FASTEST }
+    if hours_per_second > own.walks_to() { FASTEST } else { own.level(hours_per_second) }
+}
+
+/// The most hours a second at which the game still walks its units: that of its fastest speed with a limit.
+pub fn GameSpeeds.walks_to(speeds: GameSpeeds) -> f64 {
+    let most: f64 = 0.0
+    for at in 0..FASTEST { if speeds.seconds[at] > 0.0 { most = std.num.max(most, (1.0f32 / speeds.seconds[at].to_f32()).to_f64()) } else { break } }
+    most
+}
 
 /// At the fastest one the game shows no day and night.
 pub fn GameSpeeds.shows_cycle(speeds: GameSpeeds, is_playing: bool, hours_per_second: f64) -> bool { !is_playing || speeds.level(hours_per_second) < FASTEST }

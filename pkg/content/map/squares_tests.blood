@@ -1,0 +1,23 @@
+namespace content.map.raster
+
+test "a picture in squares has the same province at every pixel, up to its last ones" {
+    // Wide stripes, small spots of many provinces, and a size that ends within a square.
+    let (width, height) = (45u32, 21u32)
+    let ids: Vec<u32> = Vec.from_fn(45 * 21) { at =>
+        let (x, y) = (at % 45, at / 45)
+        (if x < 20 { 1u64 } else if y < 8 { 2 + x / 6 } else if x < 28 { 20 + x * y % 7 } else { 9 + y / 9 }).to_u32()
+    }
+    let squares = Squares.of(ProvincePicture.of(width, height, ids))
+    let (whole, mixed) = (0u64, 0u64)
+    for y in 0u64..21 {
+        for x in 0u64..45 {
+            let (id, is_whole) = squares.look(y, x)
+            assert id == ids[y * 45 + x]
+            if is_whole { whole += 1 } else { mixed += 1 }
+            if is_whole { assert id == ids[y / 8 * 8 * 45 + x / 8 * 8] }
+        }
+    }
+    assert whole > 100 && mixed > 100
+    assert squares.many.len() > 0
+    assert squares.few.len() > 2
+}

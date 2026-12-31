@@ -127,8 +127,8 @@ pub struct GivenLines { pub dataset: Dataset, pub reach: facts.kit.Reach, lists:
 /// what the page asks, at whatever hour. `is_new`: as in `Given`. `is_waiting`: what stands here is of another question; the page has to be
 /// looked for beside the frames (`Searches`). `by_newest`: made of the newest rows alone (`NewestLog`). `of_part`: made of the part of a finding (`PartHeld`). `is_awaited`: it is not there yet, because the
 /// dataset can tell its newest page only. `way`: as `Searches.way` was when it stood last. `is_whole`: nothing of the game's files was lacking when its rows were chosen (`SearchedPage.has_everything`). `is_part`: some of its names still wait, and
-/// the page with all of them follows (`SearchedPage.is_part`).
-pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook, aside: Option<Laid>, moments: Option<facts.politics.FeedMoments> = .None, pub is_new: bool = false, pub is_waiting: bool = false, by_newest: bool = false, of_part: bool = false, pub is_awaited: bool = false, way: u64 = 0, is_whole: bool = false, is_part: bool = false }
+/// the page with all of them follows (`SearchedPage.is_part`). `is_told`: when it was looked for beside the frames none of its names waited for the world of an hour (`SearchedPage.is_told`).
+pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook, aside: Option<Laid>, moments: Option<facts.politics.FeedMoments> = .None, pub is_new: bool = false, pub is_waiting: bool = false, by_newest: bool = false, of_part: bool = false, pub is_awaited: bool = false, way: u64 = 0, is_whole: bool = false, is_part: bool = false, is_told: bool = false }
 /// The tables of an hour with the desk made of them, while they are out of their places.
 struct Laid { tables: facts.kit.Tables, desk: facts.shared.Desk }
 fn Laid.nothing() -> Laid { Laid { tables: facts.kit.Tables.none(), desk: facts.shared.Desk.empty() } }

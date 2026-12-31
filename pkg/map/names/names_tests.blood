@@ -15,12 +15,13 @@ priv fn near_of(ids: [u32], width: u32, count: u64, adjacencies: [content.map.ad
     let geometry = map.base.ProvinceGeometry.build(land)?
     Near.read(land, geometry.borders, adjacencies, count)
 }
+priv fn squares_of(ids: [u32], width: u32) -> content.map.raster.Squares { content.map.raster.Squares.of(small_land(ids, width)) }
 priv fn made_known(move near: Near) -> Letters {
-    let Near { first, beside, shapes } = move near
+    let Near { first, beside, shapes, squares } = move near
     let count = shapes.len()
     let defined = map.base.BitMask.of(count)
     for at in 1..count { defined.set(at, true) }
-    Letters { first, beside, shapes, defined, kinds: Vec.filled(count, OUTSIDE), names: .Err("none"), floating: FloatingStyles { combat_loss: .Err("no loss"), siege: .Err("no siege"), effect: .Err("no shader"), cutoff: .Err("no cutoff") } }
+    Letters { first, beside, shapes, squares, defined, kinds: Vec.filled(count, OUTSIDE), names: .Err("none"), floating: FloatingStyles { combat_loss: .Err("no loss"), siege: .Err("no siege"), effect: .Err("no shader"), cutoff: .Err("no cutoff") } }
 }
 
 test "provinces lie side by side over a border, a corner, the seam and a strait" {
@@ -106,7 +107,7 @@ test "a name fills a long land, and goes on over the map's seam" {
         let (ids, over) = (long_land(10), long_land(44))
         let near = near_of(ids, 64, 4, [])?
         room.begin([OUTSIDE, OUTSIDE, OUTSIDE, WATER], true)
-        room.fit(FitGiven { land: map.base.ProvinceMap.over(small_land(ids, 64)), heights, shapes: near.shapes, font, colors }, [1], "Ab", 7)
+        room.fit(FitGiven { land: map.base.ProvinceMap.over(small_land(ids, 64)), squares: squares_of(ids, 64), heights, shapes: near.shapes, font, colors }, [1], "Ab", 7)
         assert room.fitted.len() == 1 && room.letters.len() == 2 && room.kinds == [OUTSIDE, OUTSIDE, OUTSIDE, WATER]
         let own = room.fitted[0]
         assert own.job == 7 && own.count == 2 && !own.wrapped && own.spaces > 0 && own.font_size > 0.0f32
@@ -119,12 +120,12 @@ test "a name fills a long land, and goes on over the map's seam" {
         assert room.letters[1].corners[0][0] > room.letters[0].corners[1][0]
         // The same land half beyond the seam gets the same name, further east. Its line is another one: beyond the seam only the middle one is tried.
         let further = near_of(over, 64, 4, [])?
-        room.fit(FitGiven { land: map.base.ProvinceMap.over(small_land(over, 64)), heights, shapes: further.shapes, font, colors }, [1, 2], "Ab", 8)
+        room.fit(FitGiven { land: map.base.ProvinceMap.over(small_land(over, 64)), squares: squares_of(over, 64), heights, shapes: further.shapes, font, colors }, [1, 2], "Ab", 8)
         assert room.fitted.len() == 2 && room.fitted[1].wrapped && room.fitted[1].spaces == own.spaces && (room.fitted[1].font_size - own.font_size).abs() < 0.001f32
         for at in 0u64..2 { for corner in 0u64..4 { assert (room.letters[at + 2].corners[corner][0] - room.letters[at].corners[corner][0] - 34.0f32).abs() < 2.0f32 } }
         // No name for nobody, and none where there is no land.
-        room.fit(FitGiven { land: map.base.ProvinceMap.over(small_land(ids, 64)), heights, shapes: near.shapes, font, colors }, [1], "", 9)
-        room.fit(FitGiven { land: map.base.ProvinceMap.over(small_land(ids, 64)), heights, shapes: near.shapes, font, colors }, [2], "Ab", 9)
+        room.fit(FitGiven { land: map.base.ProvinceMap.over(small_land(ids, 64)), squares: squares_of(ids, 64), heights, shapes: near.shapes, font, colors }, [1], "", 9)
+        room.fit(FitGiven { land: map.base.ProvinceMap.over(small_land(ids, 64)), squares: squares_of(ids, 64), heights, shapes: near.shapes, font, colors }, [2], "Ab", 9)
         assert room.fitted.len() == 2 && room.letters.len() == 4
     }
 }

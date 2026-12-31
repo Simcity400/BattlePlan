@@ -50,7 +50,6 @@ priv const FORCE_OTHER_PATH: map.hour.ByteColumn = map.hour.bytes(.TaskForceMapM
 priv const IN_REGIONS: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "is_in_regions")
 priv const BOMBARDS: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "bombardment_region")
 priv const CURRENT_REGION: map.hour.NumberColumn = map.hour.number(.TaskForceMissions, "current_region")
-priv const CLOCK_SPEED: map.hour.NumberColumn = map.hour.number(.Clock, "speed")
 /// Which forces a country has in a region, eight bytes each. The key has the country's number above the region's.
 priv const LEDGER_FORCES: map.hour.ByteColumn = map.hour.bytes(.NavalMissionLedgers, "task_forces")
 priv const MISSION_REGIONS: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "mission_region_count")
@@ -76,7 +75,7 @@ fn Ships.want_patrols(mut wanted: map.hour.Wanted) {
 }
 
 fn Ships.want_formations(mut wanted: map.hour.Wanted) {
-    for column in [FORCE_PROVINCE, FORCE_OWNER, FORCE_ROSTER, FORCE_GUEST, FORCE_MISSION, FORCE_TARGET, FORCE_ROLE, IN_REGIONS, BOMBARDS, CURRENT_REGION, CLOCK_SPEED] { wanted.number(column) }
+    for column in [FORCE_PROVINCE, FORCE_OWNER, FORCE_ROSTER, FORCE_GUEST, FORCE_MISSION, FORCE_TARGET, FORCE_ROLE, IN_REGIONS, BOMBARDS, CURRENT_REGION] { wanted.number(column) }
     for column in [FORCE_PATH, FORCE_OTHER_PATH] { wanted.bytes(column) }
     want_ways(mut wanted)
     wanted.add_reads(FLEET_READS)
@@ -173,7 +172,7 @@ pub fn Ships.gather(mut out: Ships, given: map.layers.run.LayerGiven, formations
     if out.forces.is_empty() { return }
     // Of the hour only the day enters into it, so that an hour in which nothing moves keeps the ships.
     let world = route_world(basis)
-    let set = map.units.FleetGiven { tables, figures, viewer, vision: given.vision()?, world, clock_speed: speed_of(hour)?, hour: (hour.day() ?? 0) * 24 }
+    let set = map.units.FleetGiven { tables, figures, viewer, vision: given.vision()?, world, hour: (hour.day() ?? 0) * 24 }
 
     let (motion, inputs, missions, order) = (whole_of(hour, .TaskForceMapMotion)?, rows_of(hour, .TaskForceCounterInputs)?, whole_of(hour, .TaskForceMissions)?, whole_of(hour, .ProvinceUnitOrder)?)
     let ways: Option<ForceWays> = if motion is .Some(table) { .Some(ForceWays.of(table)?) } else { .None }
@@ -243,14 +242,6 @@ priv fn Ships.find_missions(mut out: Ships, given: map.layers.run.LayerGiven, fo
     out.missions.sort_by { a, b => a.area.cmp(b.area) }
 }
 fn owner_and_area(key: u64) -> (u32, u32) { ((key >> 32).to_u32(), (key & 0xffff_ffff).to_u32()) }
-
-/// How fast the game's clock runs, where that is recorded.
-priv fn speed_of(hour: map.hour.Hour) -> Option<i32> fails { map.hour.Withheld } {
-    let .Some(clock) = whole_of(hour, .Clock)? else { return .None }
-    let speeds = clock.numbers(CLOCK_SPEED)?
-    for row in 0..clock.count { if clock.holds(row) { return if speeds.value(row) is .Some(speed) { .Some(speed.to_i32()) } else { .None } } }
-    .None
-}
 
 /// The app's lines about ships that are not drawn (Rust: `Ships::warnings`). For the report, not for a frame: it makes texts.
 pub fn Ships.told(made: Ships, stock: Option<view map.units.Stock>) -> Vec<str> {

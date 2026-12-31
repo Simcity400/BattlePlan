@@ -110,6 +110,8 @@ priv fn give_sound(mut to: app.turn.App, own: Running) { if move own.lines.try_r
 fn run_hidden(own: Running, begins: Begins, serves: app.agent.Desk, door: app.agent.instance.Door, is_over: std.sync.Atomic<bool>) needs { Program } {
     defer own.saved.close()
     if is_over.load(std.sync.Ordering.Acquire) { return }
+    // What a script measures is the app of the window, so its pictures go first as they do there. A hidden session of an agent, which nobody looks at, keeps the usual level: a game may run beside it.
+    if serves.place.kind is .Script { go_first() }
     let has_recording = begins.args.recording.is_some()
     match move (try prepare(begins.args, own.places.clone(), begins.aside, own.closing.exit(), begins.size, begins.scale, begins.made, begins.prepared, begins.stopped)) {
         .Ok(ready) => serve_until_over(move ready, own, serves, door, is_over, has_recording)

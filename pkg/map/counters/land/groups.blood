@@ -114,8 +114,6 @@ struct Stand {
     province: u32
     /// Which of the places for stacks it takes.
     kind: u32
-    /// The leader's place at the hour of the picture. The layer's province and kind above still decide which member leads.
-    current: Option<(u32, u32)> = .None
     /// 0 for none, and whether it is too large for one column. The same for the strategic region.
     state: u32 = 0
     is_state_huge: bool = false
@@ -128,11 +126,8 @@ struct Stand {
     /// Its units among all, in their order.
     first: u32
     count: u32
-    is_empty: bool = false
 }
-fn Stand.stack(stand: Stand) -> map.reads.routes.StackAt { map.reads.routes.StackAt { province: stand.province, kind: stand.kind, count: stand.count } }
 fn Stand.end(stand: Stand) -> u64 { stand.first.to_u64() + stand.count.to_u64() }
-fn Stand.province_now(stand: Stand) -> u32 { if stand.current is .Some(place) { place.0 } else { stand.province } }
 
 fn Stand.locate(mut stand: Stand, areas: Areas, limits: GroupDefines, location: (u32, Option<u32>)) {
     stand.state = location.0
@@ -161,19 +156,13 @@ fn may_share(first: Stand, other: Stand, at: Level, beside: (u32, u32) -> bool) 
     share_place(first, other, at) && (at == .Strategic || first.owner == other.owner || beside(first.owner, other.owner))
 }
 
-/// A place that has come to where another one is: both share its column, near the ground too, and higher up it counts as standing in that one's province.
-@derive(Copy, Eq)
-struct Come { who: u32, whom: u32, same_stack: bool = false }
-
-/// A column: its places among `GroupRoom.members`, arrivals last, and where it stands.
+/// A column: its places among `GroupRoom.members`, and where it stands.
 @derive(Copy)
 struct Group { first: u32, count: u32, at: [f32; 3] }
 fn Group.end(group: Group) -> u64 { group.first.to_u64() + group.count.to_u64() }
 
 struct GroupRoom {
     groups: Vec<Group>
-    /// The stands as they share columns from higher up: with the province, state and region of the one that each has come to.
-    placed: Vec<Stand>
     /// Places among the stands. One may be in several columns.
     members: Vec<u32>
     chains: Chains
@@ -185,25 +174,20 @@ struct GroupRoom {
     earlier: Vec<[u32; 3]>
     candidates: Vec<u32>
 }
-fn GroupRoom.new() -> GroupRoom { GroupRoom { groups: [], placed: [], members: [], chains: Chains.new(), lowest: [], heads: Map.new(), earlier: [], candidates: [] } }
+fn GroupRoom.new() -> GroupRoom { GroupRoom { groups: [], members: [], chains: Chains.new(), lowest: [], heads: Map.new(), earlier: [], candidates: [] } }
 
 priv fn begun_in(which: u64, is_sea: bool, number: u32) -> u64 { which << 40 | (if is_sea { 1u64 } else { 0u64 }) << 32 | number.to_u64() }
 
 /// Puts places into columns. Each has a level of its own, because a free camera has a height for each. A place stands in every column that takes it.
-/// Who has come to another one stands behind it.
-fn GroupRoom.group(mut room: GroupRoom, stands: [Stand], levels: [Level], come: [Come], beside: (u32, u32) -> bool) {
+fn GroupRoom.group(mut room: GroupRoom, stands: [Stand], levels: [Level], beside: (u32, u32) -> bool) {
     room.groups.clear()
     room.members.clear()
     let is_apart = true
     for level in levels { if level != .None { is_apart = false } }
     if is_apart {
         for at in 0..stands.len() {
-            if stands[at].is_empty { continue }
-            let first = room.members.len()
-            if come.any({ own => own.who == at.to_u32() && may_meet(stands, own, beside) }) { continue }
             room.members.push(at.to_u32())
-            for own in come { if own.whom == at.to_u32() && may_meet(stands, own, beside) { room.members.push(own.who) } }
-            room.groups.push(Group { first: first.to_u32(), count: (room.members.len() - first).to_u32(), at: [0.0f32, 0.0f32, 0.0f32] })
+            room.groups.push(Group { first: at.to_u32(), count: 1, at: [0.0f32, 0.0f32, 0.0f32] })
         }
         return
     }
@@ -211,34 +195,12 @@ fn GroupRoom.group(mut room: GroupRoom, stands: [Stand], levels: [Level], come: 
     room.lowest.clear()
     room.heads.clear()
     room.earlier.clear()
-    room.placed.clear()
-    for own in stands { room.placed.push(Stand { province: own.province_now(), ..own }) }
-    for own in come {
-        let there = room.placed[own.whom.to_u64()]
-        room.placed[own.who.to_u64()] = stands[own.who.to_u64()].put_beside(there)
-    }
-    for turn in 0..stands.len() + come.len() {
-        if turn < stands.len() && stands[turn].is_empty { continue }
-        if turn < stands.len() && come.any({ own => own.who == turn.to_u32() }) { continue }
-        if turn >= stands.len() && come[turn - stands.len()].same_stack { continue }
-        let at = if turn < stands.len() { turn } else { come[turn - stands.len()].who.to_u64() }
-        room.take(at, levels[at], beside)
-    }
+    for at in 0..stands.len() { room.take(stands, at, levels[at], beside) }
     for list in 0..room.chains.len() {
         let first = room.members.len()
         room.chains.put(list, mut room.members)
-        // An arriving stack belongs to every column of its destination, even at ground level in a free camera.
-        for own in come {
-            if own.same_stack && std.slice.any(room.members[first..], { member => member == own.whom }) { room.members.push(own.who) }
-        }
         room.groups.push(Group { first: first.to_u32(), count: (room.members.len() - first).to_u32(), at: [0.0f32, 0.0f32, 0.0f32] })
     }
-}
-
-priv fn may_meet(stands: [Stand], own: Come, beside: (u32, u32) -> bool) -> bool {
-    if own.same_stack { return true }
-    let (first, other) = (stands[own.whom.to_u64()].owner, stands[own.who.to_u64()].owner)
-    first != 0 && (first == other || beside(first, other))
 }
 
 /// Which columns may take a place: those that were begun near it.
@@ -259,18 +221,18 @@ priv fn list_begun(heads: Map<u64, u32>, earlier: [[u32; 3]], which: u64, key: u
     }
 }
 
-priv fn GroupRoom.take(mut room: GroupRoom, at: u64, level: Level, beside: (u32, u32) -> bool) {
-    let own = room.placed[at]
+priv fn GroupRoom.take(mut room: GroupRoom, stands: [Stand], at: u64, level: Level, beside: (u32, u32) -> bool) {
+    let own = stands[at]
     room.gather(own, level)
     let has_joined = false
     for one in 0..room.candidates.len() {
         let group = room.candidates[one].to_u64()
-        let first = room.placed[room.chains.first_of(group).to_u64()]
+        let first = stands[room.chains.first_of(group).to_u64()]
         let lowest = room.lowest[group]
         let shared = if level < lowest { level } else { lowest }
         if !may_share(first, own, shared, beside) { continue }
         // Nearer to the ground the others are looked at again: what brought them together may not hold there.
-        if shared != lowest && !room.all_may_share(group, shared, beside) { continue }
+        if shared != lowest && !room.all_may_share(stands, group, shared, beside) { continue }
         room.chains.add(group, at.to_u32())
         room.lowest[group] = shared
         has_joined = true
@@ -289,43 +251,38 @@ priv fn GroupRoom.take(mut room: GroupRoom, at: u64, level: Level, beside: (u32,
     }
     room.earlier.push(before)
 }
-priv fn GroupRoom.all_may_share(room: GroupRoom, group: u64, at: Level, beside: (u32, u32) -> bool) -> bool {
-    let first = room.placed[room.chains.first_of(group).to_u64()]
+priv fn GroupRoom.all_may_share(room: GroupRoom, stands: [Stand], group: u64, at: Level, beside: (u32, u32) -> bool) -> bool {
+    let first = stands[room.chains.first_of(group).to_u64()]
     let link = room.chains.links[room.chains.lists[group].first.to_u64()][1]
     while link != END {
-        if !may_share(first, room.placed[room.chains.links[link.to_u64()][0].to_u64()], at, beside) { return false }
+        if !may_share(first, stands[room.chains.links[link.to_u64()][0].to_u64()], at, beside) { return false }
         link = room.chains.links[link.to_u64()][1]
     }
     true
 }
 
-/// The same units in the province of another stand.
-priv fn Stand.put_beside(stand: Stand, there: Stand) -> Stand { Stand { province: there.province, state: there.state, is_state_huge: there.is_state_huge, area: there.area, is_area_huge: there.is_area_huge, middle: there.middle, ..stand } }
 /// Where a place counts as standing: seen from high up, in the middle of its region.
-priv fn GroupRoom.counts_at(room: GroupRoom, stands: [Stand], at: u64, level: Level) -> [f32; 3] {
-    if level != .Strategic { return stands[at].at }
-    let .Some(middle) = room.placed[at].middle else { return stands[at].at }
-    let .Some(offset) = stands[at].gun_offset else { return middle }
+priv fn counts_at(stand: Stand, level: Level) -> [f32; 3] {
+    if level != .Strategic { return stand.at }
+    let .Some(middle) = stand.middle else { return stand.at }
+    let .Some(offset) = stand.gun_offset else { return middle }
     [middle[0] + offset[0], 0.0f32, middle[2] + offset[1]]
 }
 
-/// Puts every column in the middle of its places, also over the seam of the map. Who has just come to another one is no place of its own: the next layer makes one stand of both, and until then
-/// that place would count twice and the column lean towards it.
-fn GroupRoom.settle(mut room: GroupRoom, stands: [Stand], levels: [Level], come: [Come], width: f32) {
+/// Puts every column in the middle of its places, also over the seam of the map.
+fn GroupRoom.settle(mut room: GroupRoom, stands: [Stand], levels: [Level], width: f32) {
     for at in 0..room.groups.len() {
         let group = room.groups[at]
         let first = room.members[group.first.to_u64()].to_u64()
-        let reference = room.counts_at(stands, first, levels[first])[0]
-        let (sum, count): ([f64; 3], f64) = ([0.0, 0.0, 0.0], 0.0)
+        let reference = counts_at(stands[first], levels[first])[0]
+        let sum: [f64; 3] = [0.0, 0.0, 0.0]
         for place in group.first.to_u64()..group.end() {
             let member = room.members[place].to_u64()
-            // The first one is never a newcomer to somebody behind it (`group`), so one is always reckoned.
-            if place > group.first.to_u64() && come.any({ own => own.who == member.to_u32() && std.slice.any(room.members[group.first.to_u64()..group.end()], { one => one == own.whom }) }) { continue }
-            let own = room.counts_at(stands, member, levels[member])
+            let own = counts_at(stands[member], levels[member])
             own[0] = map.gui.sprites.unwrap_x(width, reference, own[0])
             for axis in 0u64..3 { sum[axis] = sum[axis] + own[axis].to_f64() }
-            count += 1.0
         }
+        let count = group.count.to_f64()
         let middle: [f32; 3] = [(sum[0] / count).to_f32(), (sum[1] / count).to_f32(), (sum[2] / count).to_f32()]
         middle[0] = middle[0].rem_euclid(width)
         room.groups[at].at = middle

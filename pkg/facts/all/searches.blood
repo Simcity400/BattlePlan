@@ -17,29 +17,31 @@ pub struct SearchDue { pub question: PageQuestion, pub hour: i32, pub line: u64,
 /// between, so it stops when somebody waits for something else and goes on behind place `from` later (`SearchedPage.goes_on`).
 pub fn SearchDue.ahead(dataset: Dataset, hour: i32, line: u64, from: u64) -> SearchDue { SearchDue { question: PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 0, sift: facts.kit.Sift { search: " " }, moments: if dataset is .FeedMoments { .Some(0) } else { .None } } }, hour, line, from } }
 pub fn SearchDue.is_ahead(due: SearchDue) -> bool { due.question.ask.limit == 0 }
-/// The page that was found, with the names of its rows. `next`: of names that are made ahead, the place at which they go on, if some are left. `is_part`: texts of rows that nobody sees yet still wait, and the same page with all of them follows.
-pub struct SearchedPage { due: SearchDue, page: facts.kit.Page, book: facts.kit.NameBook, moments: Option<facts.politics.FeedMoments> = .None, next: Option<u64> = .None, is_whole: bool = false, is_part: bool = false }
+/// The page that was found, with the names of its rows. `next`: of names that are made ahead, the place at which they go on, if some are left. `is_part`: texts of rows that nobody sees yet still wait, and the same page with all of them follows. `is_told`: none of its names waited for the world of an hour.
+pub struct SearchedPage { due: SearchDue, page: facts.kit.Page, book: facts.kit.NameBook, moments: Option<facts.politics.FeedMoments> = .None, next: Option<u64> = .None, is_whole: bool = false, is_part: bool = false, is_told: bool = false }
 
 /// `is_beside`: pages that have to be looked for are not made here but noted in `due`. `found`: those that somebody made since, for the next answer
 /// alone. `way`: another number whenever a hand has set the hour; `is_played`: the campaign plays, so with the same `way` it has only played on. How far it came meanwhile says nothing of that: a turn that was held up, or a page
 /// that is asked for the hour at which it will be there (`dash.page.Page.play`), is any number of hours further, or some hours back. `has_time`: whoever asks sits beside the
-/// frames himself. `awaits_rest`: a page was given in part, and whoever makes it is still at the rest of its names.
-pub struct Searches { pub is_beside: bool, awaits_rest: bool = false, pub due: Vec<SearchDue>, found: Vec<SearchedPage>, pub way: u64 = 0, pub is_played: bool = false, pub has_time: bool = false }
+/// frames himself. `makes_logs`: and brings all of the page in one picture, so whatever he hands on comes a picture later. `awaits_rest`: a page was given in part, and whoever makes it is still at the rest of its names.
+pub struct Searches { pub is_beside: bool, awaits_rest: bool = false, pub due: Vec<SearchDue>, found: Vec<SearchedPage>, pub way: u64 = 0, pub is_played: bool = false, pub has_time: bool = false, pub makes_logs: bool = false }
 fn Searches.nothing() -> Searches { Searches { is_beside: false, due: [], found: [] } }
 /// Before each turn.
-pub fn Answers.go_on(mut answers: Answers, way: u64, is_played: bool, has_time: bool) {
+pub fn Answers.go_on(mut answers: Answers, way: u64, is_played: bool, has_time: bool, makes_logs: bool = false) {
     answers.searches.way = way
     answers.searches.is_played = is_played
     answers.searches.has_time = has_time
+    answers.searches.makes_logs = makes_logs
 }
 /// Before the questions of another hour.
 pub fn Answers.begin_searches(mut answers: Answers) { answers.searches.due.clear() }
 /// Behind them, or where none are asked: a page that nobody took is of words or of an hour that nobody asks for any more.
 pub fn Answers.end_searches(mut answers: Answers) { answers.searches.found.clear() }
-/// Takes in a page. The one that was found for the same question before goes.
+/// Takes in a page. The one that was found for the same question before goes, and nobody has to look for it any more: until the page has been answered with it, whoever asks what is due would send the same search once more.
 pub fn Answers.take_search(mut answers: Answers, found: SearchedPage) {
     answers.searches.found.retain { own => own.due.line != found.due.line || own.due.question != found.due.question }
     answers.searches.found.push(found.clone())
+    answers.searches.due.retain { own => own.line != found.due.line || own.question != found.due.question }
 }
 /// Before each turn: whether the rest of a page that was given in part is still on its way.
 pub fn Answers.await_rest(mut answers: Answers, awaits: bool) { answers.searches.awaits_rest = awaits }
@@ -79,9 +81,11 @@ pub enum Looking { Whole(SearchedPage), Short(Option<SearchedPage>) }
 /// A log that is searched is named whole before its rows are chosen, so there that is asked before its worlds are read. Names that were given with something lacking don't stay in the index: the same search once more asks for them again.
 pub fn search_in_steps(on: record.file.Recording, kept: record.hour.Kept, found: [Found], line: record.hour.Line, loads: [i32], due: SearchDue, mut out: Answers, goes_on: () -> bool, has_all: () -> bool, says: (move SearchedPage) -> ()) -> Looking needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     if due.is_ahead() { let next = names_ahead(on, kept, found, line, due, mut out, goes_on, has_all)?; return .Whole(SearchedPage { due: due.clone(), page: no_page(due.question.dataset, record.file.RunHour { run: 0, hour: due.hour }), book: facts.kit.NameBook.new(), next }) }
+    let is_told = true
     pages_named(on, kept, found, line, loads, [due.question.clone()], due.hour, mut out, false)?
     if !due.question.ask.sift.is_plain() && has_all() && facts.kit.Content.awaits_worlds() {
         // Everything else is there. What waits for its world is named with it, and what is told already is only looked up.
+        is_told = false
         out.drop_untold()
         pages_named(on, kept, found, line, loads, [due.question.clone()], due.hour, mut out, true)?
     }
@@ -92,7 +96,7 @@ pub fn search_in_steps(on: record.file.Recording, kept: record.hour.Kept, found:
     for own in mut out.index { own.book.is_whole_so_far() }
     // Rows below others are not in the index.
     let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[0].page.answer.keys.len()]
-    if rows.is_empty() { return .Whole(out.take_found(due, false)) }
+    if rows.is_empty() || due.question.ask.is_unnamed { return .Whole(SearchedPage { is_told, ..out.take_found(due, false) }) }
     let first = seen_first(out.pages[0].page, due.question.ask)
     if first.len() < rows.len() {
         let before_first = out.pages[0].book.clone()
@@ -102,6 +106,7 @@ pub fn search_in_steps(on: record.file.Recording, kept: record.hour.Kept, found:
             return .Short(.Some(out.take_found(due, true)))
         }
         if facts.kit.Content.awaits_worlds() {
+            is_told = false
             out.pages[0].book = move before_first
             let _ = page_names(on, kept, found, mut out, 0, first)?
             if !has_all() {
@@ -119,6 +124,7 @@ pub fn search_in_steps(on: record.file.Recording, kept: record.hour.Kept, found:
             return .Short(.Some(part))
         }
         if facts.kit.Content.awaits_worlds() {
+            is_told = false
             says(out.found_so_far(due))
             out.pages[0].book = move own
             let _ = page_names(on, kept, found, mut out, 0, rows)?
@@ -135,12 +141,13 @@ pub fn search_in_steps(on: record.file.Recording, kept: record.hour.Kept, found:
             return .Short(.Some(out.take_found(due, true)))
         }
         if facts.kit.Content.awaits_worlds() {
+            is_told = false
             out.pages[0].book = move own
             let _ = page_names(on, kept, found, mut out, 0, rows)?
         }
     }
     out.remember_in_index(0, has_all())
-    .Whole(out.take_found(due, false))
+    .Whole(SearchedPage { is_told, ..out.take_found(due, false) })
 }
 /// Lets go of the page and of the names that something was lacking for.
 priv fn Answers.drop_untold(mut out: Answers) needs { facts.kit.Content } {

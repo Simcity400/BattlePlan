@@ -216,7 +216,7 @@ test "what glides lies behind the clock only while the campaign plays" {
     let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
     let options = options_of("default")
     let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32), nobody)
-    let held = GlideHead {}
+    let held = GlideHead { walks_to: 10.0 }
     // A step of a drag, an hour that stands and a film show their own moment. None lies beyond the hour whose places are known.
     let own_hour = map.reads.routes.Head { hour: 100, fraction: 0.0f32 }
     assert held.take(turn, 0.0f32) == own_hour

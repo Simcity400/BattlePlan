@@ -40,9 +40,6 @@ fn OwnFor.is_for(own: OwnFor, options: map.layers.run.MapOptions, marked: Marked
     own == OwnFor.of(options, marked)
 }
 
-/// How fast the game's clock runs: figures glide by it.
-priv const CLOCK_SPEED: map.hour.NumberColumn = map.hour.number(.Clock, "speed")
-
 /// The columns for these options and what is marked. `version` counts up from the one that is given.
 pub fn OwnReads.of(options: map.layers.run.MapOptions, marked: Marked, version: u64) -> OwnReads { OwnFor.of(options, marked).reads(version) }
 
@@ -58,7 +55,6 @@ fn OwnFor.reads(own: OwnFor, version: u64) -> OwnReads {
     // Stripes lie on the ground, so they go with the first half of a picture.
     map.modes.Stripes.wants(own.mode, (is_air && own.has_wings) || own.has_fleets, mut out.front, own.points_at_radar)
     if own.has_guns { for column in GUN_READS { out.front.number(column) } }
-    out.beside.number(CLOCK_SPEED)
     map.names.events_wanted(mut out.beside)
     if own.has_units { for column in map.cards.way_columns() { out.beside.add(column) } }
     if own.makes_flights {
@@ -133,14 +129,4 @@ fn OwnHeld.seen(held: OwnHeld, marked: Marked, is_late: bool) -> Option<Marked> 
         wings: marked.wings[0..if own.has_wings { marked.wings.len() } else { 0 }], pointed_forces: marked.pointed_forces[0..if own.points_at_forces { marked.pointed_forces.len() } else { 0 }]
         pointed_base: if has_rings { marked.pointed_base } else { .None }, ..marked
     })
-}
-
-/// How fast the game's clock ran at an hour, where that is recorded. Nothing glides without it.
-fn clock_speed(hour: map.hour.Hour) -> Option<i32> {
-    let read = try hour.whole(.Clock)
-    let .Ok(clock) = read else { return .None }
-    let column = try clock.numbers(CLOCK_SPEED)
-    let .Ok(speeds) = column else { return .None }
-    for row in 0..clock.count { if clock.holds(row) { return if speeds.value(row) is .Some(speed) { .Some(speed.to_i32()) } else { .None } } }
-    .None
 }

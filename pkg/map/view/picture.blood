@@ -141,38 +141,39 @@ fn Pace.rate(pace: Pace) -> Option<f64> {
 /// So many hours a second the Rust app lays out at most.
 priv const HOURS_LAID_OUT: f64 = 30.0
 
-/// So many of these turns it works ahead of the clock (viewer-playback/src/side.rs, `advance`). When a whole hour passes in them, the places of the next
-/// hour are known there before the clock is on it.
-priv const TURNS_AHEAD: f64 = 2.0
-
 /// Where counters and figures stand between the places of two hours (app.rs, `take_frame_head`).
 ///
-/// The hour of the picture is the newest whose places are known here. From 15 hours a second on the Rust app knows the next one too, and everything goes
-/// evenly with the clock. Without it everything would go for a part of each hour, stand for the rest and leap at the next. So it goes just as evenly, one hour
-/// behind: 67 ms at 15 hours a second, 42 at the 24 of the dashboard's map. In a pause it goes on to the hour that stands, and when the campaign plays again it
-/// waits there until it is an hour behind once more: it neither leaps nor goes back. So it does when somebody slows the time down below 15: it goes on as fast as before
+/// The hour of the picture is the newest whose places are known here. Up to the fastest pace at which the game walks its units they walk here too.
+/// At a faster one everything would go for a part of each hour, stand for the rest and leap at the next. So it goes evenly between the places of two hours, one hour
+/// behind: 42 ms at the 24 of the dashboard's map. In a pause it goes on to the hour that stands, and when the campaign plays again it
+/// waits there until it is an hour behind once more: it neither leaps nor goes back. So it does when somebody slows the time down to where units walk: it goes on as fast as before
 /// until it has caught up.
 struct GlideHead {
     slow: map.gui.sprites.FrameHead = map.gui.sprites.FrameHead {}
+    /// The fastest pace at which units walk (`GameSpeeds.walks_to`), 0 when nobody knows one: then they go evenly from hour to hour at every pace.
+    walks_to: f64 = 0.0
     /// Where the last picture had it, and how many hours a second it went.
     at: Option<f64> = .None
     rate: f64 = 0.0
     /// Whether the hour stands and it is still on its way there.
     arrives: bool = false
 }
-fn GlideHead.forget(mut held: GlideHead) { held = GlideHead {} }
+fn GlideHead.forget(mut held: GlideHead) { held = GlideHead { walks_to: held.walks_to } }
 
 /// `glided`: seconds since the picture before, by the clock of what glides.
 fn GlideHead.take(mut held: GlideHead, turn: ViewTurn, glided: f32) -> map.reads.routes.Head {
     let hour = turn.hour.to_f64()
     let clock = hour + turn.fraction.to_f64()
+    if turn.pace.starts() { held.forget() }
     let before = held.at
     let at = hour
     let rate: f64 = 0.0
     held.arrives = false
-    if turn.pace is .Runs(speed) {
+    let speed = turn.pace.rate() ?? 0.0
+    // A film at which units walk shows its own moment.
+    if turn.pace is .Runs(_) || speed > held.walks_to {
         rate = speed
-        if speed * TURNS_AHEAD >= HOURS_LAID_OUT {
+        if speed > held.walks_to {
             held.slow.forget()
             at = clock - 1.0
             if before is .Some(last) && last > at && last <= at + 1.0 { at = last }
@@ -187,9 +188,9 @@ fn GlideHead.take(mut held: GlideHead, turn: ViewTurn, glided: f32) -> map.reads
         }
     } else {
         held.slow.forget()
-        // The hour may have changed once more with the pause.
+        // The hour may have changed once more with the pause, and with the last picture of a film.
         let way = held.rate * glided.to_f64()
-        if turn.pace is .Stands && held.rate > 0.0 && before is .Some(last) && last < hour && last + way >= hour - 1.0 {
+        if !turn.pace.jumps() && turn.pace.rate() is .None && held.rate > 0.0 && before is .Some(last) && last < hour && last + way >= hour - 1.0 {
             at = (last + way).min(hour)
             held.arrives = at < hour
             if held.arrives { rate = held.rate }

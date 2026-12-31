@@ -51,8 +51,8 @@ pub struct GlideFrame {
     /// The hour of the picture, which its ways are of. The head runs ahead of it: places are looked for between the hours around the head.
     pub hour: i32
     pub head: Head
-    /// The game's speed at the hour, where it is recorded. Nothing glides without it.
-    pub clock_speed: Option<i32>
+    /// Which of the game's five speeds the pace of the pictures is like, 0 to 4 (`map.view.GameSpeeds.level`): how fast it is watched and not how fast it was played. Nothing glides without it.
+    pub game_speed: Option<u64>
     /// How fast units go over the map, on land and at sea (`NAVAL_UNIT_MOVEMENT_SPEED` and `LAND_UNIT_MOVEMENT_SPEED`).
     pub speeds: [f32; 2]
     pub turn_speed: f32 = 0.0f32
@@ -66,12 +66,13 @@ pub struct GlideFrame {
 /// Matches the game's stack and map icon updates. The application's reference frame is 1/60 s.
 @derive(Copy, Eq)
 pub struct IconGlide { share: f32, snap_distance: f32 }
-pub fn IconGlide.of(distance_squared: f32, seconds: f32, snap_distance: f32) -> IconGlide {
-    let speed = 0.18f32 + 0.32f32 * (distance_squared / 10_000.0f32).clamp(0.0f32, 1.0f32)
+/// `step_squared`: how far the eye of the camera has gone since the last picture, squared. The game takes it from the place before the camera's last step and not from its height.
+pub fn IconGlide.of(step_squared: f32, seconds: f32, snap_distance: f32) -> IconGlide {
+    let speed = 0.18f32 + 0.32f32 * (step_squared / 10_000.0f32).clamp(0.0f32, 1.0f32)
     IconGlide { share: (speed * (seconds / (1.0f32 / 60.0f32))).clamp(0.2f32, 1.0f32), snap_distance }
 }
 
-/// Only the counter follows this last stretch. The game compares the squared distance left after interpolation.
+/// Only a counter follows this last stretch. The game compares the squared distance left after interpolation.
 fn IconGlide.towards(rules: IconGlide, before: [f32; 3], target: [f32; 3], width: f32) -> [f32; 3] {
     let next = before
     next[0] = beside_seam(width, target[0], before[0])
@@ -176,7 +177,7 @@ pub fn Glides.begin(mut glides: Glides, frame: GlideFrame) {
         glides.absent.clear()
         return
     }
-    if frame.clock_speed is .None { glides.units.clear() }
+    if frame.game_speed is .None { glides.units.clear() }
     if before is .Some(last) && last.hour != frame.hour {
         glides.absent.clear()
         // A unit that the last hour did not have begins anew.
@@ -186,8 +187,11 @@ pub fn Glides.begin(mut glides: Glides, frame: GlideFrame) {
     }
 }
 
-/// Whether nothing moves between two hours: before the first picture, in a drag, and while the speed of the game's clock is not recorded.
-pub fn Glides.is_still(glides: Glides) -> bool { if glides.frame is .Some(frame) { frame.still || frame.clock_speed is .None } else { true } }
+/// Whether nothing moves between two hours: before the first picture, in a drag, and without a pace.
+pub fn Glides.is_still(glides: Glides) -> bool { if glides.frame is .Some(frame) { frame.still || frame.game_speed is .None } else { true } }
+
+/// Whether units are at the end of their ways at once.
+pub fn Glides.is_fastest(glides: Glides) -> bool { glides.frame is .Some(frame) && frame.is_fastest() }
 
 /// How long the last pictures took, smoothed as the game does it: what moves by itself goes on by this. Nothing while units stand still.
 pub fn Glides.passed(glides: Glides) -> Option<f32> { if glides.frame is .Some(frame) && !frame.still { .Some(glides.delta) } else { .None } }
@@ -212,8 +216,9 @@ pub fn UnitRoute.course(route: UnitRoute, province: u32, kind: u32, scales: [f32
     })
 }
 
-/// The slowest of the game's speeds at which units are moved on at once.
-priv const FASTEST: i32 = 4
+/// The speed without a limit, at which the game puts units at the end of their ways at once. At all others they walk.
+pub const FASTEST: u64 = 4
+priv fn GlideFrame.is_fastest(frame: GlideFrame) -> bool { frame.game_speed is .Some(speed) && speed >= FASTEST }
 /// How many days a unit may still arrive where it was going.
 priv const DAYS_TO_ARRIVE: i64 = 6
 priv fn day_of(hour: i32) -> i64 { (hour.to_i64() - 43_800_000) / 24 }
@@ -257,6 +262,35 @@ priv struct Followed {
     /// The picture for which `spot` was worked out.
     picture: u64
     spot: Spot
+    /// The slot that it had before this one, and how it is on its way to where it belongs.
+    from_: (u32, u32) = NO_SLOT
+    /// The hour in which pictures have seen it come into its province, and the least number when it was there before.
+    since: i32 = std.i32.MIN
+    comes: Coming = .IsThere
+}
+priv const NO_SLOT: (u32, u32) = (0u32, 0u32)
+/// How a unit is on its way into a slot.
+@derive(Copy, Eq)
+enum Coming {
+    IsThere
+    /// It walks out its way as in the game.
+    Walks
+    /// It is drawn between the places of two hours, which the game never does.
+    Between
+}
+/// Slots from here on are those of units between two places: who comes from the same slot goes together, and nobody else shares its counter.
+const BETWEEN: u32 = 64
+/// The slot of its province that it takes in this picture. The game asks its animation and not the hour: whoever still walks out the way into the province has not joined those who
+/// stand there. Its goal is its own province then, which is no neighbour, so it takes the first of the pictures of those that go, or the one of those that leave a port.
+priv fn Followed.slot(own: Followed) -> u32 {
+    match own.comes {
+        .IsThere => return own.kind
+        .Between => return BETWEEN + own.from_.0 * BETWEEN + own.from_.1
+        .Walks => {}
+    }
+    if own.kind == map.base.SHIP_IN_PORT || own.kind == SHIP_IN_PORT_GOING { return SHIP_IN_PORT_GOING }
+    let class: map.base.CounterClass = match own.unit { .Division(_) => .Division, .RailwayGun(_) => .RailwayGun, .TaskForce(_) => .TaskForce }
+    class.directional(true)
 }
 priv fn Followed.has_steps(own: Followed, route: Option<UnitRoute>) -> bool {
     let .Some(told) = route else { return true }
@@ -268,7 +302,7 @@ priv fn Followed.has_steps(own: Followed, route: Option<UnitRoute>) -> bool {
 @derive(Copy, Eq)
 pub struct Spot {
     pub at: [f32; 3]
-    /// Where its icon has glided to. A task force in a port has its own place there.
+    /// Where its counter belongs. A task force in a port has its own place there.
     pub counter: [f32; 3]
     /// How it goes along its way. None when it stands at the place of its hour.
     pub drawn: Option<Drawn>
@@ -339,7 +373,7 @@ pub fn Glides.goes_on(mut glides: Glides, unit: map.base.Unit, hour: i32, provin
     let place = glides.place(unit)
     if place < glides.units.len() && glides.units[place].unit == unit {
         glides.units[place].hour = frame.hour
-        if glides.units[place].arriving && !glides.units[place].follows(glides.units[place].current, day_of(frame.hour), (frame.clock_speed ?? 0) >= FASTEST) { glides.units[place].begin_anew() }
+        if glides.units[place].arriving && !glides.units[place].follows(glides.units[place].current, day_of(frame.hour), frame.is_fastest()) { glides.units[place].begin_anew() }
     } else if glides.followed[at].goes { return false }
     glides.followed[at].hour = .Some(hour)
     true
@@ -353,6 +387,8 @@ pub fn Glides.follow(mut glides: Glides, unit: map.base.Unit, hour: i32, provinc
         let new = Followed { unit, track: Track.new(width), said: Said.of(0, .None), kind, steps: [], goes: false, hour: .None, stands, port, picture: 0, spot: Spot { at: stands, counter: stands, drawn: .None, is_between: false } }
         let _ = try glides.followed.insert(at, new)
     }
+    if glides.followed[at].hour is .Some(_) && glides.followed[at].said.province != province { glides.followed[at].since = hour }
+    if glides.followed[at].hour is .Some(_) && (glides.followed[at].said.province != province || glides.followed[at].kind != kind) { glides.followed[at].from_ = (glides.followed[at].said.province, glides.followed[at].kind) }
     glides.followed[at].said = Said.of(province, route)
     glides.followed[at].kind = kind
     glides.followed[at].steps.clear()
@@ -378,23 +414,18 @@ priv fn Glides.spot_at(mut glides: Glides, frame: GlideFrame, at: u64, in_view: 
     let stands = glides.followed[at].stands
     let own = if drawn is .Some(there) { there.at } else { stands }
     let spot = Spot { at: own, counter: glides.followed[at].port ?? own, drawn, is_between: false }
-    // Nothing glides without the speed of the game's clock. Then all stand at the newest hour.
-    if frame.clock_speed is .Some(_) {
+    // Nothing glides without a pace. Then all stand at the newest hour.
+    if frame.game_speed is .Some(_) {
         glides.followed[at].track.note(Place { hour: glides.followed[at].hour ?? frame.hour, at: spot.at, aside: beside(spot.counter, spot.at) }, frame.head)
         if glides.followed[at].track.between(frame.head) is .Some(there) {
             spot.at = there.at
             spot.counter = if there.aside == [0.0f32; 3] { there.at } else { [there.at[0] + there.aside[0], there.at[1] + there.aside[1], there.at[2] + there.aside[2]] }
             spot.is_between = true
         }
-        if in_view && frame.icons is .Some(rules) && glides.followed[at].picture != 0 {
-            let before = glides.followed[at].spot.counter
-            if before != spot.counter {
-                let next = rules.towards(before, spot.counter, glides.followed[at].track.width)
-                if next != spot.counter && next != before { glides.icons_run = true }
-                spot.counter = next
-            }
-        }
     }
+    let walking = glides.place(glides.followed[at].unit)
+    let walks = walking < glides.units.len() && glides.units[walking].unit == glides.followed[at].unit && glides.units[walking].arriving
+    glides.followed[at].comes = if walks { .Walks } else if frame.is_fastest() && spot.is_between && spot.at != own { .Between } else { .IsThere }
     glides.followed[at].spot = spot
     glides.followed[at].picture = glides.frames
     spot
@@ -420,16 +451,49 @@ pub fn Glides.stays(glides: Glides, unit: map.base.Unit, province: u32, kind: u3
     let at = glides.place_followed(unit)
     if frame.still || at == glides.followed.len() || glides.followed[at].unit != unit { return .None }
     let own: view Followed = glides.followed[at]
-    .Some(if own.hour != .Some(frame.hour) || own.said.province != province { .Gone } else if own.kind == kind { .InPlace } else { .InProvince })
+    .Some(if own.hour != .Some(frame.hour) || own.said.province != province { .Gone } else if own.slot() == kind { .InPlace } else { .InProvince })
 }
 
-/// The province and stack kind of the picture's hour, which may be ahead of the layer.
-pub fn Glides.stack_now(glides: Glides, unit: map.base.Unit) -> Option<(u32, u32)> {
+/// The province and the slot there that the unit takes in this picture, whatever hour its layer is of. None while everything stands where its layer has it, and for a unit of which no hour has said
+/// anything.
+pub fn Glides.slot(glides: Glides, unit: map.base.Unit) -> Option<(u32, u32)> {
     let .Some(frame) = glides.frame else { return .None }
     let at = glides.place_followed(unit)
-    if frame.still || at == glides.followed.len() { return .None }
-    let own: view Followed = glides.followed[at]
-    if own.unit == unit && own.hour == .Some(frame.hour) { .Some((own.said.province, own.kind)) } else { .None }
+    if frame.still || at == glides.followed.len() || glides.followed[at].unit != unit { return .None }
+    .Some((glides.followed[at].said.province, glides.followed[at].slot()))
+}
+
+/// The slot that a unit takes, and since when it is in that province as far as pictures have seen it.
+@derive(Copy)
+pub struct Taken { pub slot: (u32, u32), pub since: i32 }
+/// `slot` for all these units, which rise, in one go.
+pub fn Glides.list_slots(glides: Glides, units: [map.base.Unit], mut out: Vec<Option<Taken>>) {
+    out.clear()
+    let is_still = if glides.frame is .Some(frame) { frame.still } else { true }
+    let at: u64 = 0
+    for unit in units {
+        if !is_still { at = glides.place_from(at, unit) }
+        let is_known = !is_still && at < glides.followed.len() && glides.followed[at].unit == unit
+        out.push(if is_known { .Some(Taken { slot: (glides.followed[at].said.province, glides.followed[at].slot()), since: glides.followed[at].since }) } else { .None })
+    }
+}
+
+/// Whether the unit has a slot to itself, or shares it only with those that come with it, because it is still on its way into its province.
+pub fn Glides.is_coming(glides: Glides, unit: map.base.Unit) -> bool {
+    let .Some(frame) = glides.frame else { return false }
+    let at = glides.place_followed(unit)
+    !frame.still && at < glides.followed.len() && glides.followed[at].unit == unit && glides.followed[at].comes != .IsThere
+}
+
+/// Where the counter of a slot is drawn that belongs at `target` and was drawn at `before`: it goes there as the game lets its icons go. A new one begins where it belongs.
+pub fn Glides.lead_icon(mut glides: Glides, before: Option<[f32; 3]>, target: [f32; 3], width: f32) -> [f32; 3] {
+    let .Some(frame) = glides.frame else { return target }
+    if frame.still || frame.starts || frame.game_speed is .None { return target }
+    let (.Some(rules), .Some(last)) = (frame.icons, before) else { return target }
+    if last == target { return target }
+    let next = rules.towards(last, target, width)
+    if next != target && next != last { glides.icons_run = true }
+    next
 }
 
 /// Whether the unit that leads a stack is no longer there as its layer has it.
@@ -462,7 +526,7 @@ priv fn beside(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { if a == b { [0.0f32; 3] }
 /// Hands over the way of a unit at a new hour. A unit that has just reached the next province first goes there to the end.
 pub fn Glides.offer(mut glides: Glides, unit: map.base.Unit, move course: Course) {
     let .Some(frame) = glides.frame else { return }
-    if frame.still || frame.clock_speed is .None { return }
+    if frame.still || frame.game_speed is .None { return }
     let at = glides.place(unit)
     if at == glides.units.len() || glides.units[at].unit != unit {
         if course.samples.is_empty() { return }
@@ -471,7 +535,7 @@ pub fn Glides.offer(mut glides: Glides, unit: map.base.Unit, move course: Course
     }
     let day = day_of(frame.hour)
     let own = glides.units[at].shown.is_same_way(course)
-    let follows = !own && glides.units[at].follows(course, day, (frame.clock_speed ?? 0) >= FASTEST)
+    let follows = !own && glides.units[at].follows(course, day, frame.is_fastest())
     glides.units[at].hour = frame.hour
     glides.units[at].current = move course
     if own {
@@ -496,13 +560,13 @@ priv fn Moving.follows(moving: Moving, next: Course, day: i64, fastest: bool) ->
 /// is not in view does not move on, and one at the end of its way is at that place already.
 pub fn Glides.drawn(mut glides: Glides, unit: map.base.Unit, in_view: bool) -> Option<Drawn> needs { sys.maths.C } {
     let .Some(frame) = glides.frame else { return .None }
-    if frame.still || frame.clock_speed is .None { return .None }
+    if frame.still || frame.game_speed is .None { return .None }
     let at = glides.place(unit)
     if at == glides.units.len() || glides.units[at].unit != unit { return .None }
     let advances = glides.units[at].advanced != glides.frames && in_view
     if advances {
         let step = glides.delta * glides.units[at].current.speed(frame.speeds)
-        glides.units[at].advance(step, day_of(frame.hour), (frame.clock_speed ?? 0) >= FASTEST)
+        glides.units[at].advance(step, day_of(frame.hour), frame.is_fastest())
         glides.units[at].advanced = glides.frames
     }
     if glides.units[at].shown.samples.is_empty() {

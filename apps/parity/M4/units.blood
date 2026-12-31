@@ -407,7 +407,7 @@ fn glides(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, 
         for part in 0..3u64 {
             time += (16 + mixed_hour(at.hour, 3, part) % 40).to_f32() * 0.001f32
             let head = map.reads.routes.Head { hour: at.hour, fraction: part.to_f32() / 3.0f32 }
-            held.begin(map.reads.routes.GlideFrame { time, hour: at.hour, head, clock_speed: if at.hour % 23 == 0 { .None } else { .Some(at.hour / 7 % 6) }, speeds: [2.0, 1.5], still: at.hour % 19 == 0, starts: at.hour % 17 == 0 && part == 0 })
+            held.begin(map.reads.routes.GlideFrame { time, hour: at.hour, head, game_speed: if at.hour % 23 == 0 { .None } else { .Some((at.hour / 7 % 6).to_u64()) }, speeds: [2.0, 1.5], still: at.hour % 19 == 0, starts: at.hour % 17 == 0 && part == 0 })
             for unit in units {
                 let route: view map.reads.routes.UnitRoute = unit.route
                 let kind: u32 = if unit.id is .Division(_) { route.place(unit.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) }).kind } else { 0 }
@@ -464,7 +464,7 @@ fn splits(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, 
         if !follows { continue }
         turns += 1
         // Nothing glides without the speed of the clock, so all stand where the hour has them.
-        glides.begin(map.reads.routes.GlideFrame { time: turns.to_f32(), hour: at.hour, head: map.reads.routes.Head { hour: at.hour, fraction: 0.0 }, clock_speed: .None, speeds: [1.0, 1.0], still: false, starts: false })
+        glides.begin(map.reads.routes.GlideFrame { time: turns.to_f32(), hour: at.hour, head: map.reads.routes.Head { hour: at.hour, fraction: 0.0 }, game_speed: .None, speeds: [1.0, 1.0], still: false, starts: false })
         for own in now { glides.follow(.Division(own.id), at.hour, own.province, own.kind, .None, own.at, .None, .None, rules.land.width.to_f32()) }
         let first: u64 = 0
         while first < before.len() {

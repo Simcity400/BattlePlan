@@ -1,6 +1,6 @@
 # 1307. Match the campaign map to the game
 
-Status: Accepted · Revised 2026-12-29
+Status: Accepted · Revised 2026-12-31
 
 ## Decision
 
@@ -14,6 +14,7 @@ Once the recorded columns and art are available, draw the ready layers for the h
 
 - A viewport below 1280 physical pixels wide or 720 high can fit an untouched camera to the world, fit windows to the viewport, move a window away from the opening click and rest the minimap closed. Restore the game’s layout as soon as the viewport fits again. Respect explicit camera moves and minimap choices. A film keeps the framing of the source viewport across output sizes.
 - The replay has time and navigation controls, keyboard focus and screen reader descriptions. The game’s lists and controls retain their own labels.
+- Units and their counters walk at the pace at which a campaign is watched, not the one at which it was played. Up to the fastest limited speed in `GAME_SPEED_SECONDS` (ten hours a second without mods) they walk as in the game. Above it the game puts them at the end of their way at once; the replay draws them evenly between the places of two hours, so that single hours can be followed. The former app went by the recorded speed, so a campaign played without a limit leapt at every full hour however slowly it was watched.
 - Where a recording lacks an input, identify what is missing. A displayed value requires evidence in the recording or the applicable game files.
 - The [viewer](../../pkg/map/units/land.blood) uses the measured turn of a standing land figure. If a sample failed, it withholds the figure and reports the affected division. Recordings made before the turn was recorded retain the heading derived from the province and owner.
 

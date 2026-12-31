@@ -67,14 +67,21 @@ fn units_in(icons: facts.kit.TableAt, row: u32, owner: u32) -> Result<TemplateUn
 /// What `land.templates` keeps from hour to hour, for one recording: which designs were picked, and the figures of the templates with what
 /// they were made from. When only divisions were counted anew, a template then costs a look at four cells instead of about 5 us.
 /// `books`: by run, what the game's files say of its designs, for whoever comes back to it.
-pub struct TemplatesKept { run: u32, designer: Vec<Designer>, figures: Map<u64, KeptFigures>, books: Map<u32, Map<u64, Rated>> }
+priv struct TemplatesPart { run: u32, designer: Vec<Designer>, figures: Map<u64, KeptFigures>, books: Map<u32, Map<u64, Rated>> }
 /// `units`, `excluded`: as recorded.
 @derive(Eq)
 priv struct MadeFrom { owner: u32, country: Option<i64>, units: Option<Vec<u8>>, excluded: Option<Vec<u8>> }
 priv struct KeptFigures { made_from: MadeFrom, figures: Result<DesignerFigures, str> }
-pub fn TemplatesKept.nothing() -> TemplatesKept { TemplatesKept { run: 0, designer: [], figures: Map.new(), books: Map.new() } }
+priv fn TemplatesPart.nothing() -> TemplatesPart { TemplatesPart { run: 0, designer: [], figures: Map.new(), books: Map.new() } }
+/// All of that in parts, each for the templates of some countries: what one country's templates come to never rests on another's, so behind a jump, when all of them are made anew, the parts are worked out side by side. A country stays with its part.
+pub struct TemplatesKept { parts: Vec<TemplatesPart> }
+/// Into so many parts the countries are divided. It shares out work and leaves nothing out.
+priv const PARTS: u64 = 8
+/// Fewer templates than this are made one after the other: to wake a thread takes as long.
+priv const FEW_TEMPLATES: u64 = 64
+pub fn TemplatesKept.nothing() -> TemplatesKept { TemplatesKept { parts: [] } }
 /// Afterwards there is a designer for the hour of the tables. The figures go with it, because they rest on the designs it picked.
-priv fn TemplatesKept.go_to(mut kept: TemplatesKept, tables: facts.kit.Tables, at: record.file.RunHour) needs { facts.kit.Content } {
+priv fn TemplatesPart.go_to(mut kept: TemplatesPart, tables: facts.kit.Tables, at: record.file.RunHour) needs { facts.kit.Content } {
     if kept.run == at.run && !kept.designer.is_empty() && kept.designer[0].held.holds(at.hour) { return }
     let next = Designer.at(tables)
     // Designs are made of the same for as long as they are there: the ratings of another hour of the run go on.
@@ -91,13 +98,13 @@ priv fn TemplatesKept.go_to(mut kept: TemplatesKept, tables: facts.kit.Tables, a
 /// They make most of the work, about 5 us for a template, whenever the designs or the templates change. So `which` counts here: a widget
 /// for one country has only that country's templates worked out, and an hour in which nothing changed costs nothing (`Answer.held`).
 /// `kept`: what it kept at the hour before (`facts.all.AnswerKept`), or `TemplatesKept.nothing()`.
-pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which, mut kept: TemplatesKept) -> facts.kit.Answer needs { facts.kit.Content } {
+pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, count: facts.shared.ArmyCount, which: facts.kit.Which, mut kept: TemplatesKept) -> facts.kit.Answer needs { std.tasks.Tasks, facts.kit.Content } {
     if templates_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, template_decimals(), why) }
     let answer = facts.kit.Answer.new(at, template_decimals())
     let roster: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATES)
     let side = if count == .Host { HOST_SIDE } else { OWNER_SIDE }
-    kept.go_to(tables, at)
     let unplaced: u32 = 0
+    let shown: Vec<ShownTemplate> = []
     for row in roster.rows() {
         let template = roster.key(row).low
         let owner = roster.number(TEMPLATE_OWNER, row) ?? 0
@@ -105,15 +112,67 @@ pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
         let .Some(slot) = desk.standing_slot(tables, owner.to_u32()) else { unplaced += 1; continue }
         let key = facts.kit.RowKey { high: slot.to_u64(), low: template }
         if !which.takes(.Some(slot), key) { continue }
-        answer.keys.push(key)
-        answer.ids.push(.Number(template))
-        answer.ids.push(.Number(slot.to_u64()))
-        answer.push(0, fielded(tables, slot, side, template))
-        put_template(tables, template, owner.to_u32(), mut kept, mut answer)
+        shown.push(ShownTemplate { key, template, slot, owner: owner.to_u32() })
+    }
+    let next: u64 = 0
+    for figures in move all_designed(tables, at, shown, mut kept) {
+        let own = shown[next]
+        next += 1
+        answer.keys.push(own.key)
+        answer.ids.push(.Number(own.template))
+        answer.ids.push(.Number(own.slot.to_u64()))
+        answer.push(0, fielded(tables, own.slot, side, own.template))
+        put_template(tables, own.template, figures, mut answer)
     }
     answer.population.unplaced = unplaced
     if unplaced > 0 { answer.population.refused = .Some(value.Reason.of("Some templates are not listed because their country is not known at this hour")) }
     answer
+}
+@derive(Copy)
+priv struct ShownTemplate { key: facts.kit.RowKey, template: u64, slot: u32, owner: u32 }
+/// The figures of the designer for each of these templates, in their order.
+priv fn all_designed(tables: facts.kit.Tables, at: record.file.RunHour, shown: [ShownTemplate], mut kept: TemplatesKept) -> Vec<Result<DesignerFigures, str>> needs { std.tasks.Tasks, facts.kit.Content } {
+    while kept.parts.len() < PARTS { kept.parts.push(TemplatesPart.nothing()) }
+    let own: Vec<Vec<u64>> = [[] for _ in 0..PARTS]
+    for place in 0..shown.len() { own[shown[place].owner.to_u64() % PARTS].push(place) }
+    let all: Vec<Result<DesignerFigures, str>> = [.Err(TEMPLATE_NOT_READ) for _ in 0..shown.len()]
+    if shown.len() < FEW_TEMPLATES {
+        for part in 0..PARTS {
+            let next: u64 = 0
+            for figures in move kept.parts[part].designed_of(tables, at, shown, own[part]) { all[own[part][next]] = move figures; next += 1 }
+        }
+        return all
+    }
+    let cells = Vec.new_linear<std.sync.Mutex<TemplatesPart>>()
+    for part in move std.mem.replace(mut kept.parts, []) { cells.push_linear(std.sync.Mutex.new(move part)) }
+    let made = std.tasks.par_map([part for part in 0..cells.len()]) { part =>
+        let held = cells[part].with { mut one => std.mem.replace(mut one, TemplatesPart.nothing()) }
+        let figures = held.designed_of(tables, at, shown, own[part])
+        (move held, move figures)
+    }
+    Vec.drain_with(move cells) { move cell => { let _ = std.sync.Mutex.into_inner(move cell) } }
+    for one in move made {
+        let (held, done) = move one
+        let (part, next): (u64, u64) = (kept.parts.len(), 0)
+        kept.parts.push(move held)
+        for figures in move done { all[own[part][next]] = move figures; next += 1 }
+    }
+    all
+}
+/// The same for those of one part, by their places in `shown`.
+priv fn TemplatesPart.designed_of(mut kept: TemplatesPart, tables: facts.kit.Tables, at: record.file.RunHour, shown: [ShownTemplate], places: [u64]) -> Vec<Result<DesignerFigures, str>> needs { facts.kit.Content } {
+    let done: Vec<Result<DesignerFigures, str>> = Vec.with_capacity(places.len())
+    if places.is_empty() { return done }
+    kept.go_to(tables, at)
+    let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
+    for place in places {
+        let own = shown[place]
+        done.push(match icon_row(icons, own.template) {
+            .Err(why) => .Err(why)
+            .Ok(row) => if (icons.number(TEMPLATE_UNREADABLE, row) ?? 0) != 0 { .Err(MODEL_UNREADABLE) } else { designed(icons, row, own.template, own.owner, tables, mut kept) }
+        })
+    }
+    done
 }
 /// How many divisions of a template the recorder counted for a country.
 priv fn fielded(tables: facts.kit.Tables, slot: u32, side: u8, template: u64) -> facts.kit.Figure {
@@ -124,8 +183,8 @@ priv fn fielded(tables: facts.kit.Tables, slot: u32, side: u8, template: u64) ->
     let .Some(row) = by.find((slot.to_u64() << 8) | side.to_u64(), template) else { return .Known(0) }
     figure_or(by.number(OF_DIVISIONS, row), unknown("The template's division count was not recorded at this hour"))
 }
-/// All figures behind the first one.
-priv fn put_template(tables: facts.kit.Tables, template: u64, owner: u32, mut kept: TemplatesKept, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
+/// All figures behind the first one. `figures`: those of the designer.
+priv fn put_template(tables: facts.kit.Tables, template: u64, figures: Result<DesignerFigures, str>, mut answer: facts.kit.Answer) {
     let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
     let row = match icon_row(icons, template) {
         .Ok(own) => own
@@ -154,7 +213,6 @@ priv fn put_template(tables: facts.kit.Tables, template: u64, owner: u32, mut ke
             answer.push(11, .Known(own.training_time.to_i64()))
         }
     }
-    let figures: Result<DesignerFigures, str> = if (icons.number(TEMPLATE_UNREADABLE, row) ?? 0) != 0 { .Err(MODEL_UNREADABLE) } else { designed(icons, row, template, owner, tables, mut kept) }
     match figures {
         .Err(why) => {
             let said = answer.say(.NotRecorded, value.Reason.of(why))
@@ -167,7 +225,7 @@ priv fn put_template(tables: facts.kit.Tables, template: u64, owner: u32, mut ke
 }
 priv fn yes_or_no(flag: u8) -> facts.kit.Figure { .Known(if flag != 0 { 1 } else { 0 }) }
 /// The rules and tables are asked before the template itself is looked at, so that their reason comes first.
-priv fn designed(icons: facts.kit.TableAt, row: u32, template: u64, owner: u32, tables: facts.kit.Tables, mut kept: TemplatesKept) -> Result<DesignerFigures, str> needs { facts.kit.Content } {
+priv fn designed(icons: facts.kit.TableAt, row: u32, template: u64, owner: u32, tables: facts.kit.Tables, mut kept: TemplatesPart) -> Result<DesignerFigures, str> needs { facts.kit.Content } {
     if kept.designer[0].refused is .Some(why) { return .Err(why.clone()) }
     let made_from = MadeFrom { owner, country: icons.number(TEMPLATE_COUNTRY, row), units: own_bytes(icons, TEMPLATE_SUBUNITS, row), excluded: own_bytes(icons, TEMPLATE_EXCLUDED, row) }
     if kept.figures.get_view(template) is .Some(held) && held.made_from == made_from { return held.figures.clone() }

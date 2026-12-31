@@ -218,29 +218,36 @@ priv fn record.file.Plane.stays(plane: record.file.Plane, hour: i32) -> bool { p
 /// The values of each wish at each hour: first all wishes at the first hour, then all at the next. A table that cannot be read
 /// refuses only itself, in its `standing`. A log has no such values: `log_at` reads its rows.
 pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour]) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
-    let (planes, _) = read_near(on, kept, wishes, at, .None)
+    let (planes, _) = read_near(on, kept, wishes, at, .None, .None)
     planes
 }
-/// The same for whoever reads one hour after another: with the sections `lately` of the last one, and beside the values those of this one.
-pub fn read_near(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour], lately: Option<view record.file.Shelf>) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
+/// The same for whoever reads one hour after another: with the sections `lately` of the last one and the epochs that lie open for him, and beside the values the sections of this one.
+pub fn read_near(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour], lately: Option<view record.file.Shelf>, walk: Option<view std.sync.Mutex<Walk>>) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
+    // Only for one hour at a time. One, or none.
+    let stands: Vec<Walk> = if walk is .Some(own) && at.len() == 1 { [own.with { mut held => std.mem.replace(mut held, Walk.nothing()) }] } else { [] }
+    if !stands.is_empty() { stands[0].turn_to(on, at[0]) }
     let plans: Vec<Plan> = Vec.with_capacity(at.len() * wishes.len())
     {
         let unpacker = on.container.unpacker()
         defer unpacker.close()
+        let next: u64 = 0
         for hour in at {
-            for wish in wishes { plans.push(plan(on, kept, wish, hour, mut unpacker)) }
+            for wish in wishes { plans.push(plan_near(on, kept, wish, hour, stands, mut next, mut unpacker)) }
         }
     }
-    plans_near(on, kept, wishes, plans, [], lately)
+    let (planes, unpacked) = plans_near(on, kept, wishes, plans, [], lately, mut stands)
+    if walk is .Some(own) && !stands.is_empty() { own.with { mut held => held = std.mem.replace(mut stands[0], Walk.nothing()) } }
+    (planes, unpacked)
 }
 
 /// `before` has for each plan the planes whose columns it may leave as they are, or nothing at all.
 fn read_plans(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, move before: Vec<Planes>) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
-    let (planes, _) = plans_near(on, kept, wishes, plans, move before, .None)
+    let none: Vec<Walk> = []
+    let (planes, _) = plans_near(on, kept, wishes, plans, move before, .None, mut none)
     planes
 }
-priv fn plans_near(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, move before: Vec<Planes>, lately: Option<view record.file.Shelf>) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
-    let (read, unpacked) = read_needs(on, kept, plans, lately)
+priv fn plans_near(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, move before: Vec<Planes>, lately: Option<view record.file.Shelf>, mut stands: Vec<Walk>) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
+    let (read, unpacked) = read_needs(on, kept, wishes, plans, lately, mut stands)
     let out: Vec<Planes> = Vec.with_capacity(plans.len())
     let (next, codes): (u64, Vec<u16>) = (0, [])
     for i in 0..plans.len() {
@@ -259,6 +266,11 @@ priv fn Plan.without_values(at: record.file.RunHour, move standing: Standing, he
 priv fn unreadable_at(at: record.file.RunHour, epoch: Option<i32>, move why: Option<record.file.Refused>) -> Plan { Plan.without_values(at, .Unreadable(Damage { epoch, why }), Held.at(at.hour)) }
 
 fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHour, mut unpacker: record.file.Unpacker) -> Plan needs { record.file.Reading, std.tasks.Tasks } {
+    let next: u64 = 0
+    plan_near(on, kept, wish, at, [], mut next, mut unpacker)
+}
+/// The same for whoever may stand in the epochs already (`stands`: one, or none), so that nobody looks for them in the file.
+priv fn plan_near(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHour, stands: Vec<Walk>, mut next: u64, mut unpacker: record.file.Unpacker) -> Plan needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(run) = on.run(at.run) else { return Plan.without_values(at, .NotInSession, Held.EVER) }
     let within = Held { from: run.directory.first, until: run.directory.through.saturating_add(1) }
     let .Some(table) = run.directory.table(wish.table) else { return Plan.without_values(at, on.standing_without(wish.table), within) }
@@ -278,7 +290,8 @@ fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHo
             sources.push(.State(place))
             continue
         }
-        let found = on.container.epoch_at(column, run.directory.first, at.hour, mut unpacker) catch { refused => return unreadable_at(at, .None, .Some(refused)) }
+        let known: Option<record.file.EpochPlace> = if stands.is_empty() { .None } else { stands[0].place_at(record.file.Column { table: wish.table, field }, at.hour, mut next) }
+        let found = if known is .Some(_) { known } else { on.container.epoch_at(column, run.directory.first, at.hour, mut unpacker) catch { refused => return unreadable_at(at, .None, .Some(refused)) } }
         match found {
             .Some(place) => sources.push(if kept.era_for(at.run, record.file.Column { table: wish.table, field }, place, at.hour) is .Some(era) { .Kept { at: era, kind: column.kind, first: place.entry.first } } else { .Epoch(place) })
             .None => return unreadable_at(at, .None, .None)
@@ -367,22 +380,47 @@ priv struct Need { plan: u64, source: u64, section: u64 }
 
 /// Reads and decodes every column that is not kept, those of one section one after the other and the largest sections first, so that each is
 /// unpacked once and let go of again. In the order of the plans and their sources.
-priv fn read_needs(on: record.file.Recording, kept: Kept, plans: Vec<Plan>, lately: Option<view record.file.Shelf>) -> (Vec<Result<record.file.Plane, record.file.Refused>>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
-    let (needs_of, later): (Vec<Need>, Vec<record.file.Extent>) = ([], [])
+/// What lies open for whoever goes from hour to hour comes from there (`Walk`).
+priv fn read_needs(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, lately: Option<view record.file.Shelf>, mut stands: Vec<Walk>) -> (Vec<Result<record.file.Plane, record.file.Refused>>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
+    let needs_of: Vec<Need> = []
     for i in 0..plans.len() {
         for j in 0..plans[i].sources.len() {
             let .Epoch(place) = plans[i].sources[j] else { continue }
             needs_of.push(Need { plan: i, source: j, section: place.parts[0].section.extent.offset })
-            // Parts that a run got while it was written lie together with those of many columns, so they are read beforehand.
-            for part in record.file.parts_due(place.parts, plans[i].at.hour)[1..] { later.push(part.section.extent) }
         }
     }
     let out: Vec<Result<record.file.Plane, record.file.Refused>> = [.Ok(record.file.Plane.with_capacity(.Number, 0)) for _ in needs_of]
-    let unpacked = record.file.Unpacked.nothing()
-    if needs_of.is_empty() { return (out, unpacked) }
+    let is_told: Vec<bool> = Vec.filled(needs_of.len(), false)
+    if needs_of.is_empty() { return (out, record.file.Unpacked.nothing()) }
+    if !stands.is_empty() {
+        let asks = walk_asks(on, wishes, plans, needs_of)
+        let places = stands[0].go(on, plans[0].at.hour, asks)
+        for number in 0..asks.len() {
+            // What can't be told so is read whole, which says why.
+            if places[number] == UNTOLD { continue }
+            let at = asks[number].need
+            let made = try rows_asked(plans[needs_of[at].plan], stands[0].plane_of(places[number]))
+            is_told[at] = made.is_ok()
+            out[at] = move made
+        }
+    }
+    let unpacked = read_whole(on, kept, plans, needs_of, is_told, lately, mut out)
+    (out, unpacked)
+}
+
+/// The needs that nobody has told yet, each out of its whole epoch.
+priv fn read_whole(on: record.file.Recording, kept: Kept, plans: Vec<Plan>, needs_of: Vec<Need>, is_told: Vec<bool>, lately: Option<view record.file.Shelf>, mut out: Vec<Result<record.file.Plane, record.file.Refused>>) -> record.file.Unpacked needs { record.file.Reading, std.tasks.Tasks } {
+    let (unpacked, later): (record.file.Unpacked, Vec<record.file.Extent>) = (record.file.Unpacked.nothing(), [])
+    for at in 0..needs_of.len() {
+        if is_told[at] { continue }
+        let .Epoch(place) = plans[needs_of[at].plan].sources[needs_of[at].source] else { continue }
+        // Parts that a run got while it was written lie together with those of many columns, so they are read beforehand.
+        for part in record.file.parts_due(place.parts, plans[needs_of[at].plan].at.hour)[1..] { later.push(part.section.extent) }
+    }
+    let jobs = jobs_of(plans, needs_of, is_told)
+    if jobs.is_empty() { return unpacked }
     if lately is .Some(_) { unpacked.used.append_copy(later) }
     let sections = if lately is .Some(shelf) { on.container.sections_beside(shelf, later) } else { kept.with(on, later) }
-    let jobs = jobs_of(plans, needs_of)
     let next = std.sync.Atomic.new(0u64)
     // Somebody waits for this hour, so every thread helps, however little there is to read.
     let read = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), jobs.len())) { _worker => read_jobs(on.container, plans, needs_of, jobs, sections, next, lately) }
@@ -392,12 +430,42 @@ priv fn read_needs(on: record.file.Recording, kept: Kept, plans: Vec<Plan>, late
         unpacked.join(move told)
     }
     if lately is .Some(_) { unpacked.read.join(sections.into_read()) }
-    (out, unpacked)
+    unpacked
 }
 
-/// The needs by the section that they begin in, by their places in the list, those with the most to do first.
-priv fn jobs_of(plans: [Plan], needs_of: [Need]) -> Vec<Vec<u32>> {
-    let order: Vec<u32> = [at.to_u32() for at in 0..needs_of.len()]
+/// The needs as whoever goes from hour to hour asks for them.
+priv fn walk_asks(on: record.file.Recording, wishes: [Wish], plans: Vec<Plan>, needs_of: Vec<Need>) -> Vec<WalkAsk> {
+    let asks: Vec<WalkAsk> = []
+    let Option.Some(run) = on.run(plans[0].at.run) else { return asks }
+    for at in 0..needs_of.len() {
+        let need = needs_of[at]
+        let planned: view Plan = plans[need.plan]
+        // The campaign's words are read once for all hours, and of no rows nothing is read.
+        if planned.words == .Some(need.source) || planned.asks_no_row() { continue }
+        let .Epoch(place) = planned.sources[need.source] else { continue }
+        let wish: view Wish = wishes[need.plan % wishes.len()]
+        let field = planned.field_of(wish, need.source)
+        let Option.Some(table) = run.directory.table(wish.table) else { continue }
+        let Option.Some(column) = table.column(field) else { continue }
+        asks.push(WalkAsk { need: at, column: record.file.Column { table: wish.table, field }, place: place.clone(), rows: planned.rows, kind: column.kind })
+    }
+    asks
+}
+priv fn Plan.asks_no_row(planned: Plan) -> bool { if planned.listed is .Some(rows) { rows.is_empty() } else { false } }
+/// The field that a source of the plan has.
+priv fn Plan.field_of(planned: Plan, wish: Wish, source: u64) -> record.file.Field {
+    if source == 0 { return .Alive }
+    if !planned.marks_reads { return wish.fields[source - 1] }
+    if source == 1 { .Read } else { wish.fields[source - 2] }
+}
+/// Of a plane with all rows those that the plan asks for.
+priv fn rows_asked(planned: Plan, whole: record.file.Plane) -> record.file.Plane fails { record.file.Refused } {
+    if planned.listed is .Some(rows) { picked_rows(whole, rows, 0)? } else { whole.clone() }
+}
+
+/// The needs that nobody has told yet by the section that they begin in, by their places in the list, those with the most to do first.
+priv fn jobs_of(plans: [Plan], needs_of: [Need], is_told: [bool]) -> Vec<Vec<u32>> {
+    let order: Vec<u32> = [at.to_u32() for at in 0..needs_of.len() if !is_told[at]]
     order.sort_by { a, b =>
         let (one, other) = (needs_of[a.to_u64()], needs_of[b.to_u64()])
         one.section.cmp(other.section).then(plans[one.plan].at.hour.cmp(plans[other.plan].at.hour)).then(a.cmp(b))
@@ -466,8 +534,12 @@ priv fn read_need(container: record.file.Container, planned: Plan, source: u64, 
     let wanted = record.file.Chunks { from: record.file.Chunks.holding(rows[0].to_u64()).from, to: record.file.Chunks.holding(rows[rows.len() - 1].to_u64()).to }
     let alone = record.file.OnlyRows.of(rows, wanted.first_row())
     let whole = walker.cells_for(container, place, later, planned.at.hour, wanted, mut alone)?
+    picked_rows(whole, rows, wanted.first_row())?
+}
+/// These rows of a plane that begins with the row `first`.
+priv fn picked_rows(whole: record.file.Plane, rows: [u32], first: u64) -> record.file.Plane fails { record.file.Refused } {
     let plane = record.file.Plane.with_capacity(whole.kind, rows.len())
-    for row in rows { plane.push_cell(whole, row.to_u64() - wanted.first_row())? }
+    for row in rows { plane.push_cell(whole, row.to_u64() - first)? }
     plane.meet(whole)
     plane
 }

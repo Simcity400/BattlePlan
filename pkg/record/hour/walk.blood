@@ -1,0 +1,121 @@
+/// The epochs in which somebody stands who goes from hour to hour, laid open: one for each column, his alone, so nobody stands in line for them.
+///
+/// An epoch has its changes row by row, so whoever wants one hour of it replays all of them, however near the hour before was. Laid open they lie by the hour, and an hour that follows costs what has changed since.
+/// An epoch is laid open when it is asked for the second time, or by who comes out of the open one before it: whoever only jumps reads whole. A play lays all of them open at once.
+namespace record.hour
+
+/// What whoever goes from one hour to the next keeps of the last one: the sections that he unpacked, and the epochs that lie open for him, and what the looks of the map need of a run.
+pub struct Lately { pub shelf: record.file.Shelf, pub walk: Walk, pub looks: record.looks.LooksNear }
+/// For whoever plays on from here: he comes to every epoch again, so each is laid open the first time that it is asked for.
+pub fn Lately.of_play() -> Lately { Lately { walk: Walk { opens_at_once: true }, ..Lately.nothing() } }
+pub fn Lately.nothing() -> Lately { Lately { shelf: record.file.Shelf.empty(), walk: Walk.nothing(), looks: record.looks.LooksNear.nothing() } }
+/// How many columns lie open.
+pub fn Lately.open(lately: Lately) -> u64 { lately.walk.open() }
+pub fn Lately.bytes(lately: Lately) -> u64 { lately.shelf.raw_bytes() + lately.walk.memory() + lately.looks.memory() }
+
+/// `revision`: of which state of the file. In another one an epoch may lie elsewhere.
+pub struct Walk { run: u32 = 0, revision: Option<record.file.RevisionPlace> = .None, columns: Vec<WalkColumn> = [], opens_at_once: bool = false }
+/// `eras`: the epoch, or nothing as long as it was asked for once only, or can't be laid open (`never`). `plane`: its cells at the hour that was asked for last.
+priv struct WalkColumn { column: record.file.Column, place: record.file.EpochPlace, eras: Vec<record.held.Era> = [], plane: record.file.Plane, never: bool = false, was_asked: bool = true, is_due: bool = false, is_right: bool = false }
+pub fn Walk.nothing() -> Walk { Walk {} }
+pub fn Walk.open(walk: Walk) -> u64 { walk.columns.count({ own => !own.eras.is_empty() }) }
+pub fn Walk.memory(walk: Walk) -> u64 {
+    let bytes: u64 = 0
+    for own in walk.columns { for era in own.eras { bytes += era.memory() } }
+    bytes
+}
+
+/// Where the column is. They are asked for in the same order hour by hour, so it is looked for from `next` on.
+priv fn Walk.find(walk: Walk, column: record.file.Column, mut next: u64) -> Option<u64> {
+    let count = walk.columns.len()
+    for step in 0..count {
+        let at = (next + step) % count
+        if walk.columns[at].column == column {
+            next = at + 1
+            return .Some(at)
+        }
+    }
+    .None
+}
+/// Turns to an hour: what lies elsewhere or in another run is gone.
+fn Walk.turn_to(mut walk: Walk, on: record.file.Recording, at: record.file.RunHour) {
+    let revision: Option<record.file.RevisionPlace> = .Some(on.container.revision())
+    if walk.run != at.run || walk.revision != revision { walk = Walk { run: at.run, revision, opens_at_once: walk.opens_at_once } }
+}
+/// The epoch in which the column stands at an hour, without a look into the file. Only between its ends: the hour in which one ends may be the first of the next.
+fn Walk.place_at(walk: Walk, column: record.file.Column, hour: i32, mut next: u64) -> Option<record.file.EpochPlace> {
+    let Option.Some(at) = walk.find(column, mut next) else { return .None }
+    let entry = walk.columns[at].place.entry
+    if entry.first < hour && hour < entry.last { .Some(walk.columns[at].place.clone()) } else { .None }
+}
+
+/// One that is asked for at an hour of its epoch.
+struct WalkAsk { need: u64, column: record.file.Column, place: record.file.EpochPlace, rows: u64, kind: record.file.ColumnKind }
+priv fn WalkAsk.origin(ask: WalkAsk) -> record.held.Origin { record.held.Origin.of(ask.place) }
+priv fn WalkAsk.seen(ask: WalkAsk) -> WalkColumn { WalkColumn { column: ask.column, place: ask.place.clone(), plane: record.file.Plane.with_capacity(ask.kind, 0) } }
+/// Goes on to the hour in every column whose epoch lies open or is to be laid open now. By the asks where their columns stand now (`plane_of`, until the next hour); `UNTOLD` for one that is read whole.
+fn Walk.go(mut walk: Walk, on: record.file.Recording, hour: i32, asks: Vec<WalkAsk>) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks } {
+    // One that nobody asked for the last time goes when its epoch is over. One that has just ended is still here, for whoever goes on from it.
+    walk.columns.retain { own => own.was_asked || own.place.entry.first <= hour && hour <= own.place.entry.last }
+    for own in mut walk.columns {
+        own.is_due = false
+        own.was_asked = false
+    }
+    // By the number of the ask its column, and which of them are to be laid open.
+    let (places, anew): (Vec<u64>, Vec<u64>) = ([], [])
+    let next: u64 = 0
+    for number in 0..asks.len() {
+        let place = walk.find(asks[number].column, mut next) ?? walk.columns.len()
+        places.push(place)
+        if place == walk.columns.len() {
+            walk.columns.push(asks[number].seen())
+            if walk.opens_at_once { anew.push(number) }
+            continue
+        }
+        walk.columns[place].was_asked = true
+        let origin = asks[number].origin()
+        if walk.columns[place].lies_open(origin) { walk.columns[place].is_due = true } else if walk.columns[place].leads_to(origin) { anew.push(number) } else if walk.columns[place].origin() != origin {
+            walk.columns[place] = asks[number].seen()
+            if walk.opens_at_once { anew.push(number) }
+        }
+    }
+    if !anew.is_empty() {
+        let wanted: Vec<record.held.Wanted> = [record.held.Wanted { place: asks[at].place.clone(), rows: asks[at].rows, share: OPEN_SHARE } for at in anew]
+        let laid = record.held.eras_in(on, wanted, [])
+        let number: u64 = 0
+        for made in move laid {
+            let at = anew[number]
+            number += 1
+            walk.columns[places[at]] = asks[at].seen()
+            // One that can't be read is read whole, which says why, and nobody tries it again.
+            if move made is .Ok(eras) {
+                walk.columns[places[at]].eras = move eras
+                walk.columns[places[at]].is_due = true
+            } else { walk.columns[places[at]].never = true }
+        }
+    }
+    std.tasks.par_for_chunks_mut(mut walk.columns, COLUMNS_A_STEP) { _index, mut part => for i in 0..part.len() { if part[i].is_due { part[i].step(hour) } } }
+    [if walk.columns[at].is_due && walk.columns[at].is_right { at } else { UNTOLD } for at in places]
+}
+const UNTOLD: u64 = std.u64.MAX
+/// The cells of a column that `go` has told.
+fn Walk.plane_of(walk: Walk, place: u64) -> view record.file.Plane from { walk } { walk.columns[place].plane }
+priv fn WalkColumn.origin(own: WalkColumn) -> record.held.Origin { record.held.Origin.of(own.place) }
+priv fn WalkColumn.lies_open(own: WalkColumn, origin: record.held.Origin) -> bool { own.origin() == origin && !own.eras.is_empty() }
+/// Whether the epoch is to be laid open: it was asked for before, or the open one ends where it begins.
+priv fn WalkColumn.leads_to(own: WalkColumn, origin: record.held.Origin) -> bool {
+    if own.origin() == origin { return !own.never }
+    !own.eras.is_empty() && own.place.entry.first < origin.first && origin.first.to_i64() <= own.place.entry.last.to_i64() + 1
+}
+/// Goes on by what has changed. An hour that no era has, or whose cells can't be told, is read whole.
+priv fn WalkColumn.step(mut own: WalkColumn, hour: i32) {
+    own.is_right = false
+    let Option.Some(era) = own.eras.find_index({ one => one.first <= hour && hour <= one.last }) else { return }
+    let room = record.held.StepRoom {}
+    let went = try own.eras[era].take_on(hour, mut own.plane, mut room)
+    own.is_right = went.is_ok()
+}
+/// How many full states the changes of an open epoch may weigh before the next one. It isn't kept for long, so few of them do.
+priv const OPEN_SHARE: u64 = 4
+/// How many columns are worth handing to another thread.
+priv const COLUMNS_A_STEP: u64 = 32

@@ -260,7 +260,7 @@ priv fn gap_marks(s: Scene, placed: [LanePlace], scroll: f32, seen: f32, mut spo
     for i in gaps_over(t, s.window.start, s.window.end) {
         let first = t.spec.gaps[i].first
         let (x0, x1) = (at_hour(s, first), at_hour(s, gap_end(t, i).saturating_add(1)))
-        if top > geo.top { out.push(.Missing(still_box(x0, geo.top, x1, top))) }
+        if top > geo.top { out.push(.Gap(still_box(x0, geo.top, x1, top))) }
         for k in 0..placed.len() {
             let own = placed[k]
             let y0 = (geo.rows_top + own.top - scroll).round().max(top).min(bottom)
@@ -270,11 +270,11 @@ priv fn gap_marks(s: Scene, placed: [LanePlace], scroll: f32, seen: f32, mut spo
             let key: Option<draw.marks.Key> = if is_heading { .None } else { .Some(t.key(.Gap(own.lane, first))) }
             if key is .Some(place) { spots.push(Spot { key: place, lane: own.lane, hour: first, is_gap: true }) }
             out.push(.Own(key))
-            out.push(.Missing(still_box(x0, y0, x1, y1)))
+            out.push(.Gap(still_box(x0, y0, x1, y1)))
             if !is_heading { out.push(.Own(.None)) }
         }
         let end = if placed.is_empty() { top } else { bottom }
-        if geo.axis.y0 > end { out.push(.Missing(still_box(x0, end, x1, geo.axis.y0))) }
+        if geo.axis.y0 > end { out.push(.Gap(still_box(x0, end, x1, geo.axis.y0))) }
         out.push(.Fact(widget.family.Drawn { subject: "gaps", fact: "gap $first", shown: .Missing }))
         out.push(.Say { key: draw.marks.Key.of(("timeline", "gap node", first)), role: .Label, rect: draw.marks.Rect.of(x0, geo.top, x1, geo.axis.y0.max(geo.top)), name: gap_speech(t, i), spoken: .None, parent: list_key() })
     }

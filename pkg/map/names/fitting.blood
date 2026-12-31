@@ -22,6 +22,7 @@ priv const BLANK: u32 = 0x20
 @derive(Copy)
 struct FitGiven {
     land: map.base.ProvinceMap
+    squares: view content.map.raster.Squares
     heights: map.base.HeightField
     shapes: [ProvinceShape]
     font: view map.gui.files.Font
@@ -33,10 +34,8 @@ struct FitGiven {
 struct FitRoom {
     /// By province `OUTSIDE`, `INSIDE` or `WATER` for the land that is being named.
     kinds: Vec<u8>
-    /// The pixels of the last walk, and what they are.
-    priv xs: Vec<i32>
-    priv ys: Vec<i32>
-    priv under: Vec<u8>
+    /// What lies under the last line, in pieces of pixels that are alike.
+    priv under: Vec<Under>
     priv label: map.gui.sprites.LabelRoom
     priv styled: Vec<map.gui.sprites.StyledLetter>
     priv run: Vec<RunLetter>
@@ -103,7 +102,7 @@ priv struct Scan {
 }
 
 fn FitRoom.new() -> FitRoom {
-    FitRoom { kinds: [], xs: [], ys: [], under: [], label: map.gui.sprites.LabelRoom.new(), styled: [], run: [], quads: [], centres: [], samples: [], letters: [], fitted: [] }
+    FitRoom { kinds: [], under: [], label: map.gui.sprites.LabelRoom.new(), styled: [], run: [], quads: [], centres: [], samples: [], letters: [], fitted: [] }
 }
 
 /// Makes the room ready for the names of an hour. `kinds` is by province `WATER` or `OUTSIDE`; it is only copied when the map is another one.
@@ -503,13 +502,17 @@ priv const FARTHEST: f32 = 536_870_912.0f32
 
 priv fn has_pixel(point: [f32; 2]) -> bool { point[0].abs() < FARTHEST && point[1].abs() < FARTHEST }
 
-/// Goes over the pixels between two points, as many of them as lie between the map's south and its north. The map goes on in the east where
-/// it ends in the west. False when there are none, or more than any line over the map has.
-priv fn FitRoom.walk(mut room: FitRoom, given: FitGiven, from_: [f32; 2], to: [f32; 2]) -> bool {
-    room.xs.clear()
-    room.ys.clear()
-    room.under.clear()
-    if !has_pixel(from_) || !has_pixel(to) { return false }
+/// Pixels of a line one behind the other that are alike: the place of the first, and what they are.
+@derive(Copy)
+priv struct Under { first: u64, kind: u8 }
+
+/// The pixels between two points, as many of them as lie between the map's south and its north, counted from the first of these. `major` is the direction in which every pixel is one further.
+@derive(Copy)
+priv struct Line { is_steep: bool, major: i64, minor: i64, step: i64, span: i64, rise: i64, first: i64, count: u64 }
+
+/// None when there are no pixels, or more than any line over the map has.
+priv fn Line.of(land: map.base.ProvinceMap, from_: [f32; 2], to: [f32; 2]) -> Option<Line> {
+    if !has_pixel(from_) || !has_pixel(to) { return .None }
     let (ax, ay, bx, by) = (from_[0].to_i64(), from_[1].to_i64(), to[0].to_i64(), to[1].to_i64())
     let is_steep = (ax - bx).abs() < (ay - by).abs()
     let (major, minor, end, minor_end) = if is_steep { (ay, ax, by, bx) } else { (ax, ay, bx, by) }
@@ -519,83 +522,132 @@ priv fn FitRoom.walk(mut room: FitRoom, given: FitGiven, from_: [f32; 2], to: [f
     }
     let (span, rise) = (end - major, (minor_end - minor).abs())
     let step: i64 = if minor < minor_end { 1 } else { -1 }
-    let (width, height) = (given.land.width.to_i64(), given.land.height.to_i64())
+    let (width, height) = (land.width.to_i64(), land.height.to_i64())
     let (first, last) = (0i64, span)
     if is_steep {
         first = std.num.max(0i64, 0 - major)
         last = std.num.min(span, height - 1 - major)
     } else if rise == 0 {
-        if minor < 0 || minor >= height { return false }
+        if minor < 0 || minor >= height { return .None }
     } else {
         // The steps to the side that lie on the map, and the pixels at which the line takes them.
         let low = std.num.max(0i64, if step > 0 { 0 - minor } else { minor - (height - 1) })
         let high = std.num.min(rise, if step > 0 { height - 1 - minor } else { minor })
-        if low > high { return false }
+        if low > high { return .None }
         first = if low == 0 { 0 } else { ((2 * low - 1) * span + 2 * rise - 1) / (2 * rise) }
         last = std.num.min(((2 * high + 1) * span - 1) / (2 * rise), span)
     }
-    if first > last || last - first + 1 > width + height { return false }
-    let error: i64 = 0
-    if span > 0 {
-        let begun = 2 * first * rise + span
-        minor += step * (begun / (2 * span))
-        error = (begun % (2 * span) - span) / 2
-    }
-    let looked = content.map.raster.NOT_LOOKED
-    for at in first..last + 1 {
-        let (x, y) = if is_steep { (minor, major + at) } else { (major + at, minor) }
-        room.xs.push(x.to_i32())
-        room.ys.push(y.to_i32())
-        let column = if x >= 0 && x < width { x } else { game.number.rem_euclid(x, width) }
-        let province = given.land.picture.look(mut looked, (height - 1 - y).to_u64(), column.to_u64())
-        room.under.push(room.kinds[province.to_u64()])
-        error += rise
-        if 2 * error >= span {
-            minor += step
-            error -= span
+    if first > last || last - first + 1 > width + height { return .None }
+    .Some(Line { is_steep, major, minor, step, span, rise, first, count: (last - first + 1).to_u64() })
+}
+
+/// Where a pixel of the line lies in the direction of the line and to its side, and how far the line itself is from that side.
+priv fn Line.at(line: Line, pixel: u64) -> (i64, i64, i64) {
+    let along = line.first + pixel.to_i64()
+    if line.span == 0 { return (line.major + along, line.minor, 0) }
+    let sides = (2 * along * line.rise + line.span) / (2 * line.span)
+    (line.major + along, line.minor + line.step * sides, along * line.rise - line.span * sides)
+}
+priv fn Line.pixel(line: Line, pixel: u64) -> [f32; 2] {
+    let (major, minor, _) = line.at(pixel)
+    if line.is_steep { [minor.to_f32(), major.to_f32()] } else { [major.to_f32(), minor.to_f32()] }
+}
+
+/// The square of the distance from a point to the nearest of some pixels.
+priv fn Line.nearest(line: Line, first: u64, end: u64, point: [i64; 2]) -> i64 {
+    let (major, minor, error) = line.at(first)
+    let (along, beside) = if line.is_steep { (major - point[1], minor - point[0]) } else { (major - point[0], minor - point[1]) }
+    let nearest = std.i64.MAX
+    for _ in first..end {
+        nearest = std.num.min(nearest, along * along + beside * beside)
+        along += 1
+        error += line.rise
+        if 2 * error >= line.span {
+            beside += line.step
+            error -= line.span
         }
     }
-    true
+    nearest
+}
+
+/// Finds out what lies under a line. The map goes on in the east where it ends in the west.
+priv fn FitRoom.walk(mut room: FitRoom, given: FitGiven, line: Line) {
+    room.under.clear()
+    let (width, height) = (given.land.width.to_i64(), given.land.height.to_i64())
+    let (major, minor, error) = line.at(0)
+    let (x, y) = if line.is_steep { (minor, major) } else { (major, minor) }
+    let (column, row) = (if x >= 0 && x < width { x } else { game.number.rem_euclid(x, width) }, height - 1 - y)
+    // What a pixel further changes, and what a step to the side does.
+    let (east, north) = if line.is_steep { (0i64, 1i64) } else { (1i64, 0i64) }
+    let (side_east, side_north) = if line.is_steep { (line.step, 0i64) } else { (0i64, line.step) }
+    let at: u64 = 0
+    let before: u8 = 0xff
+    while at < line.count {
+        let (province, is_whole) = given.squares.look(row.to_u64(), column.to_u64())
+        let kind = room.kinds[province.to_u64()]
+        if kind != before {
+            room.under.push(Under { first: at, kind })
+            before = kind
+        }
+        let (in_column, in_row) = (column >> 3, row >> 3)
+        // All pixels of a square that lies in one province are alike.
+        while true {
+            at += 1
+            column += east
+            row -= north
+            error += line.rise
+            if 2 * error >= line.span {
+                column += side_east
+                row -= side_north
+                error -= line.span
+            }
+            if column >= width { column -= width } else if column < 0 { column += width }
+            if !is_whole || column >> 3 != in_column || row >> 3 != in_row || at >= line.count { break }
+        }
+    }
 }
 
 /// The longest stretch over the land and the water between its first and its last pixel; near a point, the one that lies closest to it
 /// unless another is much longer.
 priv fn FitRoom.best_stretch(mut room: FitRoom, given: FitGiven, from_: [f32; 2], to: [f32; 2], near: Option<[f32; 2]>) -> Option<Stretch> {
     if near is .Some(point) && !has_pixel(point) { return .None }
-    if !room.walk(given, from_, to) { return .None }
-    let (head, tail) = (0u64, room.under.len() - 1)
+    let .Some(line) = Line.of(given.land, from_, to) else { return .None }
+    room.walk(given, line)
+    let count = room.under.len()
+    // Everything counts where none of it is the land itself.
+    let (head, tail): (u64, u64) = (0, count - 1)
     let is_inside = false
-    for at in 0..room.under.len() {
-        if room.under[at] != INSIDE { continue }
+    let stretches: u64 = 0
+    for at in 0..count {
+        if room.under[at].kind != INSIDE { continue }
         if !is_inside { head = at }
         is_inside = true
         tail = at
     }
+    for at in head..tail + 1 { if room.under[at].kind != OUTSIDE && (at == head || room.under[at - 1].kind == OUTSIDE) { stretches += 1 } }
     let point = near ?? [0.0f32, 0.0f32]
-    let (px, py) = (point[0].to_i64(), point[1].to_i64())
+    let around: [i64; 2] = [point[0].to_i64(), point[1].to_i64()]
     let (best, best_length): (u64, u64) = (0, 0)
     let best_distance = std.i64.MAX
     let at = head
     while at <= tail {
-        if room.under[at] == OUTSIDE {
+        if room.under[at].kind == OUTSIDE {
             at += 1
             continue
         }
-        let start = at
-        while at <= tail && room.under[at] != OUTSIDE { at += 1 }
-        let length = at - start
-        if near is .None {
+        let start = room.under[at].first
+        while at <= tail && room.under[at].kind != OUTSIDE { at += 1 }
+        let end = if at < count { room.under[at].first } else { line.count }
+        let length = end - start
+        // The only one is the best one, however far away.
+        if near is .None || stretches == 1 {
             if length > best_length {
                 best = start
                 best_length = length
             }
             continue
         }
-        let nearest = std.i64.MAX
-        for pixel in start..at {
-            let (dx, dy) = (room.xs[pixel].to_i64() - px, room.ys[pixel].to_i64() - py)
-            nearest = std.num.min(nearest, dx * dx + dy * dy)
-        }
+        let nearest = line.nearest(start, end, around)
         let candidate = if nearest < best_distance { length.to_f32() * NEAR_BIAS } else { length.to_f32() }
         let incumbent = if best_distance < nearest { best_length.to_f32() * NEAR_BIAS } else { best_length.to_f32() }
         if incumbent.to_i32() < candidate.to_i32() {
@@ -605,8 +657,7 @@ priv fn FitRoom.best_stretch(mut room: FitRoom, given: FitGiven, from_: [f32; 2]
         }
     }
     if best_length == 0 { return .None }
-    let last = best + best_length - 1
-    .Some(Stretch { length: best_length, first: [room.xs[best].to_f32(), room.ys[best].to_f32()], last: [room.xs[last].to_f32(), room.ys[last].to_f32()] })
+    .Some(Stretch { length: best_length, first: line.pixel(best), last: line.pixel(best + best_length - 1) })
 }
 
 /// The middle of the land where a line through a letter, square to the name, crosses it.

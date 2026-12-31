@@ -189,6 +189,26 @@ test "every place is found again by its key" {
         assert blank_at(t, 1, START + 102) is .None && blank_at(t, 0, START) is .None
     }
 }
+test "an unseen end shows the bar colour through the hatch and a gap covers it" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let gap = widget.chart.DarkSpan { first: START + 101, last: .Some(START + 200), kind: .Gap, reason: value.Reason.of("off") }
+        let spec = TimelineSpec { gaps: [gap], ..a_spec() }
+        let run = Run { since: .HeldBefore, until: .Unseen, ..a_run("a", "pact", 10, .Some(100)) }
+        let given = timeline_given(a_timeline(300, spec, [a_lane("a")], [run]), 1)
+        let layout = laid(given, TimelineState {}, 900.0, .None, kit)
+        let sheet = draw.marks.Sheet.new()
+        let cx = kit.cx()
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } {
+            put_marks(mut sheet.out, draw.marks.Key.of("pact"), 0, layout.placed[0].runs.items[0].marks, cx)
+            put_marks(mut sheet.out, draw.marks.Key.of("gap"), 0, layout.gaps, cx)
+        }
+        let grounds = [mark.color2 for mark in sheet.out.records if mark.kind == draw.marks.HATCH]
+        assert grounds.len() > 2
+        assert grounds[0] == cx.missing_hatch(0.0).ground.bits && grounds[1] == grounds[0]
+        for at in 2u64..grounds.len() { assert grounds[at] == cx.gap_hatch().ground.bits }
+    }
+}
 test "an hour is found where it is drawn" {
     provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
         let kit = widget.family.Kit.new()

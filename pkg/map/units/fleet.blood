@@ -24,7 +24,6 @@ pub struct Candidate {
     /// Its way: a stretch of `Fleet.paths`.
     pub path: Span
     pub speed: f32
-    pub least_arc: f32
     pub may_arrive: bool
 }
 
@@ -110,13 +109,9 @@ pub struct FleetGiven {
     pub viewer: view map.reads.Viewer
     pub vision: view map.reads.Vision
     pub world: Option<map.reads.routes.RouteWorld>
-    /// The speed of the game's clock, where it is recorded, and the hour.
-    pub clock_speed: Option<i32>
     pub hour: i32
 }
 
-/// From this speed on units stand at once where they go.
-priv const FAST_CLOCK: i32 = 4
 /// The hour from which the game counts days here.
 priv const FIRST_HOUR: i32 = 43_800_000
 
@@ -130,13 +125,6 @@ priv fn priority_of(given: FleetGiven, owner: u32, target: u32) -> Option<(bool,
     let .Ok(is_enemy) = fought else { return .None }
     .Some((false, if is_enemy { 1u8 } else { 0u8 }))
 }
-/// How far along its way a unit stands at least. None when it goes and the speed of the clock is not recorded.
-priv fn least_arc_of(given: FleetGiven, path: [u32]) -> Option<f32> {
-    if path.is_empty() { return .Some(0.0) }
-    if given.clock_speed is .Some(speed) { .Some(if speed >= FAST_CLOCK { map.reads.routes.SETTLED_ARC } else { 0.0 }) } else { .None }
-}
-priv fn is_slow(given: FleetGiven) -> bool { given.clock_speed is .Some(speed) && speed < FAST_CLOCK }
-
 priv fn Fleet.put_path(mut fleet: Fleet, path: [u32]) -> Span {
     let first = fleet.paths.len().to_u32()
     for step in path { fleet.paths.push(step) }
@@ -169,12 +157,11 @@ pub fn Fleet.add_force(mut fleet: Fleet, given: FleetGiven, force: Force, route:
     let .Some(roster_owner) = given.viewer.slot(force.roster_owner) else { return fleet.refuse(mut choices, "naval_representative_owner: roster owner has no CountryLinks row") }
     let path = way.shown_path()
     let .Some((is_ours, priority)) = priority_of(given, roster_owner, way.target) else { return fleet.refuse(mut choices, "naval_representative_relations: country sharing/war operands are unavailable") }
-    let .Some(least_arc) = least_arc_of(given, path) else { return fleet.refuse(mut choices, "naval_animator_clock: Clock speed is unavailable") }
     let (points, next_arc): (u32, f32) = if placed.sample is .Some(sample) { (sample.points.to_u32(), sample.next_arc) } else { (0, 0.0) }
     let shown = fleet.put_path(path)
     fleet.candidates.push(Candidate {
         unit: .TaskForce(force.id), province: force.province, ordinal: number, kind: placed.kind, priority, is_ours, may_stand_on_land: false, points, next_arc
-        path: shown, speed: given.figures.defines.speeds[1], least_arc, may_arrive: is_slow(given) && way.combat_count == 0
+        path: shown, speed: given.figures.defines.speeds[1], may_arrive: way.combat_count == 0
     })
     let (root, turn): ([f32; 3], f32) = if placed.position.motion is .Some(motion) { (motion.at, motion.heading + MESH_FORWARD) } else { (placed.position.standing, 0.0) }
     let size: f32 = if placed.sample is .Some(sample) { sample.scale_between(placed.scales[0], placed.scales[1]) } else { placed.scales[0] }
@@ -366,12 +353,11 @@ priv fn Fleet.add_land_unit(mut fleet: Fleet, given: FleetGiven, id: u64, provin
     let .Some(terrain) = flags else { return "naval_representative_competitor_terrain: native province definition flags are unavailable" }
     let may_stand_on_land = (terrain & 3 != 0 || (shown >= 11 && shown < 19) || (shown >= 30 && shown < 38)) && (!route.naval_transfer || terrain & 1 == 0)
     let .Some((is_ours, priority)) = priority_of(given, owner, route.target) else { return "naval_representative_relations: country sharing/war operands are unavailable" }
-    let .Some(least_arc) = least_arc_of(given, path) else { return "naval_animator_clock: Clock speed is unavailable" }
     let is_fighting = route.combat_count != 0
     let span = if route.alternate_total != 0 { own.other } else { own.path }
     fleet.candidates.push(Candidate {
         unit: if class == .Division { .Division(id) } else { .RailwayGun(id) }, province, ordinal, kind: shown, priority, is_ours, may_stand_on_land, points: drawn.points.to_u32(), next_arc: drawn.next_arc
-        path: span, speed: if is_fighting { 0.0f32 } else { given.figures.defines.speeds[0] }, least_arc, may_arrive: is_slow(given) && !is_fighting
+        path: span, speed: if is_fighting { 0.0f32 } else { given.figures.defines.speeds[0] }, may_arrive: !is_fighting
     })
     ""
 }

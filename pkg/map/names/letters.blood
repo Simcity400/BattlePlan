@@ -9,6 +9,8 @@ pub struct Letters {
     beside: Vec<u32>
     /// By province the sums of its pixels, out of which the line of a name is fitted.
     shapes: Vec<ProvinceShape>
+    /// The province of each pixel, for lines over the map.
+    squares: content.map.raster.Squares
     /// By province whether the game's files declare it. Others have no name.
     defined: map.base.BitMask
     /// By province `WATER` where a name may cross it although it belongs to nobody, else `OUTSIDE`.
@@ -76,8 +78,8 @@ pub fn Letters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
             if own.kind != .Land { kinds[province.to_u64()] = WATER }
         }
     }
-    let Near { first, beside, shapes } = move near
-    Letters { first, beside, shapes, defined, kinds, names: effect_or_why(given, NAMES_FILE), floating: FloatingStyles.read(given) }
+    let Near { first, beside, shapes, squares } = move near
+    Letters { first, beside, shapes, squares, defined, kinds, names: effect_or_why(given, NAMES_FILE), floating: FloatingStyles.read(given) }
 }
 
 priv fn effect_or_why(given: map.world.LoadGiven, file: str) -> Result<shade.Effect, str> needs { map.world.Loading } {
@@ -113,11 +115,12 @@ struct Near {
     first: Vec<u32>
     beside: Vec<u32>
     shapes: Vec<ProvinceShape>
+    squares: content.map.raster.Squares
 }
 
 /// What an earlier opening has kept of `Near`, or worked out now.
 fn Near.held(basis: map.world.Basis, land: map.base.ProvinceMap, count: u64) -> Near needs { content.Reading } fails { content.Failure } {
-    basis.layers().recorded_only().kept_after("letters", "1 $count", ["provinces", "adjacencies"], { _ => .Ok(Near.read(land, basis.geometry.borders, basis.adjacencies, count)) })?
+    basis.layers().recorded_only().kept_after("letters", "2 $count", ["provinces", "adjacencies"], { _ => .Ok(Near.read(land, basis.geometry.borders, basis.adjacencies, count)) })?
 }
 
 /// Two provinces lie side by side when two of their pixels do; the map's east end lies beside its west end. Where four different ones meet in
@@ -157,7 +160,7 @@ fn Near.read(land: map.base.ProvinceMap, borders: map.base.BorderPixels, adjacen
         first[province + 1] = first[province + 1] + 1
     }
     for province in 0..count { first[province + 1] = first[province + 1] + first[province] }
-    Near { first, beside, shapes }
+    Near { first, beside, shapes, squares: content.map.raster.Squares.of(land.picture) }
 }
 
 @inline

@@ -58,7 +58,7 @@ fn equipment_by_month(options: views.shared.Options, on: views.shared.Ground, mu
 fn every_battle(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
     let slots: Vec<u64> = []
     if options.country(views.shared.COUNTRY) is .Some(tag) { for slot in views.shared.slots_ever(on.tenures, tag) { slots.push(slot.to_u64()) } }
-    facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, slots)) }
+    facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of_fighters(facts.land.BATTLES_COUNTRY, slots)), is_unnamed: true }
 }
 
 /// A row of the table: a year, or a month of the year that was opened. `first`, `last`: its months as `game.time.month_index` counts them.

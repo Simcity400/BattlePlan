@@ -102,11 +102,14 @@ pub struct NextLane {
     stands: bool
     /// Whether the memory lacked something of the hour that was asked for last.
     lacks: bool
-    /// How long the last hour took that was read from the file, in seconds: 0 behind one that the memory had. And until when the threads belong to whoever fills the memory.
+    /// How long the last hour took that was read from the file, in seconds: 0 behind one that the memory had.
     read_took: f64 = 0.0
-    reads_from: u64 = 0
-    /// Whether only one such hour is read at a time, with a rest behind it.
+    /// Whether only one such hour is read at a time.
     reads_alone: bool = false
+    /// Whether an hour of this play has come. Until then nobody begins a second one beside the first: it would open the same epochs once more.
+    has_come: bool = false
+    /// What the hours of a play that come from the file keep for the next one: as many as were read side by side, the warmest last.
+    stores: Vec<record.hour.Lately> = []
     /// What the memory was when neither it nor the file had anything for a play: until it is another one nobody asks for the same nothing.
     empty_with: Option<HeldNow> = .None
     /// The hour that is shown, for more of the map: whether somebody is at it, what has come, and what it was asked for last. Nobody asks for the same twice.
@@ -172,6 +175,8 @@ pub const ABREAST: u64 = 2
 fn NextLane.rest(mut lane: NextLane) {
     lane.lay_back()
     for own in mut lane.idle { own.slot.pair.let_go() }
+    lane.stores = []
+    lane.has_come = false
     lane.position = .None
     lane.read_took = 0.0
     lane.empty_with = .None
@@ -201,7 +206,10 @@ pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs 
 fn NextHour.make_room(mut next: NextHour, source: Source) {
     defer next.slot.pair.keep_sections()
     if !next.is_bare { return }
+    // What the hour before has left open for this one comes along into the new room.
+    let store = next.slot.pair.hand_on()
     next.slot.pair = map.hour.Pair.of(source.held.history, next.slot.room)
+    if move store is .Some(own) { next.slot.pair.take_over(move own) }
     next.is_bare = false
 }
 priv fn NextHour.work_texts(mut next: NextHour, source: Source, given: MapGiven) needs { SlotWork } {
@@ -308,7 +316,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
         is_near = true
     } else {
         let .Some(plays) = ask.plays else { return .None }
-        if !plays.is_sought && lane.holds_off(held_now(source), away, std.perf.now_ns()) { return .None }
+        if !plays.is_sought && lane.holds_off(held_now(source), away) { return .None }
         // A hand that came to the last hour stays there, and in a gap there is nothing to work out.
         let wanted = lane.wants(before, plays, away, { hour => (try map.hour.Moment.of(source.line, std.num.min(hour, source.line.through()))).ok() })
         if wanted is .None && lane.lacks_own(before, plays, away, std.perf.now_ns()) {
@@ -338,6 +346,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.is_sought = !is_near && ask.plays is .Some(plays) && plays.is_sought
     next.jumps = ask.jumps
     next.fills = !is_near && !next.is_sought
+    if next.fills { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? record.hour.Lately.of_play()) }
     next.is_read = false
     next.asked_with = .Some(held_now(source))
     // Those that are passed over on the way to it are told with it. From afar nobody sees them, and only those are of use that are owed from before.
@@ -354,9 +363,9 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
 @derive(Copy, Eq)
 struct HeldNow { recording: u64, taken: u64 }
 priv fn held_now(source: Source) -> HeldNow { HeldNow { recording: source.held.history.recording, taken: source.held.taken } }
-/// Whether a play asks for no hour now: the memory had nothing and is as it was, or the last hour came from the file and there are few threads. Then one such hour is read at a time, and for half of the time at most: the threads
-/// belong to whoever fills the memory, behind whom every picture has its hour again. Where there are more the hours follow each other as those that the memory has, or the map would show every fourth one for the first second.
-fn NextLane.holds_off(lane: NextLane, now_with: HeldNow, away: u64, now: u64) -> bool { lane.empty_with == .Some(now_with) || lane.read_took > 0.0 && lane.reads_alone && (away != 0 || now < lane.reads_from) }
+/// Whether a play asks for no hour now: the memory had nothing and is as it was, or somebody is at one and it is the first of this play, or comes from the file and there are few threads. Then one such hour is read at a time: it has all that the one before
+/// it left open, and two side by side would each open the epochs for themselves.
+fn NextLane.holds_off(lane: NextLane, now_with: HeldNow, away: u64) -> bool { lane.empty_with == .Some(now_with) || away != 0 && (!lane.has_come || lane.read_took > 0.0 && lane.reads_alone) }
 /// The ground for which the next hour is made: that of the one before, as long as it will do.
 fn NextLane.ground_to_make(lane: NextLane, slot: HourSlot, ask: HourAsk) -> map.layers.run.Ground {
     let .Some(coming) = ask.coming else { return ask.ground }
@@ -431,12 +440,15 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         if next.is_made { lane.near.push(move next) } else { lane.idle.push(move next) }
         return
     }
+    if next.fills {
+        lane.has_come = true
+        if next.slot.pair.hand_on() is .Some(own) { lane.stores.push(own) }
+    }
     let took = next.made_ns.saturating_sub(next.asked_ns).to_f64() / 1.0e9
     // An answer without an hour says nothing of how long one takes, and one from the file nothing of those that the memory has.
     if next.is_made {
         if next.is_read {
             lane.read_took = took.max(1.0e-9)
-            lane.reads_from = next.made_ns + next.made_ns.saturating_sub(next.asked_ns)
             lane.reads_alone = !next.has_threads
         } else {
             lane.read_took = 0.0

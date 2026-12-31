@@ -51,19 +51,42 @@ test "a unit icon follows over the seam and snaps on the squared residual, leavi
     assert IconGlide.of(10_000.0f32, 1.0f32, 0.0f32).share == 1.0f32
     assert rules.towards([0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 100.0f32) == [0.0f32, 1.0f32, 0.0f32]
     assert rules.towards([0.0, 0.0, 0.0], [0.0, 1.0, 1.0], 100.0f32) == [0.0f32, 0.5f32, 0.5f32]
+    let glides = Glides.new()
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, game_speed: .Some(2), speeds: [1.0, 1.0], icons: .Some(rules), still: false, starts: false }
+    let (last, target): (Option<[f32; 3]>, [f32; 3]) = (.Some([99.0f32, 0.0, 0.0]), [1.0f32, 0.0, 0.0])
+    glides.begin(frame)
+    // A new counter begins where it belongs, and so do all where playing begins or stands.
+    assert glides.lead_icon(.None, target, 100.0f32) == target && !glides.are_running()
+    assert glides.lead_icon(last, target, 100.0f32)[0] == 0.0f32 && glides.are_running()
+    glides.begin(frame)
+    assert glides.lead_icon(.Some([0.0f32, 0.0, 0.0]), target, 100.0f32) == target && !glides.are_running()
+    for own in [GlideFrame { starts: true, ..frame }, GlideFrame { still: true, ..frame }, GlideFrame { game_speed: .None, ..frame }] {
+        glides.begin(own)
+        assert glides.lead_icon(last, target, 100.0f32) == target && !glides.are_running()
+    }
+}
+
+test "a unit that still walks into its province has a slot of its own there until it has arrived" {
+    let samples: Vec<Sample> = []
+    spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
+    let course = Course { province: 5, path: [6], class: .Division, in_battle: false, snapped: false, ends: [[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]], samples, next: 8, scales: [1.0, 1.0], width: 100.0 }
+    let there = Course { province: 6, path: [], samples: [], next: 0, ..course.clone() }
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, game_speed: .Some(2), speeds: [20.0, 1.0], still: false, starts: false }
     provide { sys.maths.C } {
-        let glides = Glides.new()
-        let unit = map.base.Unit.Division(4)
-        let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], icons: .Some(rules), still: false, starts: false }
+        let (glides, unit, walked) = (Glides.new(), map.base.Unit.Division(4), 0u32)
         glides.begin(frame)
-        glides.follow(unit, 11, 5, 0, .None, [99.0, 0.0, 0.0], .None, .None, 100.0)
-        assert glides.spot(unit, true) is .Some(spot) && spot.counter[0] == 99.0f32
-        let later = GlideFrame { hour: 12, head: Head { hour: 12, fraction: 0.0 }, ..frame }
-        glides.begin(later)
-        glides.follow(unit, 12, 6, 0, .None, [1.0, 0.0, 0.0], .None, .None, 100.0)
-        assert glides.spot(unit, true) is .Some(spot) && spot.at[0] == 1.0f32 && spot.counter[0] == 0.0f32 && glides.are_running()
-        glides.begin(later)
-        assert glides.spot(unit, true) is .Some(spot) && spot.counter[0] == 1.0f32 && !glides.are_running()
+        glides.follow(unit, 11, 5, 12, .None, [11.0, 0.0, 0.0], .None, .Some(course), 100.0)
+        assert glides.spot(unit, true) is .Some(_) && glides.slot(unit) == .Some((5, 12))
+        for picture in 1..40i32 {
+            glides.begin(GlideFrame { time: 1.0f32 + picture.to_f32() * 0.1f32, hour: 12, head: Head { hour: 12, fraction: 0.0 }, ..frame })
+            if picture == 1 { glides.follow(unit, 12, 6, 0, .None, [20.0, 0.0, 0.0], .None, .Some(there.clone()), 100.0) }
+            let is_there = glides.spot(unit, true) is .Some(own) && own.at == [20.0f32, 0.0, 0.0]
+            assert glides.slot(unit) == .Some((6, if is_there { 0 } else { 1 }))
+            if !is_there { walked += 1 }
+        }
+        assert walked > 1 && walked < 39
+        glides.begin(GlideFrame { time: 9.0, hour: 12, still: true, ..frame })
+        assert glides.slot(unit) is .None
     }
 }
 
@@ -71,7 +94,7 @@ test "a still picture has no unit between two places" {
     provide { sys.maths.C } {
         let glides = Glides.new()
         let unit = map.base.Unit.Division(4)
-        let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.5 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+        let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.5 }, game_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
         assert glides.knows(unit, 11) && glides.spot(unit, true) is .None
         glides.begin(frame)
         assert !glides.knows(unit, 11)
@@ -81,7 +104,7 @@ test "a still picture has no unit between two places" {
         glides.follow(unit, 12, 6, 0, .None, [4.0, 0.0, 0.0], .None, .None, 100.0)
         assert glides.spot(unit, true) == .Some(Spot { at: [2.0, 0.0, 0.0], counter: [2.0, 0.0, 0.0], drawn: .None, is_between: true })
         // Without the speed of the game's clock nothing glides, but all stand at one hour.
-        glides.begin(GlideFrame { hour: 12, clock_speed: .None, ..frame })
+        glides.begin(GlideFrame { hour: 12, game_speed: .None, ..frame })
         assert glides.spot(unit, true) == .Some(Spot { at: [4.0, 0.0, 0.0], counter: [4.0, 0.0, 0.0], drawn: .None, is_between: false })
         glides.begin(GlideFrame { still: true, ..frame })
         assert glides.spot(unit, true) is .None && glides.knows(unit, 12) && !glides.are_running()
@@ -92,7 +115,7 @@ test "an absent unit loses its track and the first port after a gap stands at th
     provide { sys.maths.C } {
         let glides = Glides.new()
         let unit = map.base.Unit.TaskForce(4)
-        let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+        let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, game_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
         glides.begin(frame)
         glides.follow(unit, 11, 5, 0, .None, [2.0, 0.0, 0.0], .Some([3.0, 0.0, 0.0]), .None, 100.0)
         assert glides.spot(unit, true) is .Some(spot) && spot.counter[0] == 3.0f32
@@ -112,7 +135,7 @@ test "many units are looked up and moved on in one go, and a gun that the camera
     let samples: Vec<Sample> = []
     spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
     let course = Course { province: 5, path: [6, 7], class: .RailwayGun, in_battle: false, snapped: false, ends: [[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]], samples, next: 8, scales: [1.0, 1.0], width: 100.0 }
-    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, game_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
     // One may be asked for twice, and between them are some that nobody asks for.
     let units: Vec<map.base.Unit> = [.Division(2), .Division(2), .Division(7), .RailwayGun(1), .RailwayGun(3)]
     let unknown: Vec<map.base.Unit> = []
@@ -147,7 +170,7 @@ test "only a unit with another province or way is worked out anew" {
     let (path, other): ([u32], [u32]) = ([6, 7], [6, 8])
     let route = UnitRoute { class: .Division, combat_role: 0, combat_count: 0, combat_province: 0, target: 7, naval_transfer: false, path_total: 2, path, alternate_total: 0, alternate_path: path[0..0] }
     let unit = map.base.Unit.Division(4)
-    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, game_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
     provide { sys.maths.C } {
         assert course.at_hour() is .Some(own) && own[0] > 10.5f32 && Course { snapped: true, ..course.clone() }.at_hour() is .None
         let glides = Glides.new()
@@ -176,7 +199,7 @@ test "a figure turns once per picture and finishes facing its new stretch even a
         Sample { at: [2.0, 0.0, 0.5], arc: 2.5 }
     ]
     let course = Course { province: 5, path: [6], class: .Division, in_battle: false, snapped: false, ends: [[0.0, 0.0, 0.0], [2.0, 0.0, 0.5]], samples, next: 2, scales: [1.0, 1.0], width: 100.0 }
-    let frame = GlideFrame { time: 0.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, clock_speed: .Some(2), speeds: [20.0, 1.0], turn_speed: 20.0, still: false, starts: false }
+    let frame = GlideFrame { time: 0.0, hour: 11, head: Head { hour: 11, fraction: 0.0 }, game_speed: .Some(2), speeds: [20.0, 1.0], turn_speed: 20.0, still: false, starts: false }
     provide { sys.maths.C } {
         let glides = Glides.new()
         let unit = map.base.Unit.Division(4)
@@ -204,7 +227,7 @@ test "a unit at the end of its way is where its hour has it" {
     spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
     let course = Course { province: 5, path: [6], class: .Division, in_battle: false, snapped: false, ends: [[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]], samples, next: 8, scales: [1.0, 1.0], width: 100.0 }
     // The head runs an hour ahead of the picture.
-    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 12, fraction: 0.5 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 12, fraction: 0.5 }, game_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
     provide { sys.maths.C } {
         let glides = Glides.new()
         glides.begin(frame)

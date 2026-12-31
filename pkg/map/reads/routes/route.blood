@@ -20,7 +20,7 @@ pub fn StackKindInputs.plain(class: map.base.CounterClass, combat_role: u8) -> S
 }
 
 /// A unit that is shipped and goes on.
-priv const SHIP_IN_PORT_GOING: u32 = 20
+const SHIP_IN_PORT_GOING: u32 = 20
 priv const ATTACKS: u8 = 1
 priv const DEFENDS: u8 = 2
 

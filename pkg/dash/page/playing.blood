@@ -139,13 +139,15 @@ priv enum Way { Whole, InParts }
 pub fn PlayJob.count(job: PlayJob) -> u64 { job.field.minds.len() }
 /// Asks the campaign for all of these widgets at the hour and makes their pictures, on a worker. `campaign`: the one that the page was read from last, or as it stands by now. The charts and pages of logs that are drawn
 /// or looked for by others are noted as in a turn, and asked for when the job is back (`Page.lines_job`, `Page.search_job`).
-pub fn PlayJob.run(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign: campaign.open.Campaign) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
+pub fn PlayJob.run(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign: campaign.open.Campaign) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } { job.run_whole(kinds, campaign, { move _ => () }) }
+/// `sends`: with `Field.sends_charts`, gets the charts that others draw as soon as they are known.
+priv fn PlayJob.run_whole(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign: campaign.open.Campaign, sends: (move campaign.open.LinesJob) -> ()) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
     let given = std.mem.replace(mut job.field.given, [])
     if given.is_empty() || given[0].line >= campaign.lines.len() { job.field.given = given; return }
     let tiles = std.mem.replace(mut job.field.minds, [])
     let stands = std.mem.replace(mut job.field.stands, [])
     job.field.may_leave_out = job.goes_again
-    let done = try read_leaf(mut tiles, mut job.field, mut stands, job.nobody, job.around, given[0].track(kinds), campaign, job.hour, false)
+    let done = try read_leaf(mut tiles, mut job.field, mut stands, job.nobody, job.around, given[0].track(kinds), campaign, job.hour, false, sends)
     // In a turn nobody is left out.
     job.field.may_leave_out = false
     job.left_out = std.mem.replace(mut job.field.left_out, [])
@@ -174,7 +176,13 @@ pub struct PlayAsked { pub role: settings.campaigns.Role, pub ticket: u64, priv 
 pub struct PlayErrands { pub lines: Option<campaign.open.LinesJob> = .None, pub search: Option<(campaign.open.SearchJob, campaign.open.Searcher)> = .None }
 /// `run`, and what is ready goes out at once: nobody waits for the slowest widget of the page, and charts and logs are begun by their own lanes while this one works out the rest.
 pub fn PlayJob.run_in_parts(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign: campaign.open.Campaign, tell: (move PlayPart) -> (), ask: (move PlayAsked) -> ()) needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } {
-    if job.way != .InParts { job.run(kinds, campaign); return }
+    if job.way != .InParts {
+        let (role, ticket) = (job.role, job.ticket)
+        job.field.sends_charts = job.hour.makes_logs
+        job.run_whole(kinds, campaign, { move lines => ask(PlayAsked { role, ticket, lines: .Some(move lines), search: .None }) })
+        job.field.sends_charts = false
+        return
+    }
     let given = std.mem.replace(mut job.field.given, [])
     if given.is_empty() || given[0].line >= campaign.lines.len() { job.field.given = given; return }
     let tiles = std.mem.replace(mut job.field.minds, [])
@@ -183,7 +191,7 @@ pub fn PlayJob.run_in_parts(mut job: PlayJob, kinds: dash.kinds.Kinds, campaign:
     job.field.board.answer_one_by_one(true)
     // Each round answers one widget or makes a picture, and one that follows a rule may be asked for twice. What is left behind that is the turn's, as ever.
     for _ in 0..3 * tiles.len() + 1 {
-        let done = try read_leaf(mut tiles, mut job.field, mut stands, job.nobody, job.around, given[0].track(kinds), campaign, job.hour, true)
+        let done = try read_leaf(mut tiles, mut job.field, mut stands, job.nobody, job.around, given[0].track(kinds), campaign, job.hour, true, { move _ => () })
         job.is_rewritten = if done is .Ok(turned) { turned is .Rewritten } else { true }
         // The last ones go home with the job.
         if job.is_rewritten || !job.field.board.is_behind() && job.field.behind is .None { break }
@@ -440,7 +448,7 @@ pub fn Page.think(mut page: Page, track: Track, campaign: campaign.open.Campaign
         tile.hold_until(hour, track.extent)
     }
     let job = page.set_out(at, track, moment, ticket, campaign.open.PageHour { hour, jumps: moment.jumps, has_time: true })
-    if is_whole { job.way = .Whole }
+    if is_whole { job.way = .Whole; job.hour.makes_logs = true }
     .Some(move job)
 }
 /// Whether somebody beside the frames should do it. Not while a page is whole: what is new for it then is little, and what is looked at stays as it is.

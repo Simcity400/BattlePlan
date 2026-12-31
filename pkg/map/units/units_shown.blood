@@ -94,6 +94,11 @@ pub struct UnitsShown {
     formations: Vec<Formation> = []
     hulls: Vec<Hull> = []
     places: Vec<StoodAt> = []
+    /// The figures on land that are wanted in this picture: those of the hour, and those that its layer has put into a stack although they are still on their way there.
+    wanted: Vec<Standing> = []
+    kept: Vec<StoodAt> = []
+    /// While some are kept, the units of stacks that are still on their way, with the slots that they take meanwhile.
+    coming: Vec<(map.base.Unit, (u32, u32))> = []
     stacked: Vec<map.base.Unit> = []
     /// Who is looked up in each hour.
     followed: Vec<map.base.Unit> = []
@@ -205,14 +210,14 @@ priv fn Progress.begin_anew(mut own: Progress, candidate: Candidate) {
     own.deadline = .None
     own.arc = 0.0
 }
-priv fn Progress.advance(mut own: Progress, candidate: Candidate, day: i32, passed: f32, whole: bool) {
+priv fn Progress.advance(mut own: Progress, candidate: Candidate, day: i32, passed: f32, whole: bool, fastest: bool) {
     if own.has_arrived {
         if own.deadline is .None { own.deadline = .Some(day + ARRIVAL_DAYS) }
-        own.arc = if whole { own.next_arc } else { (own.arc + passed * candidate.speed).clamp(0.0f32, own.next_arc) }
+        own.arc = if whole || fastest { own.next_arc } else { (own.arc + passed * candidate.speed).clamp(0.0f32, own.next_arc) }
         if own.arc == own.next_arc { own.begin_anew(candidate) }
         return
     }
-    own.arc = if own.path.count == 0 || own.points == 0 { 0.0 } else if whole { 1.0 } else { (own.arc + passed * candidate.speed).clamp(candidate.least_arc, 1.0f32) }
+    own.arc = if own.path.count == 0 || own.points == 0 { 0.0 } else if whole { 1.0 } else { (own.arc + passed * candidate.speed).clamp(if fastest { map.reads.routes.SETTLED_ARC } else { 0.0f32 }, 1.0f32) }
 }
 
 /// Pictures of stacks are numbered below this.
@@ -235,7 +240,7 @@ fn UnitsShown.choose(mut shown: UnitsShown, first: u64, end: u64, step: PictureS
         if kind >= STACK_KINDS || counts[kind] == MOST_OF_A_KIND { continue }
         counts[kind] = counts[kind] + 1
         let place = shown.progress_of(own.unit)
-        shown.progress[place].advance(own, shown.day, step.passed, step.whole)
+        shown.progress[place].advance(own, shown.day, step.passed, step.whole, glides.is_fastest())
         let (arc, goes) = (shown.progress[place].arc, shown.progress[place].points != 0)
         let is_ship = own.unit is .TaskForce(_)
         if (is_ship && !step.now[1]) || (!is_ship && (!own.may_stand_on_land || !step.now[0])) { continue }
@@ -277,18 +282,19 @@ pub fn UnitsShown.advance(mut shown: UnitsShown, stock: Stock, figures: Figures,
     shown.patrols.advance(figures.waters, figures.defines, seen, sailed, mut shown.identity)
 
     shown.begin_figures()
+    shown.keep_coming(mut glides)
     std.mem.swap(mut shown.provinces, mut shown.provinces_before)
     shown.provinces.clear()
     shown.grows = false
     let (was_seen, spent_from) = (LastSight { camera: seen.camera, size: seen.size, admissions: [] }, std.u32.MAX)
     let (land, ship, old, known): (u64, u64, u64, u64) = (0, 0, 0, 0)
-    while land < shown.lands.len() || ship < shown.candidates.len() || old < shown.before.len() {
+    while land < shown.wanted.len() || ship < shown.candidates.len() || old < shown.before.len() {
         let province = std.u32.MAX
-        if land < shown.lands.len() { province = std.num.min(province, shown.lands[land].province) }
+        if land < shown.wanted.len() { province = std.num.min(province, shown.wanted[land].province) }
         if ship < shown.candidates.len() { province = std.num.min(province, shown.candidates[ship].province) }
         if old < shown.before.len() { province = std.num.min(province, shown.before[old].standing.province) }
         let (land_end, ship_end, old_end) = (land, ship, old)
-        while land_end < shown.lands.len() && shown.lands[land_end].province == province { land_end += 1 }
+        while land_end < shown.wanted.len() && shown.wanted[land_end].province == province { land_end += 1 }
         while ship_end < shown.candidates.len() && shown.candidates[ship_end].province == province { ship_end += 1 }
         while old_end < shown.before.len() && shown.before[old_end].standing.province == province { old_end += 1 }
         while known < shown.provinces_before.len() && shown.provinces_before[known].0 < province { known += 1 }
@@ -397,14 +403,52 @@ priv fn UnitsShown.note_growth(mut shown: UnitsShown, step: PictureStep, scale: 
     if (is_shrinking && (scale <= 0.0f32 || speed > 0.0f32)) || (!is_shrinking && scale < 1.0f32 && step.defines.grow > 0.0f32) { shown.grows = true }
 }
 
+/// Takes the figures of the hour, and lets each that was there go on whose unit is still on its way into a stack: in the game it has a slot of its own until it has arrived, and so has
+/// the figure of those who stand there already.
+fn UnitsShown.keep_coming(mut shown: UnitsShown, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+    shown.wanted.clear()
+    shown.kept.clear()
+    shown.coming.clear()
+    shown.wanted.append_copy(shown.lands)
+    if glides.is_still() { return }
+    // Who is still on the way shows only once the units have been moved on in this picture.
+    for unit in shown.stacked { let _ = glides.spot(unit, true) }
+    for figure in shown.before {
+        if figure.is_ship() || figure.is_shrinking { continue }
+        let unit = figure.standing.unit
+        let .Some((province, _)) = glides.slot(unit) else { continue }
+        if glides.is_absent(unit) || shown.wanted.any({ own => own.unit == unit }) { continue }
+        // Whose stack is it now? The stack's own figure is another unit's.
+        let .Some(stack) = shown.stack_of(unit) else { continue }
+        // Who stands there goes on standing for the stack while the one whom the layer names is still coming.
+        if !glides.is_coming(unit) && !(stack.stack.province == province && glides.is_coming(stack.unit)) { continue }
+        shown.wanted.push(Standing { province, ..figure.standing })
+        let instance = figure.standing.instance
+        shown.kept.push(StoodAt { unit, at: instance.position, rotation: instance.rotation, scale: 1.0f32, stack: stack.stack, first: stack.first, lead: unit })
+    }
+    if shown.kept.is_empty() { return }
+    for unit in shown.stacked { if glides.is_coming(unit) && glides.slot(unit) is .Some(slot) { shown.coming.push((unit, slot)) } }
+    shown.wanted.sort_by { a, b => a.province.cmp(b.province).then(a.unit.cmp(b.unit)) }
+    shown.kept.sort_by { a, b => a.unit.cmp(b.unit) }
+}
+priv fn UnitsShown.slot_coming(shown: UnitsShown, unit: map.base.Unit) -> Option<(u32, u32)> {
+    for own in shown.coming { if own.0 == unit { return .Some(own.1) } }
+    .None
+}
+/// The stack of more than one in which the hour's layer has the unit.
+priv fn UnitsShown.stack_of(shown: UnitsShown, unit: map.base.Unit) -> Option<StoodAt> {
+    for own in shown.places { if own.stack.count > 1 && shown.stacked.view_of()[own.first.to_u64()..(own.first + own.stack.count).to_u64()].any({ member => member == unit }) { return .Some(own) } }
+    .None
+}
+
 /// Puts the figures on land of a province into the new picture. `allowed` is how many may come new in it; they count for nobody else.
 fn UnitsShown.stand_lands(mut shown: UnitsShown, step: PictureStep, first: u64, end: u64, old: u64, old_end: u64, allowed: u32) {
     let (at, before, come) = (first, old, 0u32)
     while before < old_end && shown.before[before].is_ship() { before += 1 }
     while at < end || (before < old_end && !shown.before[before].is_ship()) {
         let has_old = before < old_end && !shown.before[before].is_ship()
-        let is_wanted = at < end && (!has_old || shown.lands[at].unit <= shown.before[before].standing.unit)
-        let is_kept = has_old && (!is_wanted || shown.before[before].standing.unit == shown.lands[at].unit)
+        let is_wanted = at < end && (!has_old || shown.wanted[at].unit <= shown.before[before].standing.unit)
+        let is_kept = has_old && (!is_wanted || shown.before[before].standing.unit == shown.wanted[at].unit)
         if is_kept && (!is_wanted || !step.now[0]) {
             // It goes, or nobody sees it from so high.
             let figure = shown.before[before]
@@ -416,9 +460,9 @@ fn UnitsShown.stand_lands(mut shown: UnitsShown, step: PictureStep, first: u64, 
             }
         } else if is_kept {
             let figure = shown.before[before]
-            let is_same = figure.standing.entity == shown.lands[at].entity
+            let is_same = figure.standing.entity == shown.wanted[at].entity
             let entity = figure.standing.entity
-            figure.standing = shown.lands[at]
+            figure.standing = shown.wanted[at]
             if !is_same && come < allowed {
                 figure.identity = shown.new_identity()
                 figure.scale = step.first_scale(0)
@@ -439,7 +483,7 @@ fn UnitsShown.stand_lands(mut shown: UnitsShown, step: PictureStep, first: u64, 
                 let identity = shown.new_identity()
                 let scale = step.first_scale(0)
                 shown.note_growth(step, scale, false, 0)
-                shown.figures.push(ShownFigure { standing: shown.lands[at], identity, graphics: 0, scale, is_shrinking: false })
+                shown.figures.push(ShownFigure { standing: shown.wanted[at], identity, graphics: 0, scale, is_shrinking: false })
                 come += 1
             } else { shown.grows = true }
         }
@@ -560,20 +604,19 @@ priv fn UnitsShown.berth(mut shown: UnitsShown, hull: u64, part: u64, mut berths
 /// should be. Where a unit is does not depend on the hour of its layer.
 fn UnitsShown.glide(mut shown: UnitsShown, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
     shown.glides.clear()
-    for unit in shown.stacked { let _ = glides.spot(unit, true) }
     for index in 0..shown.places.len() {
         let own = shown.places[index]
-        let lead = glides.leader(own.stack, own.lead, { member => shown.stacked[(own.first + member).to_u64()] })
+        // Whoever still comes goes its own way, while the figure of those who stand there stays.
+        let lead = if own.stack.count > 1 && glides.is_coming(own.unit) && shown.kept.any({ other => other.first == own.first }) { own.unit } else { glides.leader(own.stack, own.lead, { member => shown.stacked[(own.first + member).to_u64()] }) }
         shown.places[index].lead = lead
-        let .Some(spot) = glides.spot(lead, true) else { continue }
-        if spot.drawn is .None && spot.at == own.at { continue }
-        let made = Glide { unit: own.unit, base: own.at, at: spot.at, turn: 0.0, scale: 1.0 }
-        if spot.drawn is .Some(there) {
-            // Between the places of two hours a unit goes straight and keeps its turn.
-            if (!spot.is_between || spot.at == there.at) && there.heading is .Some(heading) { made.turn = heading + MESH_FORWARD - own.rotation }
-            if there.scale is .Some(size) && own.scale > 0.0f32 { made.scale = size / own.scale }
+        shown.glide_one(own, lead, mut glides)
+    }
+    if !shown.kept.is_empty() {
+        for index in 0..shown.kept.len() {
+            let own = shown.kept[index]
+            shown.glide_one(own, own.unit, mut glides)
         }
-        shown.glides.push(made)
+        shown.glides.sort_by { a, b => a.unit.cmp(b.unit) }
     }
     // A stale layer may still use a departed unit's model for a surviving stack.
     // Only drop that model when its current leader is gone too.
@@ -586,6 +629,18 @@ fn UnitsShown.glide(mut shown: UnitsShown, mut glides: map.reads.routes.Glides) 
             at < places.len() && places[at].unit == unit && !glides.is_absent(places[at].lead)
         }
     }
+}
+/// Moves the figure of a stack to where the unit is with which it goes.
+priv fn UnitsShown.glide_one(mut shown: UnitsShown, own: StoodAt, lead: map.base.Unit, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+    let .Some(spot) = glides.spot(lead, true) else { return }
+    if spot.drawn is .None && spot.at == own.at { return }
+    let made = Glide { unit: own.unit, base: own.at, at: spot.at, turn: 0.0, scale: 1.0 }
+    if spot.drawn is .Some(there) {
+        // Between the places of two hours a unit goes straight and keeps its turn.
+        if (!spot.is_between || spot.at == there.at) && there.heading is .Some(heading) { made.turn = heading + MESH_FORWARD - own.rotation }
+        if there.scale is .Some(size) && own.scale > 0.0f32 { made.scale = size / own.scale }
+    }
+    shown.glides.push(made)
 }
 fn UnitsShown.glide_of(shown: UnitsShown, unit: map.base.Unit) -> Option<Glide> {
     let at = shown.glides.view_of().partition_point({ own => own.unit < unit })
@@ -623,12 +678,20 @@ pub fn UnitsShown.drawn_units(shown: UnitsShown, mut members: Vec<map.base.Unit>
         // The figures of one unit stand beside each other.
         if instance.scale == 0.0f32 || figure.is_shrinking || previous == .Some(unit) { continue }
         previous = .Some(unit)
-        let place = shown.places.view_of().partition_point({ own => own.unit < unit })
-        if place == shown.places.len() || shown.places[place].unit != unit { continue }
-        let stood = shown.places[place]
+        let found: Option<StoodAt> = .None
+        for own in shown.kept { if own.unit == unit { found = .Some(own) } }
+        for own in shown.places { if found is .None && own.unit == unit { found = .Some(own) } }
+        let .Some(stood) = found else { continue }
         let first = members.len().to_u32()
+        // A stack with a kept figure has two: each stands for those that come, or for those that are there, as its own unit does.
+        let is_parted = shown.kept.any({ own => own.first == stood.first })
         if stood.stack.count < 2 { members.push(unit) } else {
-            for member in stood.first..stood.first + stood.stack.count { members.push(shown.stacked[member.to_u64()]) }
+            for member in stood.first..stood.first + stood.stack.count {
+                let one = shown.stacked[member.to_u64()]
+                // Whoever has a figure of its own is under that one.
+                let has_own = one != unit && (shown.kept.any({ own => own.unit == one }) || shown.places.any({ own => own.unit == one }))
+                if !is_parted || !has_own && shown.slot_coming(one) == shown.slot_coming(unit) { members.push(one) }
+            }
         }
         let at = figure.drawn_at(instance)
         out.push(DrawnFigure { lead: stood.lead, province: figure.standing.province, at, first, count: members.len().to_u32() - first })

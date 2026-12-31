@@ -609,31 +609,34 @@ test "an answer without an hour says nothing of how long one takes, and the same
     for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 14.4 }) }
     for _ in 0..12u64 { lane.receive(made(10, 7, 0.024)) }
     let lead = lane.lead()
-    assert (lead - 0.03).abs() < 1.0e-6 && !lane.holds_off(memory(5, 1), 0, 0)
+    assert (lead - 0.03).abs() < 1.0e-6 && !lane.holds_off(memory(5, 1), 0)
     // Each is there in 0.2 ms, for there was nothing to work out.
     for _ in 0..50u64 { lane.receive(NextHour { is_made: false, fills: true, asked_with: .Some(memory(5, 1)), ..made(11, 7, 0.0002) }) }
     assert lane.lead() == lead && lane.lacks
-    assert lane.holds_off(memory(5, 1), 0, 0) && !lane.holds_off(memory(5, 2), 0, 0) && !lane.holds_off(memory(6, 1), 0, 0)
+    assert lane.holds_off(memory(5, 1), 0) && !lane.holds_off(memory(5, 2), 0) && !lane.holds_off(memory(6, 1), 0)
     // Behind a pause it is another question.
     lane.rest()
-    assert !lane.holds_off(memory(5, 1), 0, 0)
+    assert !lane.holds_off(memory(5, 1), 0)
 }
 
-test "hours that a play has to read from the file are aimed at where the hand will be, with few threads one at a time and half of the time at most" {
+test "hours that a play has to read from the file are aimed at where the hand will be, with few threads one at a time, and the first of a play alone" {
     let lane = NextLane.new()
     for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 14.4 }) }
     lane.receive(made(10, 7, 0.004))
     let usual = lane.lead()
     lane.receive(NextHour { is_read: true, fills: true, ..made(11, 7, 0.05) })
     assert (usual - 0.01).abs() < 1.0e-6 && (lane.lead() - 0.05).abs() < 0.0101 && lane.lacks
-    // It was there at 50 ms, and took as long: whoever fills the memory has the threads until 100.
-    assert lane.holds_off(memory(5, 1), 0, 99 * MS) && !lane.holds_off(memory(5, 1), 0, 101 * MS) && lane.holds_off(memory(5, 1), 1, 101 * MS)
+    // The next one goes on in what this one left open, so nobody begins beside it, and nobody waits behind it.
+    assert !lane.holds_off(memory(5, 1), 0) && lane.holds_off(memory(5, 1), 1)
     // Where there are threads for both the next one is begun with every picture, as many as otherwise.
     lane.receive(NextHour { is_read: true, fills: true, has_threads: true, ..made(12, 7, 0.05) })
-    assert (lane.lead() - 0.05).abs() < 0.0101 && lane.lacks && !lane.holds_off(memory(5, 1), 1, 0)
+    assert (lane.lead() - 0.05).abs() < 0.0101 && lane.lacks && !lane.holds_off(memory(5, 1), 1)
     // The memory has caught up.
     lane.receive(NextHour { fills: true, ..made(13, 7, 0.004) })
-    assert (lane.lead() - usual).abs() < 1.0e-6 && !lane.lacks && !lane.holds_off(memory(5, 1), 1, 0)
+    assert (lane.lead() - usual).abs() < 1.0e-6 && !lane.lacks && !lane.holds_off(memory(5, 1), 1)
+    // Behind a pause the first hour is alone again, wherever it comes from.
+    lane.rest()
+    assert lane.holds_off(memory(5, 1), 1) && !lane.holds_off(memory(5, 1), 0)
 }
 
 test "a hand that doesn't come to the hour that lies ready for it gets the one on which it is" {

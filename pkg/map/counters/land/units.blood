@@ -5,8 +5,16 @@ namespace map.counters.land
 @derive(Copy)
 struct StackUnit {
     unit: map.base.Unit
-    /// Confirmed missing from the current hour while the counter layer still names it.
-    is_absent: bool = false
+    /// Which of `StackRoom.homes` its layer has it in, and its place among all units there.
+    home: u32 = 0
+    place: u32 = 0
+    /// Its place among `StackRoom.followed`.
+    rank: u32 = 0
+    /// The province and the slot there that it takes in this picture, and whether its layer still has it in another province.
+    slot: (u32, u32) = NOWHERE
+    has_come: bool = false
+    /// The hour in which it was seen to come into the province.
+    since: i32 = std.i32.MIN
     /// Its place in the list of its province's units.
     ordinal: u32
     /// For a division its stack among `Counters.stacks`, and its place there. For others `at` is the place among the guns or the forces at sea.
@@ -31,6 +39,9 @@ struct StackUnit {
     parent: Option<u64>
     is_branch: bool
 }
+
+/// The slot of a unit that the hour of the picture has no more, while its layer still names it. It rises behind all others.
+const NOWHERE: (u32, u32) = (0xffff_ffff, 0xffff_ffff)
 
 /// By which rules units share a counter.
 @derive(Copy)

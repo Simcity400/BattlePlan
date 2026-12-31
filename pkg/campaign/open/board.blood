@@ -11,7 +11,7 @@ namespace campaign.open
 /// nothing is read a second time. `pace`: how many hours pass in a second while it plays. `jumps`: another number whenever a hand has set the hour (`game.time.Sample.generation`), never because time ran on. `has_time`: no picture waits for this
 /// turn, because it runs beside the frames.
 @derive(Copy, Eq)
-pub struct PageHour { pub hour: i32, pub next: Option<i32> = .None, pub is_playing: bool = false, pub pace: f64 = 0.0, pub jumps: u64 = 0, pub has_time: bool = false }
+pub struct PageHour { pub hour: i32, pub next: Option<i32> = .None, pub is_playing: bool = false, pub pace: f64 = 0.0, pub jumps: u64 = 0, pub has_time: bool = false, pub makes_logs: bool = false }
 
 /// The lists of `facts.all.Questions`.
 @derive(Copy, Eq)
@@ -192,6 +192,15 @@ pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Bo
     if read is .Err(_) { return board.keep_before(is_turned) }
     campaign.end_turn(line, now, is_turned, true, mut board)
 }
+/// The same for somebody who makes a whole page beside the frames. The charts that others draw go out (`sends`) before a row is read: they are drawn while he is at the rest, and not behind it.
+pub fn Campaign.turn_sending(campaign: Campaign, line: u64, now: PageHour, mut board: Board, sends: (move LinesJob) -> ()) -> Turned needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    if campaign.begin_turn(line, now, mut board) is .Some(turned) { return turned }
+    let is_turned = board.go_on_to(campaign.lines[line], now)
+    if (try campaign.answer_over_time(line, now.hour, board.asked, mut board.given)) is .Err(_) { return board.keep_before(is_turned) }
+    if move board.lines_due(campaign) is .Some(job) { sends(move job) }
+    if (try campaign.answer_rows(line, now.hour, board.asked.rows, mut board.given)) is .Err(_) { return board.keep_before(is_turned) }
+    campaign.end_turn(line, now, is_turned, true, mut board)
+}
 /// The same for a page that has somebody beside the frames (`Board.lines_beside`): a turn works out as many rows as it has time for, a widget after the other, and
 /// the next turn goes on (`Board.is_behind`). Those that wait keep their picture. Without anybody beside the frames it is `turn`. `begun`: since the turn of the page began.
 pub fn Campaign.turn_in_time(campaign: Campaign, line: u64, now: PageHour, begun: std.time.Timer, mut board: Board) -> Turned needs { std.sys.Clock, record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
@@ -210,8 +219,8 @@ priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut bo
     board.did = Did {}
     if line >= campaign.lines.len() { board.show_none(now); return .Some(.Answered) }
     let own: view record.hour.Line = campaign.lines[line]
-    board.given.go_on(now.jumps, now.is_playing, now.has_time)
-    board.ahead.go_on(now.jumps, now.is_playing, now.has_time)
+    board.given.go_on(now.jumps, now.is_playing, now.has_time, now.makes_logs)
+    board.ahead.go_on(now.jumps, now.is_playing, now.has_time, now.makes_logs)
     board.given.await_rest(board.awaits_rest())
     board.ahead.await_rest(board.awaits_rest())
     let is_other = board.is_due || board.line != own.id || board.state != campaign.state || board.named != campaign.named || !board.stands(campaign, line)

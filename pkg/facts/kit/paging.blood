@@ -544,7 +544,8 @@ pub fn page_with<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread
     let page = Page { answer: Answer.new(at, decimals), rows: [], offset: ask.offset, total: picked.total, bounded: false, gaps: [], reasons: [], light: .Lit, filter: ask.filter.clone() }
     let reaches_back = picked.total.saturating_sub(ask.offset) <= ask.limit.to_u64()
     let ahead: Map<u64, u64> = Map.new()
-    let called = if ask.filter is .Some(own) { Callings.of(source, runs, at.hour, own) } else { Callings { later: [], hours: Set.new(), names: Map.new() } }
+    // Whoever reads figures alone never asks for a row by its name again.
+    let called = if ask.filter is .Some(own) && !ask.is_unnamed { Callings.of(source, runs, at.hour, own) } else { Callings { later: [], hours: Set.new(), names: Map.new() } }
     for row in picked.rows {
         let birth = source.log_of(row.run).born[row.row.to_u64()]
         let own = row_at(source, runs, row.run, row.row, at.hour)
@@ -558,7 +559,7 @@ pub fn page_with<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread
         }
         // A row that is not to be seen is counted all the same.
         if count == 0 { continue }
-        let nth: u32 = if ask.filter is .Some(filter) { called.nth(source, runs, at.hour, filter, row.run, row.row) } else { nth_of_hour(source, runs, row.run, row.row) }
+        let nth: u32 = if ask.is_unnamed { 0 } else if ask.filter is .Some(filter) { called.nth(source, runs, at.hour, filter, row.run, row.row) } else { nth_of_hour(source, runs, row.run, row.row) }
         page.rows.push(PageRow { position: row.position, run: runs[row.run].run, row: row.row, born: birth.hour, id, first, count, amended, nth })
     }
     let gaps = log_gaps(source, runs, at.hour, loads, unread, mut page.reasons)
