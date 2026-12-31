@@ -92,6 +92,9 @@ pub fn Mount.definition_gap(mount: Mount) -> Option<str> {
     }
 }
 
+/// Whether the comparison is done and nobody noted down what one of the changed layers said then, so that names can only be those of today (`names_told`).
+pub fn Mount.are_names_of_today(mount: Mount) -> bool { mount.is_compared() && !mount.is_for_map() && mount.definition_gap() is .Some(_) }
+
 /// Why nothing may be told in words of what was read of this mount before it was compared: it is not yet, or it was and the files are others, so that whoever read them begins anew. None for one that compared at once, whose readers know what to withhold.
 pub fn Mount.untold(mount: Mount) -> Option<str> {
     mount.standing.held.with { mut held =>

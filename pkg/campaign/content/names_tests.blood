@@ -55,7 +55,7 @@ test "after an update only names whose definitions are still the campaign's are 
         let bytes = written?
         let memory = content.layers.Memory.new()
         let stop = content.layers.Stop.new()
-        for step in ["recorded", "updated", "again", "unseen", "removed", "removed unseen", "without the game", "empty installation"] {
+        for step in ["recorded", "updated", "again", "unseen", "one gone beside one unseen", "removed", "removed unseen", "without the game", "empty installation"] {
             if step == "updated" {
                 lay_file("$first/common/idea_tags/a.txt", "idea_categories = { services = { slot = people type = law } }")?
                 lay_file("$first/localisation/english/replace/a_l_english.yml", words("GER_gun: \"New rifle\""))?
@@ -64,7 +64,11 @@ test "after an update only names whose definitions are still the campaign's are 
                 lay_file("$first/common/units/b.txt", "sub_units = { made_gun = { sprite = a } made_tank = { sprite = a } }")?
                 lay_file("$first/common/unit_leader/b.txt", "leader_traits = { made_trait = { cost = 2 } }")?
             }
-            if step == "removed" { std.sys.Fs.remove_tree(first)? }
+            if step == "one gone beside one unseen" { std.sys.Fs.rename(second, "$root/aside")? }
+            if step == "removed" {
+                std.sys.Fs.rename("$root/aside", second)?
+                std.sys.Fs.remove_tree(first)?
+            }
             // The viewer has a cache of its own: what the recorder saw is known from the recorder's.
             let places = content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/$step", recorder_dir: if step.ends_with("unseen") { "" } else { "$root/recorder" } }
             if step == "again" { places.cache_dir = "$root/updated" }
@@ -79,7 +83,7 @@ test "after an update only names whose definitions are still the campaign's are 
             let own = Content.nothing(files)
             defer own.close()
             own.read(files, [.Texts], stop)?
-            if step is "recorded" | "updated" | "again" {
+            if step is "recorded" | "updated" | "again" | "unseen" {
                 let layers = files.layers()?
                 let (ideas, advisors) = content.politics.ideas.kept(layers, content.script.sample_names(), .Ok([]), [])?
                 let politics = Politics { ideas: ideas.to_static_lookup(), advisors, names: .Ok(content.politics.names.read(layers)?) }
@@ -87,7 +91,8 @@ test "after an update only names whose definitions are still the campaign's are 
                 let query = facts.rules.IdeaQuery { token: "minister", tag: "GER", slot: 1, original_or_own_tag: "GER", cosmetic_tag: "", name_tag: "", civil_war: .Some(false) }
                 let name = try own.idea_name(query)
                 assert own.idea_name(facts.rules.IdeaQuery { token: "named", ..query })? == .Some(.Key("known_name"))
-                if step == "recorded" { assert name == .Ok(.Some(.Key("minister"))) }
+                // Where nobody noted down the campaign's files a name that is written there is that of today, and the page says so. One that is drawn from lists isn't told.
+                if step == "recorded" { assert name == .Ok(.Some(.Key("minister"))) } else if step == "unseen" { assert name.is_err() }
                 else { assert name is .Err(refused) && refused.why.contains("idea_tags") }
             }
             if step is "updated" | "again" {
@@ -109,8 +114,9 @@ test "after an update only names whose definitions are still the campaign's are 
                         assert one.is_ok() && other.is_ok() && of_game.is_ok() && twice.is_ok() && (try own.check_order(.Units)).is_ok()
                     }
                     "unseen" => {
-                        // Only translations can be shown as today's. Without the original listing even an apparently
-                        // unrelated definition could be one that the mod used to cover.
+                        // Only what something is called can be shown as today's. Without the original listing even an apparently
+                        // unrelated definition could be one that the mod used to cover: nothing else of it is told.
+                        assert (try own.check_called(.Characters, "made_one")).is_ok() && (try own.check_all_called(.IdeaTags)).is_ok() && (try own.check_all(.IdeaTags)).is_err()
                         for gun in guns { assert gun == facts.shared.plain_text("New rifle") }
                         assert helmet == facts.shared.plain_text("Generic helmet") && is_told(one, "Mod 111") && other.is_err() && twice.is_err() && (try own.check_order(.Units)).is_err()
                         assert files.mounts[0].names_told() is .Some(line) && line.starts_with("Names come from today's game files: Mod 111 changed since the recording")
@@ -119,7 +125,14 @@ test "after an update only names whose definitions are still the campaign's are 
                         // Somebody was sent the recording. Nothing of today can be taken for the campaign's, so a name stays what the recording says, and why.
                         for name in [facts.shared.localised(.Some("GER"), "gun"), facts.kit.text_of("helm")] { assert name is .Known(key) && (key.text() == "gun" || key.text() == "helm") }
                     }
+                    "one gone beside one unseen" => {
+                        // The second mod may have had him too, and withholds what he is called as it does when it is gone alone.
+                        assert (try own.check_called(.Characters, "made_one")).is_err() && (try own.check_called(.Characters, "of_game")).is_err() && (try own.check_all_called(.Characters)).is_err()
+                        // Of which folders it had it is known, and it had no such one.
+                        assert (try own.check_all_called(.IdeaTags)).is_ok()
+                    }
                     "removed unseen" => {
+                        assert (try own.check_called(.Characters, "made_one")).is_err()
                         // It may have had a rifle for Germany alone: the generic one of another mod is not taken for it.
                         for gun in guns { assert gun is .Known(key) && key.text().ends_with("gun") }
                         assert is_told(one, "original definition is unknown") && other.is_err() && (try own.check_order(.Units)).is_err()

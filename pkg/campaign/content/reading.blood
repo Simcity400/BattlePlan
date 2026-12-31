@@ -226,7 +226,10 @@ fn group_key(group: str) -> str {
 // Politics
 
 priv fn Given.read_ideas(given: Given) -> Piece needs { Reading } {
-    let officers: Result<Vec<str>, content.Failure> = given.with_defines({ defines => try officers(defines) })
+    let officers: Result<Vec<str>, content.Failure> = given.with_defines({ defines =>
+        // It only says which advisors have the names of characters. Where names are those of today it is today's too.
+        if given.grounds.are_names_of_today && defines.as_installed() is .Some(own) { try officers(own) } else { try officers(defines) }
+    })
     let read = given.political({ names => match officers {
         .Ok(entries) => try content.politics.ideas.kept(given.layers, names, given.grounds.rules, entries)
         .Err(failure) => .Err(failure.clone())
@@ -396,7 +399,7 @@ priv fn Given.read_lands(given: Given) -> Piece needs { Reading } {
         _ => .Err(piece.refusal().why)
     } }
     let states = match move read { .Ok(.Ok(own)) => own, .Ok(.Err(why)) => return .Refused(why), .Err(why) => return .Refused(why) }
-    states.hold_names(given.layers.unsure(["history/states"]))
+    states.hold_names(given.layers.unsure_names(["history/states"]))
     let of_province: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()
     states.definitions().for_each { id, state =>
         let seen: std.BTreeSet<u32> = std.BTreeSet.new()

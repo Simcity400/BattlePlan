@@ -106,7 +106,7 @@ fn Content.technology(own: Content, token: str, database_index: Option<u32>) -> 
         .Err(why) => Result<(str, bool), str>.Err(why.clone())
         .Ok(presentation) => told(try own.named_after(presentation))
     } })
-    let (name_key, names_equipment): (Result<str, str>, bool) = match own.vouched(.Technologies, token, move name) {
+    let (name_key, names_equipment): (Result<str, str>, bool) = match own.called(.Technologies, token, move name) {
         .Ok((key, equipment)) => (.Ok(key.clone()), equipment)
         .Err(why) => (.Err(why.clone()), false)
     }
@@ -125,7 +125,7 @@ priv fn Content.equipment_named(own: Content, child: str) -> Option<str> fails {
         .Ok(.None) => .Ok(.None)
         .Err(refused) => .Err(refused.clone())
     } })?
-    own.known_by(.Equipment, child, move found)?
+    own.called_by(.Equipment, child, move found)?
 }
 
 // Doctrines
@@ -154,7 +154,7 @@ priv fn Content.chosen(own: Content, token: str, move read: content.layers.Defin
     .Some(own.choice_of(token, found))
 }
 priv fn Content.choice_of(own: Content, token: str, doctrine: content.layers.Defined<Doctrine>) -> facts.rules.DoctrineChoice {
-    let name_key = own.vouched(.Doctrines, token, doctrine.part({ one => one.name_key.clone() }))
+    let name_key = own.called(.Doctrines, token, doctrine.part({ one => one.name_key.clone() }))
     let sprite = doctrine.part({ one => one.sprite.clone() }).anyway(.Art)
     let icon: Result<Option<str>, str> = match sprite { .Ok(.Some(name)) => own.declared_or(name, "doctrine $token"), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) }
     facts.rules.DoctrineChoice { name_key, icon }
@@ -187,13 +187,13 @@ fn Content.grand_doctrine(own: Content, token: str) -> Option<facts.rules.Doctri
 fn Content.doctrine_track_name_key(own: Content, grand_doctrine: str, track: u64) -> Option<str> fails { content.Refused } {
     own.check_key(.Doctrines, grand_doctrine)?
     let found = own.with_doctrines({ all => try track_key(own, all, grand_doctrine, track) })?
-    own.known_by(.Doctrines, grand_doctrine, move found)?
+    own.called_by(.Doctrines, grand_doctrine, move found)?
 }
 priv fn track_key(own: Content, all: content.military.doctrines.Database, grand_doctrine: str, track: u64) -> Option<str> fails { content.Refused } {
     let _ = all.presentation(0, grand_doctrine)?
     let .Some(grand) = all.tactic_sources.grand.get_view(content.parser.Token.c_str(grand_doctrine)) else { return .None }
     if track >= grand.tracks.len() { return .None }
-    if grand.tracks[track] is .Name(token) { own.check_name(.Doctrines, std.text.from_utf8_lossy(token))? }
+    if grand.tracks[track] is .Name(token) { own.check_called(.Doctrines, std.text.from_utf8_lossy(token))? }
     let .Some(name) = all.tracks.get_view(grand.tracks[track]) else { return .None }
     if name.refusal is .Some(why) { fail refusal(why.clone()) }
     if name.value.is_empty() { .None } else { .Some(utf8(name.value, "Doctrine track name key")?) }
@@ -247,7 +247,7 @@ fn Content.special_project(own: Content, token: str, tag: Option<str>) -> Option
         } else { .Ok(.None) }
     })
     let custom = project.part({ one => one.icon.clone() }).anyway(.Art)
-    .Some(facts.rules.SpecialProject { name_key: own.vouched(.SpecialProjects, token, name_key), specialization_key: own.vouched(.SpecialProjects, token, specialization_key), icon: told(try own.project_icon(token, custom, tag)) })
+    .Some(facts.rules.SpecialProject { name_key: own.called(.SpecialProjects, token, name_key), specialization_key: own.called(.SpecialProjects, token, specialization_key), icon: told(try own.project_icon(token, custom, tag)) })
 }
 /// The key of a country's own text where the game has one.
 priv fn Content.country_key(own: Content, base: str, tag: Option<str>) -> str fails { content.Refused } {

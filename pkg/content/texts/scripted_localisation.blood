@@ -267,7 +267,7 @@ pub fn lazy_names(layers: content.layers.Layers, source: Option<view content.scr
     let paths = content.layers.script_files(layers, "common/scripted_localisation/", ".txt")?
     let carried = layers.all_carried()
     let files = std.tasks.par_map(paths) { path => try index_path(layers, source, path) }
-    let out = LazyNames { unknown: [], warnings: [], files: [], doubts: layers.name_doubts().catalogue(["common/scripted_localisation"]) }
+    let out = LazyNames { unknown: [], warnings: [], files: [], doubts: layers.called_doubts().catalogue(["common/scripted_localisation"]) }
     for at in 0..paths.len() {
         let path = std.text.from_utf8_lossy(paths[at])
         match files[at] {
@@ -291,7 +291,7 @@ pub fn lazy_names(layers: content.layers.Layers, source: Option<view content.scr
 pub fn begin_names(layers: content.layers.Layers) -> LazyNames needs { content.Reading } fails { content.Failure } {
     let paths = content.layers.script_files(layers, "common/scripted_localisation/", ".txt")?
     let files: Vec<LazyFile> = [LazyFile.nothing() for _ in paths]
-    LazyNames { unknown: [], warnings: [], files, unread: paths.len(), paths, doubts: layers.name_doubts().catalogue(["common/scripted_localisation"]) }
+    LazyNames { unknown: [], warnings: [], files, unread: paths.len(), paths, doubts: layers.called_doubts().catalogue(["common/scripted_localisation"]) }
 }
 /// Whether the files that are read decide what a name says: the last file that defines it counts, and those behind that one.
 pub fn LazyNames.is_known(lazy_names: LazyNames, name: [u8]) -> bool {
