@@ -3,13 +3,33 @@ namespace facts.all
 
 /// The logs of the runs of a line. `places`: where each run stands among the findings.
 /// `older`: a page of an hour before, whose rows are taken over where they stay as they were.
-struct FoundLog { dataset: Dataset, found: view [Found], places: view [u64], older: Option<view OlderRows> = .None }
+/// `only_met`: whoever asks reads of its rows nothing but whom the battles were fought against (`Page.encounters`), so they have no figures.
+struct FoundLog { dataset: Dataset, found: view [Found], places: view [u64], older: Option<view OlderRows> = .None, only_met: bool = false }
 /// The page that stood at a place, and by run and row where each of its rows is. `has_dates`: it was asked when each last changed.
-struct OlderRows { page: facts.kit.Page, places: Map<u64, u32>, has_dates: bool }
+/// `met`: by row where its encounters begin among those of that page, and one more at the end.
+struct OlderRows { page: facts.kit.Page, places: Map<u64, u32>, has_dates: bool, met: Vec<u32> = [] }
 fn OlderRows.of(move page: facts.kit.Page, has_dates: bool) -> OlderRows {
     let places: Map<u64, u32> = Map.new()
     for at in 0..page.rows.len() { let _ = places.insert(row_number(page.rows[at].run, page.rows[at].row), at.to_u32()) }
-    OlderRows { page: move page, places, has_dates }
+    let met: Vec<u32> = []
+    let next: u64 = 0
+    // They stand in the order of the rows, and each names its row by where it is among them.
+    if page.lends_encounters {
+        for at in 0..page.rows.len() {
+            met.push(next.to_u32())
+            while next < page.encounters.len() && page.encounters[next].row.to_u64() == at { next += 1 }
+        }
+        met.push(next.to_u32())
+    }
+    OlderRows { page: move page, places, has_dates, met }
+}
+/// Where the encounters of a battle stand in it, if nothing has happened to the battle between the two pages: whom it is fought against follows from the battle and its changes alone, and never from the hour that is shown. A page takes in
+/// every change up to its hour, so as many changes with the same last hour are the same ones.
+priv fn OlderRows.met_again(older: OlderRows, row: facts.kit.PageRow) -> Option<(u64, u64)> {
+    if older.met.is_empty() { return .None }
+    let at = older.places.get_cloned(row_number(row.run, row.row))?.to_u64()
+    let before = older.page.rows[at]
+    if before.changes == row.changes && before.amended == row.amended && before.born == row.born { .Some((older.met[at].to_u64(), older.met[at + 1].to_u64())) } else { .None }
 }
 priv fn row_number(run: u32, row: u32) -> u64 { (run.to_u64() << 32) | row.to_u64() }
 /// The place of a row in it that says the same at an hour. `run`: its number, `changes`: how many later runs have changed it by then.
@@ -28,6 +48,7 @@ impl facts.kit.LogSource for FoundLog {
         own
     }
     fn put_row(source: FoundLog, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+        if source.only_met { return if facts.land.has_battle(source.found, source.places, row) { 1 } else { 0 } }
         if source.older is .Some(own) {
             if own.same(source.found[source.places[row.run]].run, row.row, row.changes.len(), answer.at.hour) is .Some(at) { answer.copy_row(own.page.answer, own.page.rows[at].first.to_u64()); return 1 }
         }
@@ -67,13 +88,22 @@ fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.P
 }
 /// The page. The app counts a hidden row, and its place on the page stays empty; among the rows that are looked through it is not counted.
 fn FoundLog.page(source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, every: Option<facts.kit.Every>) -> facts.kit.Page needs { facts.kit.Content } {
-    let page = source.rows_on_page(runs, loads, ask, at, every)
-    if source.dataset is .LandBattlesLog { facts.land.date_battles(source.found, mut page) }
-    if source.dataset is .LandBattlesLog && ask.opponents_of is .Some(slot) {
-        for own in page.rows {
+    let slot: Option<u32> = if source.dataset is .LandBattlesLog { ask.opponents_of } else { .None }
+    let own_source = FoundLog { only_met: slot is .Some(_), ..source }
+    let page = own_source.rows_on_page(runs, loads, ask, at, every)
+    // When the log last tried to name a place says nothing of whom a battle is fought against.
+    if source.dataset is .LandBattlesLog && slot is .None { facts.land.date_battles(source.found, mut page) }
+    if slot is .Some(country) {
+        page.lends_encounters = true
+        for at_row in 0..page.rows.len() {
+            let own = page.rows[at_row]
+            if source.older is .Some(older) && older.met_again(own) is .Some((from, to)) {
+                for one in from..to { page.encounters.push(facts.kit.Encounter { row: at_row.to_u32(), ..older.page.encounters[one] }) }
+                continue
+            }
             let .Some(run) = runs.find_index({ hours => hours.run == own.run }) else { continue }
             let row = facts.kit.row_at(source, runs, run, own.row, at.hour)
-            facts.land.battle_encounters(source.found, source.places, row, own, slot, mut page.encounters)
+            facts.land.battle_encounters(source.found, source.places, row, at_row.to_u32(), own.born, country, mut page.encounters)
         }
     }
     page
@@ -240,6 +270,11 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
         let older: Option<OlderRows> = .None
         if ready && question.dataset is .ConstructionLog && place < out.pages.len() && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && out.pages[place].of_part == number && (!of_part || out.pages[place].ask.filter == question.ask.filter) && !out.pages[place].page.answer.rows_kept.is_empty() {
             older = .Some(OlderRows.of(std.mem.replace(mut out.pages[place].page, no_page(question.dataset, at)), out.pages[place].ask.tells_changes))
+        }
+        // It has fought thousands of battles by then, and an hour changes the few that go on.
+        if ready && question.dataset is .LandBattlesLog && question.ask.opponents_of is .Some(_) && place < out.pages.len() && out.pages[place].page.lends_encounters && !out.pages[place].by_newest && out.pages[place].line == line.id
+            && out.pages[place].dataset == question.dataset && out.pages[place].of_part == number && out.pages[place].ask == question.ask {
+            older = .Some(OlderRows.of(std.mem.replace(mut out.pages[place].page, no_page(question.dataset, at)), false))
         }
         let page: Result<facts.kit.Page, record.file.Refused> = if by_newest { .Ok(move early ?? no_page(question.dataset, at)) } else if ready && is_of_moments { try page_of_moments(on, kept, found, places, line, runs, loads, question.ask, at, mut out.known, mut laid, mut moments, mut index, brings) } else if ready { try page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of(), older: lent(older) }, runs, loads, question.ask, at, mut out.known, mut laid, mut index, brings) } else { .Ok(no_page(question.dataset, at)) }
         match move page {

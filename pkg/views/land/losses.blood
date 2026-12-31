@@ -215,7 +215,7 @@ fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut w
     let first = game.time.month_first_hour(months[0])
     let has_battles = (try work.page(0)) is .Ok(_)
     if has_battles {
-        first = std.num.max(first, on.began)
+        first = counted_from(months[0], on.began)
         let page = work.page(0)?
         record_opponents(mut periods, months, page.encounters, page.gaps, on.hour())
     }
@@ -244,6 +244,8 @@ fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut w
     table.spec.drill = .Some(widget.core.Drillable { trail, parts, share: .None, held: [], moved: .None })
     views.shared.built(move table)?
 }
+/// The first hour that the table counts. `began`: the first of the recording. What the game's own log told of months before it belongs to them, and those are counted from their first day.
+fn counted_from(month: i32, began: i32) -> i32 { if game.time.month_index(began) == month { began } else { game.time.month_first_hour(month) } }
 /// Quiet periods that follow each other are one row, unless a month without a recording lies between them.
 fn joined_quiet(periods: [LossPeriod]) -> Vec<LossPeriod> {
     let out: Vec<LossPeriod> = []

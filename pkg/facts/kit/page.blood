@@ -109,8 +109,9 @@ pub fn LogRows.nothing() -> LogRows { LogRows { born: [], chosen: [], dark: [], 
 /// A row that a page shows. `run`, `row`: where it stands. `first`, `count`: its places in `Page.answer`, its own first and then
 /// those of the rows below it. `id`: its number in the log, which in some logs counts all rows before it, so the newest rows alone cannot know it. `nth`: how many rows of the hour in
 /// which it was born the line has before it, on a page with a filter how many of those that came under it: with that hour the same name in every hour, whether all of the log is known, its end, or what the filter's countries have a part in.
+/// `changes`: how often it has become another one by the hour of the page.
 @derive(Copy, Eq)
-pub struct PageRow { pub position: u64, pub run: u32, pub row: u32, pub born: i32, pub id: u64, pub first: u32, pub count: u32, pub amended: Option<i32>, pub nth: u32 = 0 }
+pub struct PageRow { pub position: u64, pub run: u32, pub row: u32, pub born: i32, pub id: u64, pub first: u32, pub count: u32, pub amended: Option<i32>, pub nth: u32 = 0, pub changes: u32 = 0 }
 /// What a row is called for as long as its page is shown.
 pub fn PageRow.name(row: PageRow) -> str { "${row.born}-${row.nth}" }
 /// By what somebody asks for the row again.
@@ -129,6 +130,8 @@ pub struct Page {
     pub answer: Answer
     pub rows: Vec<PageRow>
     pub encounters: Vec<Encounter> = []
+    /// Whether a page of another hour may take encounters over from this one: not once the findings behind it are others.
+    pub lends_encounters: bool = false
     /// How many newer rows stand before this page (`PageAsk.offset`).
     pub offset: u64 = 0
     /// How many rows there are in all that were asked for.

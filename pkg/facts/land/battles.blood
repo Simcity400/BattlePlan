@@ -609,7 +609,8 @@ priv fn LandBattles.sides_of(battles: LandBattles, said: BattleSaid, before: [st
 }
 /// Only a change of sides or of whether the battle is on divides a stretch of fighting.
 /// A country's first recorded hour in a battle can be much later than the battle's start.
-fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowAt, row: facts.kit.PageRow, slot: u32, mut out: Vec<facts.kit.Encounter>) {
+/// `row`: what the encounters name the battle by, `born`: the hour at which its row began.
+fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowAt, row: u32, born: i32, slot: u32, mut out: Vec<facts.kit.Encounter>) {
     let own: view facts.all.Found = found[places[at.run]]
     let (.Some(battles), .Some(join)) = (facts.all.lent(own.land_battles), facts.all.lent(own.battle_join)) else { return }
     let .Some(held) = battles.held_at(join.rows[at.row.to_u64()]) else { return }
@@ -618,10 +619,10 @@ fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogR
     let sides = battles.sides_of(said, ["", ""])
     // A save may first show a result months after the game dated it.
     if battle.from_log && battle.result_hour is .Some(hour) {
-        met_during(sides, slot, row.first, hour, hour, mut out, true)
+        met_during(sides, slot, row, hour, hour, mut out, true)
         return
     }
-    let first = row.born
+    let first = born
     let run = at.run
     for change in at.changes {
         let later: view facts.all.Found = found[places[change.run]]
@@ -630,7 +631,7 @@ fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogR
         let next = if state == GONE { BattleSaid { result: RESULT_VANISHED, ..said } } else { more.changed_battle(state) }
         if run == change.run && said.attacker.slots == next.attacker.slots && said.defender.slots == next.defender.slots && said.result == next.result { continue }
         let hour = theirs.log.amended[change.at.to_u64()].hour
-        if said.result == RESULT_ONGOING && first < hour { met_during(sides, slot, row.first, first, hour - 1, mut out) }
+        if said.result == RESULT_ONGOING && first < hour { met_during(sides, slot, row, first, hour - 1, mut out) }
         if state != GONE { sides = more.sides_of(next, sides) }
         first = hour
         said = next
@@ -638,7 +639,7 @@ fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogR
     }
     if said.result != RESULT_VANISHED {
         let last = if said.result == RESULT_ONGOING { std.i32.MAX } else { first }
-        met_during(sides, slot, row.first, first, last, mut out)
+        met_during(sides, slot, row, first, last, mut out)
     }
 }
 priv fn met_during(sides: [str; 2], slot: u32, row: u32, first: i32, last: i32, mut out: Vec<facts.kit.Encounter>, from_log: bool = false) {
@@ -648,6 +649,12 @@ priv fn met_during(sides: [str; 2], slot: u32, row: u32, first: i32, last: i32, 
     for opponent in if attacks { defenders } else { attackers } {
         out.push(facts.kit.Encounter { row, opponent, first, last, from_log })
     }
+}
+/// Whether the findings hold the battle of a row: `put_battle` puts in one row for it then, and none otherwise.
+fn has_battle(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowAt) -> bool {
+    let own: view facts.all.Found = found[places[at.run]]
+    let (.Some(battles), .Some(join)) = (facts.all.lent(own.land_battles), facts.all.lent(own.battle_join)) else { return false }
+    battles.held_at(join.rows[at.row.to_u64()]) is .Some(_)
 }
 /// Puts a battle into an answer as it is after some changes. `places`: where the runs of the line stand among the findings.
 pub fn put_battle(found: [facts.all.Found], places: [u64], at: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {

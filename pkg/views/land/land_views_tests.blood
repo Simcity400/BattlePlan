@@ -26,6 +26,16 @@ test "opponents count once per battle in just the months and years fought togeth
     assert annual.len() == 1 && annual[0].opponents.entries_cloned() == monthly[1].opponents.entries_cloned()
 }
 
+test "the casualties of a recording begun in January are counted from December on when the game's log told of December" {
+    let january = game.time.year_months(1939).0
+    let began = game.time.month_first_hour(january) + 4 * 24
+    assert counted_from(january, began) == began
+    assert counted_from(january - 1, began) == game.time.month_first_hour(january - 1)
+    // A later year that is opened alone begins with its own first day.
+    assert counted_from(january + 12, began) == game.time.month_first_hour(january + 12)
+    assert counted_from(january - 1, began) <= game.time.month_last_hour(january - 1)
+}
+
 test "only a dated result counts inside a gap, in its own month and year when recorded" {
     let january = game.time.year_months(1939).0
     let saved = game.time.month_first_hour(january)
