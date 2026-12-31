@@ -34,6 +34,10 @@ linear struct Book {
     identity: Vec<u8>
     template: record.journal.Capture
     journal: Option<record.journal.JournalWriter>
+    /// Segments that have ended and are not on their way to the disk yet.
+    ended: Vec<std.os.Fd>
+    /// The open segment is due to be brought there.
+    owes_flush: bool
     /// The number of the folder's last capture, once somebody has looked.
     last_capture: Option<u32>
     /// The branches, the gaps and the lost events of this session, each once.
@@ -67,12 +71,13 @@ fn Book.new(folder: str, campaign: str, session: record.records.Session) -> Book
         campaign: name, content: content.view_of().to_vec(), capture_mode: mode, sessions: [own.into_vec()], run_sessions: [], stop: .None, format: record.spool.ROW_FORMAT, journaled: 0, controls: []
     }
     let report = BookReport { hours: 0, failed_hours: 0, runs: 0, journaled_bytes: 0, finished: false, stopped: .None, failures: 0, lost_hours: 0 }
-    Book { folder: folder.clone(), identity: raw.into_vec(), template, journal: .None, last_capture: .None, facts: [], waiting: [], last: .None, command_branch: .None, has_failed: false, report }
+    Book { folder: folder.clone(), identity: raw.into_vec(), template, journal: .None, ended: Vec.new_linear<std.os.Fd>(), owes_flush: false, last_capture: .None, facts: [], waiting: [], last: .None, command_branch: .None, has_failed: false, report }
 }
 
 /// Lets go of the capture where it is, as a crash would.
 fn Book.close(move book: Book) needs { std.sys.Fs } {
-    let Book { journal, .. } = move book
+    let Book { journal, ended, .. } = move book
+    ended.drain_with({ move file => std.sys.Fs.close_quiet(move file) })
     if move journal is .Some(open) { open.close() }
 }
 
@@ -184,7 +189,7 @@ fn Book.write(mut book: Book, ready: record.journal.HourReady, witness: record.j
         book.miss(ready.branch, ready.hour)
         return Journaled { is_written: false, goes_on: false }
     }
-    let done = try put_hour(mut journal, ready, witness, begins)
+    let done = try put_hour(mut journal, mut book.ended, ready, witness, begins)
     book.put(move journal)
     let is_written = if done is .Err(stopped) { stopped.has_hour } else { true }
     if is_written {
@@ -198,27 +203,28 @@ fn Book.write(mut book: Book, ready: record.journal.HourReady, witness: record.j
     Journaled { is_written, goes_on: done is .Ok(_) }
 }
 
-priv fn put_hour(mut journal: record.journal.JournalWriter, ready: record.journal.HourReady, witness: record.journal.Witness, begins: Option<u8>) needs { std.sys.Fs } fails { Stopped } {
+priv fn put_hour(mut journal: record.journal.JournalWriter, mut ended: Vec<std.os.Fd>, ready: record.journal.HourReady, witness: record.journal.Witness, begins: Option<u8>) needs { std.sys.Fs } fails { Stopped } {
     if begins is .Some(why) {
-        end_segment(mut journal) catch { failed => fail Stopped { site: NEXT_SEGMENT, why: words_of(failed), has_hour: false } }
+        end_segment(mut journal, mut ended) catch { failed => fail Stopped { site: NEXT_SEGMENT, why: words_of(failed), has_hour: false } }
         journal.run(ready.branch, why, ready.hour) catch { failed => fail Stopped { site: RUN, why: words_of(failed), has_hour: false } }
     }
     journal.hour(.Some(witness), ready.manifest.view_of(), ready.sections.view_of()) catch { failed => fail Stopped { site: APPEND, why: words_of(failed), has_hour: false } }
-    if ready.ends_segment { end_segment(mut journal) catch { failed => fail Stopped { site: NEXT_SEGMENT, why: words_of(failed), has_hour: true } } }
+    if ready.ends_segment { end_segment(mut journal, mut ended) catch { failed => fail Stopped { site: NEXT_SEGMENT, why: words_of(failed), has_hour: true } } }
 }
 
-/// Ends a segment and has it on the disk, so that the recorder can let go of it.
-priv fn end_segment(mut journal: record.journal.JournalWriter) needs { std.sys.Fs } fails { record.journal.Failed } {
-    let ended = journal.next_segment()?
-    let .Some(file) = move ended else { return }
-    let synced = try std.sys.Fs.sync(file, .Ordered)
-    std.sys.Fs.close_quiet(move file)
-    if synced is .Err(error) { fail .File(error) }
-}
+/// Ends a segment, so that the recorder can let go of it, and keeps its file until it is on its way to the disk.
+priv fn end_segment(mut journal: record.journal.JournalWriter, mut ended: Vec<std.os.Fd>) needs { std.sys.Fs } fails { record.journal.Failed } { if journal.next_segment()? is .Some(file) { ended.push_linear(move file) } }
 
-/// Brings what the open segment has to the disk. The hours that wait there for the recorder are nowhere else: the spool has only the tables that name a campaign. A disk that refuses this has the
-/// hours all the same as long as the computer runs, and is asked again in a moment.
-fn Book.sync(book: Book) needs { std.sys.Fs } { if book.journal is .Some(journal) { let _ = try journal.sync() } }
+/// Has the open segment brought to the disk if it owes that. The hours that wait there for the recorder are nowhere else: the spool has only the tables that name a campaign. A disk that refuses this has the
+/// hours all the same as long as the computer runs.
+fn Book.flush(mut book: Book, flush: (std.os.Fd) -> bool) { if book.owes_flush { if book.journal is .Some(journal) { book.owes_flush = !flush(journal.file()) } else { book.owes_flush = false } } }
+/// Files that have ended, to whoever brings them to the disk. Those that he doesn't take stay.
+fn give_to_disk(mut files: Vec<std.os.Fd>, flush: (std.os.Fd) -> bool) needs { std.sys.Fs } {
+    let kept = Vec.new_linear<std.os.Fd>()
+    std.mem.replace(mut files, Vec.new_linear<std.os.Fd>()).drain_with({ move file => if flush(file) { std.sys.Fs.close_quiet(move file) } else { kept.push_linear(move file) } })
+    let nothing = std.mem.replace(mut files, move kept)
+    nothing.drain_with({ move file => std.sys.Fs.close_quiet(move file) })
+}
 
 /// Notes that no capture has an hour which the spool holds. It is no fact of the session, and is said once.
 fn Book.miss(mut book: Book, branch: u64, hour: i32) needs { codec.zstd.Library } {

@@ -39,6 +39,10 @@ linear struct Campaign {
     /// By their branches, rising.
     pending: Vec<Pending>
     spool: record.spool.SpoolWriter
+    /// Segments of the spool that have ended and are not on their way to the disk yet.
+    ended: Vec<std.os.Fd>
+    /// The open segment is due to be brought there.
+    owes_flush: bool
     frames: record.frame.FrameWriter
     run: record.journal.RunWriter
     /// The branch that the run was begun for.
@@ -81,7 +85,7 @@ fn Campaign.new(root: str, name: str, move start: Start, session: record.records
     }
     match move made {
         .Ok(book) => Campaign {
-            name: name.clone(), folder: folder.clone(), session: session.clone(), tracker, world, resumed, pending: [], spool: record.spool.SpoolWriter.new(folder, 0), frames: record.frame.FrameWriter.new(spooled_tables())
+            name: name.clone(), folder: folder.clone(), session: session.clone(), tracker, world, resumed, pending: [], spool: record.spool.SpoolWriter.new(folder, 0), ended: Vec.new_linear<std.os.Fd>(), owes_flush: false, frames: record.frame.FrameWriter.new(spooled_tables())
             run: record.journal.RunWriter.new(), run_branch: .None, stretch: 0, runs: 0, is_broken: false, behind: .None, is_refused: false, disk_branch: .None, last_written: .None, whole_bytes: 0, book: move book, lease: move lease
         }
         .Err(record.Invalid { why }) => {
@@ -92,8 +96,9 @@ fn Campaign.new(root: str, name: str, move start: Start, session: record.records
 }
 
 fn Campaign.close(move campaign: Campaign) needs { std.sys.Fs } {
-    let Campaign { spool, book, lease, .. } = move campaign
+    let Campaign { spool, ended, book, lease, .. } = move campaign
     spool.close()
+    ended.drain_with({ move file => std.sys.Fs.close_quiet(move file) })
     book.close()
     let_go(move lease)
 }
@@ -170,11 +175,16 @@ priv fn Campaign.forget_segment(mut campaign: Campaign) {
     campaign.frames = record.frame.FrameWriter.new(spooled_tables())
     campaign.disk_branch = .None
 }
-/// Ends the segment where it is, whether or not the disk goes along.
-priv fn Campaign.break_segment(mut campaign: Campaign) needs { std.sys.Fs, std.sys.Clock } {
-    let now = std.sys.Clock.now()
-    let _ = try campaign.spool.finish(now)
+/// Ends the segment where it is.
+priv fn Campaign.break_segment(mut campaign: Campaign) {
+    campaign.end_spool()
     campaign.forget_segment()
+}
+/// The journal goes to the disk with it: of a campaign that was left no other segment may follow.
+priv fn Campaign.end_spool(mut campaign: Campaign) {
+    let .Some(file) = campaign.spool.end() else { return }
+    campaign.ended.push_linear(move file)
+    campaign.book.owes_flush = true
 }
 
 /// What is pending, as records. In a new segment behind the session, and with the beginning of the branch at hand.
@@ -212,20 +222,18 @@ fn Campaign.put(mut campaign: Campaign, sealed: [record.spool.Sealed], is_new: b
         for one in sealed { campaign.spool.append(one, now) catch { failed => fail trouble_of(failed) } }
         return
     }
-    campaign.spool.finish(now) catch { failed => fail trouble_of(failed) }
+    campaign.end_spool()
     std.sys.Fs.make_dir_all(campaign.folder) catch { _ => fail .Disk }
     campaign.spool.start(sealed, has_frame, now) catch { failed => fail trouble_of(failed) }
 }
 
-/// Puts records without a frame into the spool and the journal, and ends the segment behind them: the last one of the session, or one behind which the game goes on.
-priv fn Campaign.end_with(mut campaign: Campaign, records: [record.spool.SpoolRecord], is_new: bool, is_last: bool) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
+/// Puts records without a frame into the spool and the journal, and ends the segment behind them.
+priv fn Campaign.end_with(mut campaign: Campaign, records: [record.spool.SpoolRecord], is_new: bool) needs { std.sys.Fs, codec.zstd.Library, std.sys.Clock } fails { Trouble } {
     if campaign.needs_check { fail .Disk }
     campaign.book.note(records)
     let ready = sealed(records)?
     campaign.put(ready, is_new, false)?
-    if is_last { return campaign.spool.leave() }
-    let now = std.sys.Clock.now()
-    campaign.spool.finish(now) catch { failed => fail trouble_of(failed) }
+    campaign.end_spool()
 }
 
 /// Ends the segment: the campaign was left, or its next hour doesn't go on from the last one. What is pending is written, and stays pending when the disk refuses it.
@@ -233,7 +241,7 @@ fn Campaign.set_aside(mut campaign: Campaign) needs { std.sys.Fs, codec.zstd.Lib
     let is_new = !campaign.spool.is_open()
     if is_new && !campaign.has_gaps() { return }
     let records = campaign.context(is_new)
-    let done = try campaign.end_with(records, is_new, false)
+    let done = try campaign.end_with(records, is_new)
     campaign.break_segment()
     if done is .Ok(_) { campaign.pending.clear() }
     done?
@@ -250,16 +258,23 @@ fn Campaign.write_packet(mut campaign: Campaign, told: record.spool.SpoolRecord)
     campaign.book.note(records)
 }
 
-/// Brings the segment and the journal to the disk, every few seconds.
-fn Campaign.sync(mut campaign: Campaign) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
-    let now = std.sys.Clock.now()
-    if !campaign.spool.is_sync_due(now) { return }
-    campaign.book.sync()
-    let done = try campaign.spool.sync(now)
-    if done is .Err(failed) {
-        campaign.forget_segment()
-        fail trouble_of(failed)
+/// Has the segments that have ended brought to the disk by `flush`, and every few seconds the open one and the journal. `flush` waits for nothing, or whoever chose Stop would wait with it, and answers false when it can't take a file now. Each file knows whether it still
+/// owes that, so none goes twice while another waits, and those that have ended go first: where the disk takes one at a time they all have their turn.
+fn Campaign.flush(mut campaign: Campaign, flush: (std.os.Fd) -> bool) needs { std.sys.Fs, std.sys.Clock } {
+    if campaign.spool.is_sync_due(std.sys.Clock.now()) {
+        campaign.owes_flush = true
+        campaign.book.owes_flush = true
     }
+    give_to_disk(mut campaign.book.ended, flush)
+    give_to_disk(mut campaign.ended, flush)
+    campaign.book.flush(flush)
+    if campaign.owes_flush { if campaign.spool.file() is .Some(file) { campaign.owes_flush = !flush(file) } else { campaign.owes_flush = false } }
+}
+/// The disk has refused something of what it was brought: nobody knows of which file, so an open segment ends, and the next hour needs a new one.
+fn Campaign.was_refused(mut campaign: Campaign) needs { std.sys.Fs } {
+    if !campaign.spool.is_open() { return }
+    campaign.spool.sync_failed()
+    campaign.forget_segment()
 }
 
 priv const TRY: str = "disk.try"
@@ -489,12 +504,12 @@ fn Campaign.finish(mut campaign: Campaign, unknown: u64) needs { std.sys.Fs, cod
     if unknown != 0 { records.push(campaign.summary(unknown)) }
     // Only behind a frame may a segment say how far the session came.
     if !is_new { records.push(.Control(.Detach { session: campaign.session.id, last_hour: campaign.last_written })) }
-    let done: Result<(), Trouble> = if is_new && !has_gaps && unknown == 0 { .Ok(()) } else { try campaign.end_with(records, is_new, true) }
+    let done: Result<(), Trouble> = if is_new && !has_gaps && unknown == 0 { .Ok(()) } else { try campaign.end_with(records, is_new) }
     campaign.break_segment()
     if done is .Ok(_) && !unread.is_empty() {
         campaign.pending = move unread
         let behind = campaign.context(true)
-        done = try campaign.end_with(behind, true, true)
+        done = try campaign.end_with(behind, true)
         campaign.break_segment()
     }
     campaign.book.finish()

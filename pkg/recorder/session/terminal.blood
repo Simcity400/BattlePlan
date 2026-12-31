@@ -23,6 +23,8 @@ struct Terminal {
     /// Whether the hours in the journal may be brought into recordings.
     recovery_allowed: bool
     capture_failed: bool
+    /// The collector's last word is that the journal has every hour that its spool has and that the disk has refused nothing, so nobody has to look through the spool for more.
+    is_journal_whole: bool = false
 }
 fn Terminal.note(mut terminal: Terminal, issue: str) { if !terminal.issues.contains(issue) { terminal.issues.push(issue.clone()) } }
 
@@ -154,12 +156,22 @@ fn classify_terminal(session: u64, requested_detach: bool, process_exited: bool,
         if is_ours && (state == "detached" || state == "pinned" || state == "capture_failed") {
             terminal.drain_complete = game.json.bool_at(status, "drain_complete")
             if terminal.drain_complete == .Some(false) { terminal.note("collector final queue drain or spool sync was incomplete") }
+            terminal.is_journal_whole = state == "detached" && terminal.drain_complete == .Some(true) && game.json.u64_at(status, "write_errors") == .Some(0) && has_whole_journals(work)
         }
     }
     if requested_detach && terminal.drain_complete != .Some(true) {
         terminal.note(if process_exited { "game exited after detach was requested without confirmation of a completed collector drain" } else { "collector ended without confirming a completed final queue drain and spool sync" })
     }
     terminal
+}
+
+/// Whether every campaign's journal was ended as it should be, never broke off and lacks no hour. No when there is none.
+priv fn has_whole_journals(work: std.json.Value) -> bool {
+    let finished = list_at(work, "columnar_finished")
+    let open = list_at(work, "columnar")
+    open.is_empty() && !finished.is_empty() && finished.all({ capture =>
+        game.json.bool_at(capture, "finished") == .Some(true) && game.json.u64_at(capture, "failures") == .Some(0) && game.json.u64_at(capture, "lost_hours") == .Some(0) && game.json.text_at(capture, "stopped").is_none()
+    })
 }
 
 /// Why a file is there and can't be read. Nothing when it isn't there.

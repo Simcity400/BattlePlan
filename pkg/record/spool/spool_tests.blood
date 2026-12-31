@@ -132,10 +132,10 @@ priv fn write_two(mut writer: SpoolWriter) needs { std.sys.Fs, codec.zstd.Librar
         writer.append(a_frame(mut frames, 1, hour, false)?, 1)?
     }
     writer.append(Sealed.record(.Gap(record.records.Gap { branch: 1, first_hour: FIRST + 5, last_hour: FIRST + 6, reason: "a reason" }))?, 1)?
-    writer.finish(2)?
+    end(mut writer)
     writer.start([Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, FIRST + 7, true)?], true, 3)?
     writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .Some(FIRST + 7) }))?, 4)?
-    writer.finish(5)?
+    end(mut writer)
 }
 
 test "a spool reads back as it was written, and cut anywhere it keeps what stands before the cut" {
@@ -196,7 +196,7 @@ test "records out of order are refused" {
         assert (try writer.append(Sealed.record(.Control(.Detach { session: 12, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "record belongs to another session"
         assert !writer.is_sync_due(4_999_999_999) && writer.is_sync_due(5_000_000_000) && !writer.is_sync_due(5_000_000_001)
         // Nothing comes after the collector's last word.
-        writer.finish(0)?
+        end(mut writer)
         writer.start([Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, FIRST + 2, true)?], true, 0)?
         writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .None }))?, 0)?
         for late in [Sealed.record(a_witness(FIRST + 3))?, a_frame(mut frames, 1, FIRST + 3, false)?] {
@@ -223,12 +223,12 @@ test "a file that is named like a segment and is none stops the reading" {
     }
 }
 
-/// What another thread does to bring the open segment to the disk.
-priv fn sync_beside(writer: SpoolWriter) needs { std.sys.Fs } fails { Failed } {
-    let file = writer.file_to_sync()?
-    let synced = try std.sys.Fs.sync(file, .Ordered)
-    std.sys.Fs.close_quiet(move file)
-    if synced is .Err(error) { fail .File(error) }
+/// Ends the segment, and brings it to the disk as whoever gets its file does.
+fn end(mut writer: SpoolWriter) needs { std.sys.Fs } {
+    if writer.end() is .Some(file) {
+        let _ = try std.sys.Fs.sync(file, .Ordered)
+        std.sys.Fs.close_quiet(move file)
+    }
 }
 
 test "a segment that the disk refused ends where it is, and the next one takes what follows" {
@@ -236,16 +236,16 @@ test "a segment that the disk refused ends where it is, and the next one takes w
         std.sys.Fs.make_dir_all(FOLDER)?
         let writer = SpoolWriter.new(FOLDER, 0)
         defer writer.close()
-        assert (try sync_beside(writer)) is .Err(why) && why.text() == "no writable segment"
+        assert writer.file().is_none()
         let gap = record.records.Gap { branch: 1, first_hour: FIRST, last_hour: FIRST + 1, reason: "a reason" }
         let records: Vec<Sealed> = [Sealed.record(.BranchStart(a_branch(1, FIRST)))?, Sealed.record(.Gap(gap.clone()))?]
         assert records[1].gap() == .Some(gap) && Sealed.record(a_witness(FIRST))?.gap().is_none()
         writer.start(records, false, 0)?
-        sync_beside(writer)?
+        assert writer.file() is .Some(file) && (try std.sys.Fs.size(file)).ok() is .Some(length) && length != 0
         writer.sync_failed()
         assert !writer.is_open() && (try writer.append(records[1], 0)).is_err()
         writer.start(records, false, 0)?
-        writer.finish(0)?
+        end(mut writer)
         let segments = recover_folder(FOLDER)?
         assert segments.len() == 2 && segments[0].1.found.len() == 2 && segments[1].1.found == segments[0].1.found
     }

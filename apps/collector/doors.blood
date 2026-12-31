@@ -78,6 +78,11 @@
 /// detach. A trap in it costs the question at hand a pause, and ends the recording only when it has spoilt the list of the hours that wait, or for want of memory (`core_outlives_trap`). Behind the end of the recording every file that is still open is closed, whatever has trapped (handles.c), and `history-requests/detached` says so: the recorder waits for that word. While the
 /// spool writes what still waits the status goes on, and `progress` has a line every ten seconds, or the recorder would give us up after three minutes.
 ///
+/// **flush.c: what is written reaches the disk on a thread of its own.** While `FlushFileBuffers` is at a file, whoever opens it, asks its size by name, closes or deletes it waits until all of it is on the disk, in this program and
+/// in the recorder: a Stop waited for seconds so. So this thread opens each file once more and brings it there through a view, a megabyte at a time, and only then calls `FlushFileBuffers`, which finds little left. Between two of these steps others get
+/// at the file (measured on 1 January 2027 with 30 MB on a busy disk: an open waited 2 ms and not 1,500). When the recording ends it stops behind the step at hand, and `progress` says how many files it brought, the longest, and how long the end waited. It is over
+/// before the end is written, for a journal is cut to its length then, and Windows refuses that to a file with a view.
+///
 /// **threads.c: one record for each thread that ever came through a hook.** Only that thread writes it. Records are never freed
 /// while the DLL is there; one whose thread ended goes to the next new thread. Without memory for one `arriving` stays raised,
 /// and the DLL stays. A thread that ends in the middle of a writer counts as an exception: nobody saw what it changed. Blood's

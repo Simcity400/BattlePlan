@@ -10,6 +10,10 @@ pub fn frame_is_written() needs { Core } { Core.frame_is_written() }
 /// something for that thread which no hour brings, as `collector.spool.ask` has: in a paused game the recorder would wait five seconds for its answer.
 /// Asking again before the turn came changes nothing. From any thread of ours, never from a callback.
 pub fn wake_spool() needs { Core } { Core.wake_spool() }
+/// Has a file brought to the disk by a thread of its own (flush.c), and never waits for that. The file may be closed as soon as this returns. What was handed over and not begun when the recording ends is left to the system. False when too many wait already: ask again later.
+pub fn flush_later(file: std.os.Fd) -> bool needs { Core } { Core.flush_later(sys.opened.number_of(file)) != 0 }
+/// Whether the disk has refused any of these since this was asked last.
+pub fn has_refused_flush() -> bool needs { Core } { Core.flushes_refused() != 0 }
 
 /// Something that no hour can do without is spoilt, for a trap ended it (`collector.slots.Root.is_lost`): the recording ends by name, in the words of whoever trapped, or in these.
 pub fn missing(what: str) needs { Core } { Core.misses(std.bytes.of_str(what)) }
