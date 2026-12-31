@@ -256,3 +256,63 @@ test "a picture of the provinces under a name of its own is kept with the mod th
         assert told_by("map/definition.csv", root, identity, bytes)? == "$exchanged "
     }
 }
+
+/// What the map is told of the provinces.
+priv fn provinces_told(root: str, identity: Identity, bytes: Vec<u8>) -> str needs { content.Reading } fails { content.Failure } {
+    let mount = mounted_again(root, identity, bytes)?
+    mount.words = content.script.sample_words()
+    let told = match mount.layers().recorded_only().provinces_now() { .AsThen => "as then", .Elsewhere(why) => "elsewhere: $why", .Open(why) => "open: $why" }
+    let unknown = mount.unknown_provinces()
+    content.script.close_sample(move mount)
+    if unknown is .Some(line) { "$told, unknown: $line" } else { told }
+}
+test "without a copy the map stays shut where the picture of the provinces is another one, names the mod, and opens with a word where nobody can say" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-moved")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (own, game) = ("$root/steamapps/workshop/content/394360/111", "$root/steamapps/common/Game")
+        installation(root)?
+        put("$game/map/provinces.bmp", "G")?
+        put("$own/map/definition.csv", "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;forest;1\n")?
+        put("$own/map/provinces.bmp", "X")?
+        put("$own/events/a.txt", "a = 1")?
+        let (identity, bytes) = remembered_in(root)?
+        assert provinces_told(root, identity, bytes)? == "as then"
+        put("$own/events/a.txt", "a = 2")?
+        forget_copies(root)
+        assert provinces_told(root, identity, bytes)? == "as then"
+        // The game's picture lies beneath the mod's, and nobody sees it.
+        put("$game/map/provinces.bmp", "H")?
+        assert provinces_told(root, identity, bytes)? == "as then"
+        put("$own/map/definition.csv", "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;hills;1\n")?
+        assert provinces_told(root, identity, bytes)?.starts_with("open: The mod ")
+        put("$own/map/provinces.bmp", "Y")?
+        let shut = provinces_told(root, identity, bytes)?
+        assert shut.starts_with("elsewhere: The mod ") && shut.contains("All pages are still there")
+        // Nobody noted down what the mod said then.
+        for file in std.sys.Fs.list("$root/cache")? { if file.name.starts_with("name-sources-") { std.sys.Fs.remove("$root/cache/${file.name}")? } }
+        let unseen = provinces_told(root, identity, bytes)?
+        assert !unseen.contains("elsewhere") && unseen.contains("nobody can say")
+    }
+}
+test "the picture of the provinces that one mod names and another one brings shuts the map in the name of who brings it, and the game's own only gets a word" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-moved-two")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let game = "$root/steamapps/common/Game"
+        installation(root)?
+        put("$game/map/provinces.bmp", "G")?
+        let (plain, packed) = remembered_in(root)?
+        put("$game/map/provinces.bmp", "H")?
+        let told = provinces_told(root, plain, packed)?
+        assert told.starts_with("open: The game's own map")
+        put("$root/steamapps/workshop/content/394360/111/map/default.map", "definitions=\"definition.csv\" provinces=\"land.bmp\" terrain=\"terrain.bmp\" rivers=\"rivers.bmp\" heightmap=\"heightmap.bmp\" tree_definition=\"trees.bmp\"")?
+        with_second_mod(root, [("map/land.bmp", "X")])?
+        let (identity, bytes) = remembered_in(root)?
+        forget_copies(root)
+        with_second_mod(root, [("map/land.bmp", "Y")])?
+        assert provinces_told(root, identity, bytes)?.starts_with("elsewhere: The mod Second ")
+    }
+}
