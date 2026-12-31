@@ -212,6 +212,9 @@ pub fn StateBuildingInputsShare.read(share: StateBuildingInputsShare, mut output
     let known: Map<u32, CountryInputs> = Map.new()
     let sources = InputSources { countries, national: Map.new(), categories: Map.new() }
     let controller_states: Map<u32, u32> = Map.new()
+    let resource_keys: Vec<u32> = if share.resources is .Some(descriptors) { keys_of(descriptors) } else { [] }
+    // What decides whether a modifier counts is read once for all states.
+    let definitions = DefinitionMemo.try_with_capacity(resource_keys.len() + 16)
     for state in share.states {
         let of_owner = country_inputs(countries, share.keys, share.status_table, state.owner, mut known)
         let of_controller = country_inputs(countries, share.keys, share.status_table, state.controller, mut known)
@@ -230,9 +233,9 @@ pub fn StateBuildingInputsShare.read(share: StateBuildingInputsShare, mut output
         }
         sources.read(mut inputs, state.pointer, by_owner, by_controller, share.keys)
         if share.resources is .Some(descriptors) {
-            inputs.resource_sources = resource_sources(state.pointer.wrapping_add(State.BASE_MODIFIERS.offset), descriptors)
+            inputs.resource_sources = resource_sources(state.pointer.wrapping_add(State.BASE_MODIFIERS.offset), descriptors, resource_keys, definitions)
         }
-        inputs.population_sources = population_sources(share.game_state, countries, state.controller, by_controller, state.number, mut controller_states)
+        inputs.population_sources = population_sources(share.game_state, countries, state.controller, by_controller, state.number, mut controller_states, definitions)
         output.push(move inputs)
     }
 }
@@ -250,52 +253,49 @@ pub fn StateBuildingInputs.in_order(move shares: Vec<Vec<StateBuildingInputsRow>
     rows
 }
 
-/// The game prints a cost tree even if its leaves cancel. Keep the whole
-/// tree in that case. An entirely zero tree contributes no lines.
-priv fn contributing(tree: Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>) -> Option<Vec<game.values.modifier_breakdown.Node>> {
-    let .Ok(nodes) = tree else { return .None }
-    if nodes.any({ node => node.value != 0 }) { .Some(nodes.clone()) } else { .Some([]) }
-}
-
-/// One walk of the base tree for all kinds, including newly defined resources.
-/// The controller's state tree can differ and is not consulted for resource sources.
-priv fn resource_sources(root: u64, descriptors: [engine.raids.ResourceDescriptor]) -> Option<StateResourceTrees> needs { engine.memory.Game } {
+/// The keys of all resources, and the one that counts for each of them, as a walk wants them.
+priv fn keys_of(descriptors: [engine.raids.ResourceDescriptor]) -> Vec<u32> {
     let keys: Vec<u32> = [game.values.modifier_keys.STATE_RESOURCES_FACTOR]
     for definition in descriptors { for key in definition.keys { keys.push(key) } }
-    let trees = (try engine.politics.ModifierBreakdown.printed_keys(root, keys)).ok()?
+    engine.politics.sorted_keys(keys)
+}
+/// One walk of the base tree for all kinds, including newly defined resources. The game prints a cost tree even if its leaves cancel,
+/// so it is kept whole then. One that is zero in every node contributes no lines.
+/// The controller's state tree can differ and is not consulted for resource sources.
+priv fn resource_sources(root: u64, descriptors: [engine.raids.ResourceDescriptor], keys: [u32], definitions: DefinitionMemo) -> Option<StateResourceTrees> needs { engine.memory.Game } {
+    let walked = (try engine.politics.ModifierBreakdown.walk(root, keys, definitions)).ok()?
     let resources: Vec<ResourceTrees> = []
     for i in 0..descriptors.len() {
-        let first = 1 + i * 3
-        let addition = contributing(trees[first])?
-        let factor = contributing(trees[first + 1])?
-        let cost = contributing(trees[first + 2])?
+        let addition = walked.contributing(descriptors[i].keys[0]).ok()?
+        let factor = walked.contributing(descriptors[i].keys[1]).ok()?
+        let cost = walked.contributing(descriptors[i].keys[2]).ok()?
         if addition.is_empty() && factor.is_empty() && cost.is_empty() { continue }
         resources.push(ResourceTrees {
             token: descriptors[i].token, keys: descriptors[i].keys, addition: move addition, factor: move factor, cost: move cost
         })
     }
-    .Some(StateResourceTrees { global_factor: contributing(trees[0])?, resources: move resources })
+    .Some(StateResourceTrees { global_factor: walked.contributing(game.values.modifier_keys.STATE_RESOURCES_FACTOR).ok()?, resources: move resources })
 }
 
 /// The tooltip prints the two factor headers on presence, including an
 /// explicitly recorded zero, while still checking feature eligibility.
-priv fn population_trees(root: u64, keys: [u32; 4], factor: u32) -> Option<([Vec<game.values.modifier_breakdown.Node>; 4], bool)> needs { engine.memory.Game } {
+priv fn population_trees(root: u64, keys: [u32; 4], factor: u32, definitions: DefinitionMemo) -> Option<([Vec<game.values.modifier_breakdown.Node>; 4], bool)> needs { engine.memory.Game } {
     let present = (try ModifierAccumulator.requested_operand_at(root, factor)).ok()?.raw.is_some()
-    let trees = (try engine.politics.ModifierBreakdown.printed_keys(root, keys)).ok()?
-    .Some(([contributing(trees[0])?, contributing(trees[1])?, contributing(trees[2])?, contributing(trees[3])?], present))
+    let walked = (try engine.politics.ModifierBreakdown.walk(root, engine.politics.sorted_keys(keys), definitions)).ok()?
+    .Some(([walked.contributing(keys[0]).ok()?, walked.contributing(keys[1]).ok()?, walked.contributing(keys[2]).ok()?, walked.contributing(keys[3]).ok()?], present))
 }
 
 /// All states are sampled together. Keep the national trees once, in the first
 /// readable state of this controller. A change of controller starts a new group.
-priv fn population_sources(game_state: u64, countries: engine.country.CountryReader, raw: u32, root: Option<u64>, state: u32, mut first: Map<u32, u32>) -> Option<PopulationTrees> needs { engine.memory.Game } {
+priv fn population_sources(game_state: u64, countries: engine.country.CountryReader, raw: u32, root: Option<u64>, state: u32, mut first: Map<u32, u32>, definitions: DefinitionMemo) -> Option<PopulationTrees> needs { engine.memory.Game } {
     if raw.to_i32() <= 0 { return .None }
     let country = (try countries.resolve(raw)).ok()?
-    let (local, has_factor) = population_trees(root?, engine.raids.RECRUITMENT, game.values.modifier_keys.RECRUITABLE_POPULATION_FACTOR)?
+    let (local, has_factor) = population_trees(root?, engine.raids.RECRUITMENT, game.values.modifier_keys.RECRUITABLE_POPULATION_FACTOR, definitions)?
     if first.lookup(country.canonical_slot) is .Some(national_state) {
         return .Some(PopulationTrees { local: move local, has_factor, national_state, national: .None })
     }
     let keys = [game.values.modifier_keys.NON_CORE_MANPOWER, game.values.modifier_keys.CONSCRIPTION, game.values.modifier_keys.CONSCRIPTION_FACTOR, game.values.modifier_keys.POPULATION_GROWTH]
-    let (trees, has_national_factor) = population_trees(country_accumulator(country.pointer), keys, game.values.modifier_keys.CONSCRIPTION_FACTOR)?
+    let (trees, has_national_factor) = population_trees(country_accumulator(country.pointer), keys, game.values.modifier_keys.CONSCRIPTION_FACTOR, definitions)?
     let faction_share = (try engine.country.FactionMemberStatus.manpower_share(game_state, country)).ok()
     let national = NationalPopulation { trees: move trees, has_factor: has_national_factor, faction_share }
     first.insert(country.canonical_slot, state)

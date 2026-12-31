@@ -48,6 +48,7 @@ struct Report {
     politics_changes: collector.governance.power.Status
     variant_stat_witness: collector.production.designs.WithheldFigures
     supply_truck_demand_witness: collector.projects.supply.TruckDemand
+    supply_rows_withheld: collector.projects.supply.SupplyGaps
     raid_completion: collector.projects.raids.RaidCompletion
     /// Why nobody tells who joins and leaves a battle, or who hits whom.
     land_combat_edges_withheld: Option<str>
@@ -94,6 +95,7 @@ fn report_of(parts: collector.capture.sampling.Parts, standing: collector.captur
         politics_changes: parts.government.power.status()
         variant_stat_witness: parts.production.designs.withheld_figures()
         supply_truck_demand_witness: parts.projects.supply.truck_demand()
+        supply_rows_withheld: parts.projects.supply.gaps.clone()
         raid_completion: parts.projects.raids.completion()
         land_combat_edges_withheld: standing.land.edges.clone()
         division_damage_withheld: standing.land.damage.clone()

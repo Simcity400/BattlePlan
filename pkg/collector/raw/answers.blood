@@ -1,0 +1,74 @@
+/// Questions about the game whose answers are kept: each is a piece of a kept picture, made of all that its answer was read from, and is asked of the game again only when some of that differs.
+///
+///     // the folder's `each_picture` shows it to the pass
+///     visit(mut unit.answers.picture)
+///     // behind the gate, each question once or as often as somebody needs it
+///     let entry = unit.answers.ask((owner, controller)) { mut log =>
+///         provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
+///             let read = read_it(state, owner, controller)
+///             log.add(collector.raw.Noted.taken())
+///             read
+///         }
+///     }
+///     // behind the last one: who wasn't asked for in this hour is forgotten
+///     unit.answers.end()
+///
+/// **Whoever asks notes himself what he reads,** as above: a closure reads the memory that was there where it is written, so nothing that is provided in here would hear of it. An answer whose log is empty would stand for ever, so it is asked again in every hour.
+///
+/// **A question may use its key, what it reads, and nothing else that can change.** What the hour knows already (`engine.memory.Known`) isn't given to it, for that would stand in no log. What else it goes by belongs into the key: then it is another question. An answer that lacks something it couldn't read is asked again in every hour.
+namespace collector.raw
+
+pub struct Answers<K, V> {
+    pub picture: Picture
+    /// The key of each question's piece, which nobody else gets as long as the question is asked.
+    priv keys: Map<K, u64>
+    priv said: Map<u64, V>
+    /// Those that the hour at hand has asked of the game.
+    priv asked: Set<u64>
+    priv next: u64
+}
+pub fn Answers.new<K, V>(name: str) -> Answers<K, V> { Answers { picture: Picture.new(name), keys: Map.new(), said: Map.new(), asked: Set.new(), next: 0 } }
+pub fn Answers.forget<K, V>(mut answers: Answers<K, V>) {
+    answers.picture.forget()
+    answers.keys = Map.new()
+    answers.said = Map.new()
+    answers.asked.clear()
+}
+/// **Cost:** two look-ups for one that stands. A test shows its picture to no pass, and then every question is asked of the game.
+pub fn Answers.ask<K: std.Hash + std.Eq + std.Clone, V: std.Clone>(mut answers: Answers<K, V>, question: K, read: (mut Log) -> V) -> V needs { engine.memory.Memory } {
+    if !answers.picture.is_begun() {
+        let nobodys = Log.new()
+        return read(mut nobodys)
+    }
+    let key = answers.keys.lookup(question) ?? 0
+    if key == 0 {
+        answers.next += 1
+        key = answers.next
+        answers.keys.insert(question.clone(), key)
+    }
+    let fresh: Vec<V> = []
+    let seen = answers.picture.piece(key) { mut log =>
+        fresh.push(read(mut log))
+        if log.reads == 0 { log.fail_tables(1) }
+    }
+    // Somebody may have asked in this hour already, and then the piece still says what it said to him.
+    let is_known = seen == .Same || answers.asked.contains(key)
+    if fresh.is_empty() && is_known && answers.said.lookup(key) is .Some(known) { return known }
+    // `.Fresh`: other bytes at the same places, which nobody has looked at.
+    let nobodys = Log.new()
+    let answer = if fresh.is_empty() { read(mut nobodys) } else { fresh[0].clone() }
+    answers.asked.insert(key)
+    answers.said.insert(key, answer.clone())
+    answer
+}
+/// The last question of the hour was asked.
+pub fn Answers.end<K: std.Hash + std.Eq + std.Clone, V>(mut answers: Answers<K, V>) {
+    if !answers.picture.is_begun() { return }
+    answers.asked.clear()
+    let gone: Set<u64> = Set.new()
+    for key in answers.picture.gone() {
+        gone.insert(key)
+        let _ = answers.said.remove(key)
+    }
+    if !gone.is_empty() { answers.keys.retain({ _question, key => !gone.contains(key) }) }
+}

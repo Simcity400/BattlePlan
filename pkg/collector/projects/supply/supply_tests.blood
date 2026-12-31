@@ -240,6 +240,56 @@ test "a country whose hubs don't add up to its trucks yet is asked again soon, a
     }
 }
 
+test "a damaged route and train entry keep the healthy rows, including the other country's last reading" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+        let supply = Supply.new()
+        let stretch = collector.sorties.since(0)
+        let hour: i32 = 31
+        while !record.tables.slice_active(2, hour, false) { hour += 1 }
+        let first = collector.sorties.hour_of(hour - 1)
+        provide { engine.memory.Memory.Recorded(supplied_world(1).image()) } { supply.read(first) }
+        let whole = supply.tell(first, stretch)
+        assert whole.nodes is .Whole(_) && whole.trains is .Whole(_)
+        supply.settled()
+
+        let at = collector.sorties.hour_of(hour)
+        let broken = supplied_world(2)
+        broken.header(ROOT + 0x4000 + engine.world.CountrySupplySystem.ALLOCATED_TRAINS.offset, ROOT + 0xa000, 1)
+        provide { engine.memory.Memory.Recorded(broken.image()) } { supply.read(at) }
+        assert supply.selection().read_owners() == [2u32]
+        let loads = std.mem.replace(mut supply.found, .None) ?? []
+        for load in mut loads {
+            if load.is_trains { continue }
+            load.rows.retain({ row => row.index != 1 })
+            load.missing.push(engine.land.MissingRoute { country: 2, index: 1, province: HUBS.to_u32() + 2, why: "broken way" })
+        }
+        supply.found = .Some(move loads)
+        let step = supply.tell(at, stretch)
+        assert step.nodes is .Partial { rows, missing } && missing == 1 && rows.len() == 2 * HUBS - 1
+        if step.nodes is .Partial { rows, .. } {
+            for row in rows {
+                if row.country == 1 { assert row.flag == 1 } else { assert row.country == 2 && row.flag == 2 && row.index != 1 }
+            }
+        }
+        assert step.trains is .Partial { rows, missing } && missing == 1 && rows.len() == 1 && rows[0].country == 1
+        assert supply.gaps.last_hour == .Some(hour) && supply.gaps.nodes == 1 && supply.gaps.trains == 1
+        assert supply.gaps.rows.len() == 2 && supply.gaps.rows[0].index == .Some(1) && supply.gaps.rows[1].country == 2
+        supply.settled()
+        let next = collector.sorties.hour_of(hour + 1)
+        provide { engine.memory.Memory.Recorded(broken.image()) } { supply.read(next) }
+        let partly = supply.tell(next, stretch)
+        assert supply.selection().is_whole && partly.nodes is .Whole(rows) && rows.len() == 2 * HUBS
+        assert partly.trains is .Partial { rows, missing } && missing == 1 && rows.len() == 1 && rows[0].country == 1
+        assert supply.gaps.rows.len() == 2 && supply.gaps.rows[0].last_hour == hour && supply.gaps.rows[1].occurrences == 2
+        supply.settled()
+        let last = collector.sorties.hour_of(hour + 2)
+        provide { engine.memory.Memory.Recorded(supplied_world(3).image()) } { supply.read(last) }
+        let healed = supply.tell(last, stretch)
+        assert supply.selection().is_whole && healed.nodes is .Whole(rows) && rows.len() == 2 * HUBS
+        assert healed.trains is .Whole(rows) && rows.len() == 2
+    }
+}
+
 test "a refused staggered hour of SupplyNodes tells every hub whole on the next hour and goes on by part" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live, exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
         let supply = Supply.new()

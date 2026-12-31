@@ -210,6 +210,36 @@ test "a number that stands twice in the list takes nothing away from either, nor
     }
 }
 
+test "a division that goes or comes in front of all others costs its own reading, and those that change their share" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+        assert hour(mut equipment, ground, sources, .Rows(500), 2).divisions is .Whole(_)
+        let first = sources.remove(0)?
+        let less = hour(mut equipment, ground, sources, .Rows(499), 3)
+        assert less.divisions is .Changed { on, rows, gone, .. } && on == 2 && rows.is_empty() && gone.len() == 1
+        assert less.groups is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+        assert walked(equipment) <= collector.production.SHARES
+        sources.insert(0, first)?
+        let more = hour(mut equipment, ground, sources, .Rows(500), 4)
+        assert more.divisions is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].division == first.division && gone.is_empty()
+        assert walked(equipment) <= collector.production.SHARES + 1
+    }
+}
+priv fn walked(equipment: Equipment) -> u64 {
+    let all: u64 = 0
+    for share in equipment.shares { all += share.picture.cost().walked }
+    all
+}
+
+test "a number that the game lists twice refuses the tables, as it did when all were told" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let (equipment, sources, ground) = (Equipment.new(), five_hundred(), game_of_two())
+        assert hour(mut equipment, ground, sources, .Rows(500), 2).divisions is .Whole(_)
+        sources.push(sources[3])
+        assert why_of(hour(mut equipment, ground, sources, .Rows(501), 3).divisions) != ""
+    }
+}
+
 test "however divisions come, go and change, the hours together are what a reader sees that meets them for the first time" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let kept = Equipment.new()

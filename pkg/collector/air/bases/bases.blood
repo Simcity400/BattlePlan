@@ -37,6 +37,9 @@ struct Bases {
     priv failure: Option<str>
     priv changed_rows: Vec<Changed>
     priv changed_registrations: Vec<Changed>
+    priv numbers: collector.projection.Numbers
+    /// Whether another base stands anywhere than when the numbers were looked at last.
+    priv has_other_numbers: bool
     /// Single registrations whose fuel is another one: the places in `land` and there.
     priv changed_fuel: Vec<(u32, u32)>
     /// Whether an hour has begun whose frame nobody has said is staged.
@@ -61,7 +64,7 @@ priv const LAND: [engine.memory.Field<engine.parts.StrategicAirManager, engine.m
 
 fn Bases.new() -> Bases {
     Bases {
-        rosters: [], land: [], ships: [], tanks: [], owners: [], picture: collector.raw.Picture.new("AirBaseRegistrations"), refilled: [], is_broken: true, links: [], since: 0, failure: .Some(NOT_READ), changed_rows: [], changed_registrations: [], changed_fuel: [], is_pending: false
+        rosters: [], land: [], ships: [], tanks: [], owners: [], picture: collector.raw.Picture.new("AirBaseRegistrations"), refilled: [], is_broken: true, links: [], since: 0, failure: .Some(NOT_READ), changed_rows: [], changed_registrations: [], numbers: collector.projection.Numbers.new(), has_other_numbers: true, changed_fuel: [], is_pending: false
         keys: collector.projection.Keys.new(), registration_keys: collector.projection.Keys.new(), reuse: collector.air.Reuse { kept: 0, read: 0 }
     }
 }
@@ -195,6 +198,7 @@ priv fn Bases.lay_out(mut bases: Bases) {
 }
 priv fn Bases.gone(mut bases: Bases, id: u64, is_on_ship: bool) {
     if id == 0 { return }
+    bases.has_other_numbers = true
     bases.changed_rows.push(Changed { id, at: .None, is_on_ship })
     bases.changed_registrations.push(Changed { id, at: .None, is_on_ship })
 }
@@ -241,7 +245,10 @@ fn Bases.finish(mut bases: Bases, at: collector.projection.At, wanted: [Place], 
 priv fn Bases.take(mut bases: Bases, place: u64, move base: Base) {
     let old = std.mem.replace(mut bases.land[place], move base)
     let id = bases.land[place].id()
-    if old.id() != id { bases.gone(old.id(), false) }
+    if old.id() != id {
+        bases.has_other_numbers = true
+        bases.gone(old.id(), false)
+    }
     if id == 0 { return }
     let changed = Changed { id, at: .Some(place.to_u32()), is_on_ship: false }
     if old.no_row.is_some() || old.row != bases.land[place].row { bases.changed_rows.push(changed) }
@@ -271,7 +278,7 @@ fn Bases.take_ships(mut bases: Bases, move ships: Vec<Base>) {
             let last: view Base = before[place.to_u64()]
             is_new_row = last.no_row.is_some() || last.row != base.row
             are_new_registrations = last.no_registrations.is_some() || last.registrations != base.registrations
-        }
+        } else { bases.has_other_numbers = true }
         if is_new_row { bases.changed_rows.push(changed) }
         if are_new_registrations { bases.changed_registrations.push(changed) }
     }
@@ -359,16 +366,28 @@ fn Bases.tell(mut bases: Bases, at: collector.projection.At, stretch: collector.
         // What the rows say of the fuel is nobody's now.
         bases.picture.forget()
     }
-    Told { bases: bases.tell_rows(stretch.at(.AirBases, at.hour), at.is_forced), registrations: bases.tell_registrations(stretch.at(.AirBaseRegistrations, at.hour), at.is_forced) }
+    let are_single = bases.failure.is_none() && bases.are_single()
+    Told { bases: bases.tell_rows(stretch.at(.AirBases, at.hour), at.is_forced, are_single), registrations: bases.tell_registrations(stretch.at(.AirBaseRegistrations, at.hour), at.is_forced, are_single) }
+}
+/// Whether each base has a number of its own, now and when the tables were told last. Else both are told whole.
+priv fn Bases.are_single(mut bases: Bases) -> bool {
+    let now: Option<Vec<u64>> = .None
+    if std.mem.replace(mut bases.has_other_numbers, false) {
+        let all: Vec<u64> = []
+        // One that couldn't be read has none yet, and refuses its table by itself.
+        for list in [bases.land.view_of(), bases.ships.view_of()] { for base in list { if base.id() != 0 { all.push(base.id()) } } }
+        now = .Some(move all)
+    }
+    bases.numbers.next(move now).is_some()
 }
 fn Bases.settled(mut bases: Bases) { bases.is_pending = false }
 
-priv fn Bases.tell_rows(mut bases: Bases, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.air.AirBaseRow> {
+priv fn Bases.tell_rows(mut bases: Bases, moment: collector.projection.Moment, is_forced: bool, are_single: bool) -> collector.projection.Told<record.tables.domains.air.AirBaseRow> {
     let failure = bases.failure.clone()
     if failure.is_none() { for list in [bases.land.view_of(), bases.ships.view_of()] { for base in list { if failure.is_none() { failure = base.no_row.clone() } } } }
     if failure is .Some(why) { return bases.keys.missed(.AirBases, moment, is_forced, why) }
     let rows: Vec<record.tables.domains.air.AirBaseRow> = []
-    if !bases.keys.stands(moment) {
+    if !are_single || !bases.keys.stands(moment) {
         for list in [bases.land.view_of(), bases.ships.view_of()] { for base in list { rows.push(base.row.clone()) } }
         let count = rows.len()
         return bases.keys.tell_whole(moment, .Rows(count), move rows)
@@ -380,12 +399,12 @@ priv fn Bases.tell_rows(mut bases: Bases, moment: collector.projection.Moment, i
     }
     bases.keys.tell(moment, covers, move rows)
 }
-priv fn Bases.tell_registrations(mut bases: Bases, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.air.AirBaseRegistrationRow> {
+priv fn Bases.tell_registrations(mut bases: Bases, moment: collector.projection.Moment, is_forced: bool, are_single: bool) -> collector.projection.Told<record.tables.domains.air.AirBaseRegistrationRow> {
     let failure = bases.failure.clone()
     if failure.is_none() { for list in [bases.land.view_of(), bases.ships.view_of()] { for base in list { if failure.is_none() { failure = base.no_registrations.clone() } } } }
     if failure is .Some(why) { return bases.registration_keys.missed(.AirBaseRegistrations, moment, is_forced, why) }
     let rows: Vec<record.tables.domains.air.AirBaseRegistrationRow> = []
-    if !bases.registration_keys.stands(moment) {
+    if !are_single || !bases.registration_keys.stands(moment) {
         for list in [bases.land.view_of(), bases.ships.view_of()] { for base in list { for one in base.registrations { rows.push(one.clone()) } } }
         let count = rows.len()
         return bases.registration_keys.tell_whole(moment, .Rows(count), move rows)
