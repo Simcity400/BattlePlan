@@ -430,6 +430,13 @@ fn Tile.compose(mut tile: Tile, of: HeadOf) {
     tile.steps += 1
 }
 
+/// Whose map it is, where that is another campaign than the page's.
+fn Tile.name_campaign(mut tile: Tile, campaign: Option<str>) {
+    if tile.campaign == campaign { return }
+    tile.campaign = campaign.clone()
+    tile.is_head_due = true
+}
+
 /// Goes into a part, or to another view of its kind. The way there is the page's.
 fn Tile.enter(mut tile: Tile, move into: widget.core.Into) { tile.drilling.enter(into) }
 /// One step back, or back to the first `depth` steps. What the page keeps goes first, then what the family itself has opened.

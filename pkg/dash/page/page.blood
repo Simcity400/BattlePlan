@@ -374,6 +374,8 @@ fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.co
             if shown.map_widget is .Some(own) && own.placement == .Some(leaf.tiles[i].id) {
                 leaf.map_at = .Some(i)
                 leaf.tiles[i].say_body(map_body)
+                // It may have been another campaign's a moment ago.
+                leaf.tiles[i].name_campaign(.None)
                 if leaf.tiles[i].given.counted != own.foot { leaf.tiles[i].given.counted = own.foot.clone() }
             } else {
                 let foot: Option<Vec<widget.core.Phrase>> = .None
@@ -387,10 +389,7 @@ fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.co
                         campaign = own.campaign.clone()
                     }
                 }
-                if leaf.tiles[i].campaign != campaign {
-                    leaf.tiles[i].campaign = campaign
-                    leaf.tiles[i].is_head_due = true
-                }
+                leaf.tiles[i].name_campaign(campaign)
                 if leaf.tiles[i].given.counted != foot { leaf.tiles[i].given.counted = foot }
                 if shown.map_widget is .Some(live) && !is_live { leaf.tiles[i].say_body(live.elsewhere) } else { leaf.tiles[i].say_body(says ?? map_body) }
             }

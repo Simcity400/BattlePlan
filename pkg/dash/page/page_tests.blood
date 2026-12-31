@@ -900,6 +900,24 @@ test "only the active map has the caption, and its first frame has the new heigh
     }
 }
 
+test "a map that goes back to the campaign of the page names no other one" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere, std.tasks.Tasks.Deterministic, std.sys.Clock.Test } {
+        let kit = widget.family.Kit.new()
+        let (kinds, catalogue, icons, around) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new(), std.BTreeMap.new<str, settings.look.IconStyle>(), widget.family.Around {})
+        let (place, own) = (place_named("one"), [settings.pages.Placement { view: dash.kinds.map_view(), ..a_widget(1) }])
+        let area = draw.marks.Rect.of(0.0, 0.0, 400.0, 300.0)
+        let page = Page.new()
+        page.set_map_body(.Picture)
+        for other in [Option<str>.Some("Second Campaign"), .None, .Some("Second Campaign")] {
+            // Alone on its page it leads as soon as it is of the page's campaign.
+            let live = MapWidget { placement: if other is .Some(_) { .None } else { .Some(own[0].id) }, foot: .None, elsewhere: .Picture, beside: if other is .Some(_) { [MapBeside { placement: own[0].id, campaign: other.clone() }] } else { [] } }
+            page.show(Shown { kinds, place, catalogue, role: settings.campaigns.Role { number: 0 }, placements: own, rects: [area], area, height: 300.0, icons, around, previews: [], map_widget: .Some(live) }, kit.cx())
+            let _ = page.build(Moment.resting(0), draw.marks.Fades.NONE, kit.cx(), kit.design)
+            assert page.leaves[0].tiles[0].given.frame.campaign == other
+        }
+    }
+}
+
 test "the missing comparison is named before its unavailable view until that recording opens" {
     provide { std.sys.Clock.Test, std.tasks.Tasks.Deterministic, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
         let kit = widget.family.Kit.new()
