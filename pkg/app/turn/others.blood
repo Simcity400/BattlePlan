@@ -140,7 +140,10 @@ priv fn read_other(due: OtherAsk, with_: RoundGiven, stops: Stops, inbox: Inbox)
 priv fn read_with_own(due: OtherAsk, with_: RoundGiven, stops: Stops, inbox: Inbox) -> OtherRead needs { StillReading } {
     if !sys.process.memory_fits(due.room) { return .NoRoom { key: due.key.clone() } }
     let shaders: view shade.Store = with_.shades.store
-    match move read_still(due.ask, .None, shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks)) {
+    let ask = due.ask.clone()
+    // As the shown map: whoever compares at once is refused what a mod that was updated since the recording says, and would draw nothing. He has its pictures, and what is told of them is withheld once he hears of it.
+    ask.places.compares_later = true
+    match move read_still(ask, .None, shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks)) {
         .Not { why, .. } => .Not { key: due.key.clone(), why, revision: .None }
         .Of(fresh) => {
             let StillFresh { base, hours, interface, whole, .. } = move fresh
