@@ -254,6 +254,7 @@ fn Maps.lead_maps(mut maps: Maps) {
 }
 /// Behind the app's own map in the same turn: each of them goes to its hour.
 fn App.maps_beside_first(mut a: App, still: MapStill) needs { Drawing } {
+    if a.is_play_pressed() { a.own.maps.has_played_beside = true }
     if a.lacks_room_beside() { a.own.maps.lacks_room = true }
     a.drop_maps_beside()
     for at in 0..a.own.maps.beside.len() {
