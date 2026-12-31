@@ -2,7 +2,8 @@
 namespace record.write
 
 /// Goes on with a recording. `fd` is its file, open for reading and writing, and `container` the same file at its newest whole
-/// revision. Bytes behind that revision belong to a commit that was not finished, and are cut off.
+/// revision. Bytes behind that revision belong to a commit that was not finished, and are cut off. Refused when
+/// the file is another one by now: what came since may be whole hours.
 pub fn Writer.resume(move fd: std.os.Fd, container: record.file.Container, rules: CloseRules) -> Writer needs { Writing } fails { NotWritten } {
     let file = Output.on(move fd)?
     let unpacker = record.file.Unpacker.open()
@@ -38,10 +39,12 @@ priv fn resumed(mut file: Output, container: record.file.Container, rules: Close
     if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
     if container.format < record.file.MIN_FORMAT { fail .Misused { why: "a recording of format ${container.format} is not gone on with" } }
     if file.len() < container.length { fail .Held(.CutShort) }
-    if file.len() > container.length { file.cut(container.length)? }
     let held = Resumed { runs: [], finished: [] }
     for listed in container.root.open { held.runs.push(resume_run(container, listed, rules, mut unpacker) catch { why => fail .Held(why) }) }
     if container.root.finished is .Some(extent) { held.finished = read_run_list(container, extent, mut unpacker) catch { why => fail .Held(why) } }
+    // Asked last, so that nothing is read between the question and the cut.
+    if !file.is_newest(container)? { fail .Held(.Superseded { revision: container.root.revision }) }
+    if file.len() > container.length { file.cut(container.length)? }
     held
 }
 

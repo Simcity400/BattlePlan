@@ -223,6 +223,33 @@ pub fn RunDirectory.starting(run: u32, move start: RunStart) -> RunDirectory {
 
 pub fn Root.decode(raw: [u8]) -> Root fails { Refused } {
     let c = open_section(.Root, raw)?
+    let root = read_root(mut c)?
+    c.finish("the root")?
+    root
+}
+
+/// The root that `bytes` begin with, and how long it is.
+fn Root.at_start(bytes: [u8]) -> (Root, u64) fails { Refused } {
+    let c = open_section(.Root, bytes)?
+    let root = read_root(mut c)?
+    (root, bytes.len() - c.remaining())
+}
+
+/// The shortest section that it names, and that has a byte or more.
+fn Root.shortest(root: Root) -> Option<Extent> {
+    let named = [fact.extent for fact in root.facts]
+    for held in root.named { named.push(held.extent) }
+    if root.finished is .Some(list) { named.push(list) }
+    for run in root.open {
+        if run.directory is .Some(own) { named.push(own) }
+        if run.page is .Some(own) { named.push(own) }
+    }
+    let least: Option<Extent> = .None
+    for extent in named { if extent.stored > 0 && (least is .None || (least is .Some(own) && extent.stored < own.stored)) { least = .Some(extent) } }
+    least
+}
+
+priv fn read_root(mut c: Cursor) -> Root fails { Refused } {
     let revision = c.varint()?
     let facts: Vec<FactExtent> = []
     for _ in 0..c.count()? {
@@ -240,7 +267,6 @@ pub fn Root.decode(raw: [u8]) -> Root fails { Refused } {
         named.push(NamedExtent { name, extent: Extent.read(mut c)? })
     }
     skip_extensions(mut c)?
-    c.finish("the root")?
     Root { revision, facts, forms, finished, open, named }
 }
 

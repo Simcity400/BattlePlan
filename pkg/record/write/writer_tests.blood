@@ -77,6 +77,105 @@ test "a recording that is taken up again ends as the same file" {
     }
 }
 
+/// Puts bytes into a file that is there, from its first one on, as a sync program does that doesn't ask whether somebody has it open.
+priv fn write_into(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, 0, bytes)?
+}
+
+/// Somebody writes the rest of a file as soon as its end is looked at.
+priv layer GrowsWhenSearched(torn: u64, whole: Vec<u8>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at + count == torn && std.sys.Fs.size(fd)? == torn { let _ = std.sys.Fs.write_at(fd, 0, whole)? }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+/// Somebody fills the room that was made in a file, once the search for roots has come to `begins`.
+priv layer FillsBehindSearch(begins: u64, path: str, whole: Vec<u8>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at == begins { write_into(path, whole)? }
+        std.sys.Fs.read_at(fd, at, count, mut into)?
+    }
+    ..
+}
+
+/// Goes on with a file that isn't the one any more that was read. Nothing may be written.
+priv fn check_refused(move fd: std.os.Fd, container: record.file.Container) needs { Writing, std.test.Asserts } {
+    match move (try Writer.resume(move fd, container, LIVE_RULES)) {
+        .Ok(writer) => {
+            writer.close()
+            assert false
+        }
+        .Err(why) => assert why is .Held(.Superseded { .. })
+    }
+}
+
+test "hours that came into the file after it was read are not cut off" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 1_099, false)?
+        let earlier = std.sys.Fs.read("a")?
+        write_rest("a", 1_081, 1_100)?
+        let later = std.sys.Fs.read("a")?
+        assert later.len() > earlier.len()
+        let half = (earlier.len() + later.len()) / 2
+        let unwritten = later.clone()
+        for at in earlier.len()..later.len() { unwritten[at] = 0 }
+        let torn = later[..half].to_vec()
+        // What lay there when it was read, and what somebody put there then: a whole later state, half of one, one in the room that was made for it, and one that ends what had been begun.
+        for (read, now) in [(earlier.clone(), later.clone()), (earlier.clone(), torn.clone()), (unwritten.clone(), later.clone()), (torn.clone(), later.clone())] {
+            std.sys.Fs.write("b", read)?
+            let container = record.file.Container.open("b", .Today)?
+            defer container.close()
+            assert container.length == earlier.len() && container.damaged_roots == 0
+            write_into("b", now)?
+            check_refused(std.sys.Fs.open("b", .ReadWrite)?, container)
+            assert std.sys.Fs.read("b")? == now
+        }
+        // The rest of what was torn comes during the last look at the file.
+        {
+            std.sys.Fs.write("b", torn)?
+            let container = record.file.Container.open("b", .Today)?
+            defer container.close()
+            let fd = std.sys.Fs.open("b", .ReadWrite)?
+            provide { GrowsWhenSearched(torn.len(), later.clone()) } { check_refused(move fd, container) }
+            assert std.sys.Fs.read("b")? == later
+        }
+        // What was torn when it was read is cut, and the hours are written again.
+        for left in [unwritten.clone(), torn.clone()] {
+            std.sys.Fs.write("c", left)?
+            write_rest("c", 1_081, 1_100)?
+            assert std.sys.Fs.read("c")? == later
+        }
+    }
+}
+
+/// Its length stays, so only the times of the file tell. A file in memory has none.
+test "hours that are filled in behind the last look at the file are not cut off" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("filled")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "a.battleplan")
+        write_first(path, 1_099, false)?
+        let earlier = std.sys.Fs.read(path)?
+        write_rest(path, 1_081, 1_100)?
+        let later = std.sys.Fs.read(path)?
+        let (room, filled) = (earlier.clone(), later.clone())
+        room.resize_u8(later.len() + 1_048_576, 0)
+        filled.resize_u8(later.len() + 1_048_576, 0)
+        std.sys.Fs.write(path, room)?
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        assert container.length == earlier.len() && container.damaged_roots == 0
+        let fd = std.sys.Fs.open(path, .ReadWrite)?
+        let stretches = (later.len() - earlier.len()) / record.file.SCAN_WINDOW + 3
+        provide { FillsBehindSearch(earlier.len() + stretches * record.file.SCAN_WINDOW, path.clone(), filled.clone()) } { check_refused(move fd, container) }
+        assert std.sys.Fs.read(path)? == filled
+    }
+}
+
 test "Steps.at matches Steps.all for ordinary, adjacent wide and FAR values" {
     let steps = Steps.new()
     let given: Vec<i64> = [std.i64.MIN, std.i32.MIN.to_i64(), std.i32.MIN.to_i64() + 1, 0, std.i32.MAX.to_i64(), std.i32.MAX.to_i64() + 1, std.i64.MAX, -5_000_000_000, 5_000_000_000]

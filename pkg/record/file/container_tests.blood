@@ -103,7 +103,7 @@ priv fn opened_at(move file: Vec<u8>, only_cut: bool) -> str needs { Reading, st
 }
 
 /// revisions.recording was committed five times. Each line of revisions.answers is what the Rust app's reader says when one
-/// of these places is damaged (parity/R3/vectors.rs).
+/// of these places is damaged (parity/R3/vectors.rs). Only of the last byte and one from 941 to 1,011 together ours says more: it still finds the root.
 test "damaged revisions are passed over and counted as in the Rust app" {
     let (file, told) = provide { std.sys.Host } { (vector("revisions")?, std.sys.Fs.read_text("pkg/record/vectors/revisions.answers")?) }
     let first: u64 = 286
@@ -180,6 +180,47 @@ test "an interrupted write of a section or root exposes the preceding commit" {
         for (part, _) in PARTS {
             if !(part is .Header | .Root | .Superseded) { assert seen.contains(part) }
         }
+    }
+}
+
+/// Footers end within one sector and are written last, so a commit that was not finished has none of its bytes, or zeros.
+test "a finished revision is counted as damaged whatever was damaged of its footer, and one that was not finished is not" {
+    let (file, ends) = provide { std.sys.Host } { (vector("following")?, std.sys.Fs.read_text("pkg/record/vectors/following.commits")?) }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let (previous, cases): (u64, u64) = (0, 0)
+        for line in ends.split("\n") {
+            if line.is_empty() { continue }
+            let end = std.num.parse_u64(line)?
+            let footer = end - FOOTER_BYTES
+            let is_last = end == file.len()
+            // Each set of the four fields: where the root lies, how long it is, its digest and the mark.
+            for hit in 1u64..16 {
+                if !is_last && hit != 12 && hit != 15 { continue }
+                for place in 0u64..8 {
+                    if !is_last && place != 7 { continue }
+                    let hurt = file[..end].to_vec()
+                    for (field, at) in [(1u64, 0u64), (2, 8), (4, 16), (8, 32)] { if hit & field != 0 { hurt[footer + at + place] ^= 0x20 } }
+                    let told = opened_at(move hurt, false)?
+                    assert if previous == 0 { told == damaged("every completed revision", "failed its integrity check").text() } else { told == "$previous 1" }
+                    cases += 1
+                }
+            }
+            // The last byte of the digest and the first of the mark, which lie side by side.
+            let hurt = file[..end].to_vec()
+            hurt[end - 9] = 97
+            hurt[end - 8] = 48
+            assert opened_at(move hurt, false)?.ends_with(if previous == 0 { "integrity check" } else { " 1" })
+            // Zeros from some byte of the footer on. When it is the first one, nothing says that the commit was finished.
+            for kept in 0u64..FOOTER_BYTES {
+                if !is_last && kept != 0 && kept != 31 { continue }
+                let zeroed = file[..end].to_vec()
+                for at in footer + kept..end { zeroed[at] = 0 }
+                let told = opened_at(move zeroed, false)?
+                if kept == 0 { assert told == if previous == 0 { Refused.NoRevision.text() } else { "$previous 0" } } else { assert told.ends_with(if previous == 0 { "integrity check" } else { " 1" }) }
+            }
+            previous = end
+        }
+        assert cases > 200
     }
 }
 
