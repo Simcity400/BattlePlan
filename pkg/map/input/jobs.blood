@@ -46,8 +46,8 @@ struct Shown { recording: u64, branch: u64, at: record.file.RunHour, seek: u64, 
 struct Question { map_number: u64, shown: Shown, click: u64, through: i32 }
 /// `stands`: the hour stands that it asks about, so all that anybody may ask of it is read at once (`MapGiven.look`). While time plays the hour is over soon. `opens`: somebody waits for the window that it writes, so the pictures that it
 /// lacks come with it (`Sprites.claim`).
-/// `peeks`: nobody has asked for it yet, so it ends for whatever is asked for behind it.
-pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat, peeks: bool = false, whose: Option<u16> = .None, ahead: Vec<InputAhead> = [] }
+/// `peeks`: nobody has asked for it yet, so it ends for whatever is asked for behind it. `behind`: how many jobs had been asked for when it was put in (`MapQueue.put`).
+pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat, peeks: bool = false, behind: u64 = 0, whose: Option<u16> = .None, ahead: Vec<InputAhead> = [] }
 
 /// Who looks at which hour, and what he sees: a copy of what the layers have worked out, for a task that is lent nothing of a map.
 struct JobSeen {
@@ -856,6 +856,8 @@ pub struct MapQueue {
     hour: map.base.HourNow
     /// Whether anything else waits: then a job that nobody has asked for ends (`MapJob.peeks`).
     way: map.base.GiveWay
+    /// How many jobs somebody has asked for in this round.
+    asked: std.sync.Atomic<u64>
     /// A word from each lane that has left, for whoever waits for the last one.
     gone: std.sync.Channel<bool>
 }
@@ -866,26 +868,27 @@ pub fn MapQueue.go_to(queue: MapQueue, hour: Option<i32>) { queue.hour.go_to(hou
 pub fn MapQueue.new() -> MapQueue {
     MapQueue {
         telling: std.sync.Channel.unbounded<MapJob>(), cards: std.sync.Channel.unbounded<MapJob>(), scripts: std.sync.Channel.unbounded<MapJob>(), making: std.sync.Channel.unbounded<MapJob>(), hours: std.sync.Channel.unbounded<MapJob>(), left: std.sync.Channel.unbounded<MapJob>()
-        is_ended: std.sync.Atomic.new(false), are_hours_ended: std.sync.Atomic.new(false), open: std.sync.Atomic.new(0u64), open_hours: std.sync.Atomic.new(0u64), gone: std.sync.Channel.unbounded<bool>(), hour: map.base.HourNow.new(), way: map.base.GiveWay.new()
+        is_ended: std.sync.Atomic.new(false), are_hours_ended: std.sync.Atomic.new(false), open: std.sync.Atomic.new(0u64), open_hours: std.sync.Atomic.new(0u64), gone: std.sync.Channel.unbounded<bool>(), hour: map.base.HourNow.new(), way: map.base.GiveWay.new(), asked: std.sync.Atomic.new(0u64)
     }
 }
 /// Never waits: 0.3 us. Behind `end` it is kept for the next round.
 pub fn MapQueue.put(queue: MapQueue, move job: MapJob) {
-    let is_wanted = !job.peeks
+    if job.peeks { job.behind = queue.asked.load(.Acquire) } else {
+        // Counted before the word: a lane that takes the word back in between sees the number (`make_way`).
+        let _ = queue.asked.fetch_add(1, .AcqRel)
+        queue.way.ask(true)
+    }
     let sent = match job.lane { .Telling => queue.telling.try_send(move job), .Cards => queue.cards.try_send(move job), .Scripts => queue.scripts.try_send(move job), .Making => queue.making.try_send(move job), .Hours => queue.hours.try_send(move job) }
     match move sent {
         .Ok(_) => {}
         .Err(.Full { item }) | .Err(.Closed { item }) => queue.keep(move item)
     }
-    // Behind the job itself: a lane that looks in between finds one or the other (`make_way`).
-    if is_wanted { queue.way.ask(true) }
 }
-/// Before a lane begins a job that nobody has asked for: it goes on only while no other one waits for this lane, of whatever map. Two maps share a queue, and one that peeks says nothing of what the other wants.
-/// What waits for another lane doesn't wait for this job: ended for that it would be asked for again at once, and end again, in turn after turn.
-fn MapQueue.make_way(queue: MapQueue, which: MapLane) {
+/// Before a lane begins a job that nobody has asked for: whatever was asked for since that job was put in comes first, of whatever map and in whatever lane, such as the first hour of a play. What waited already before it doesn't count: ended for
+/// that it would be asked for again at once, and end again, in turn after turn.
+fn MapQueue.make_way(queue: MapQueue, behind: u64) {
     queue.way.ask(false)
-    let waiting = match which { .Telling => queue.telling.len(), .Cards => queue.cards.len(), .Scripts => queue.scripts.len(), .Making => queue.making.len(), .Hours => queue.hours.len() }
-    if waiting != 0 || queue.is_ended.load(.Acquire) { queue.way.ask(true) }
+    if queue.asked.load(.Acquire) != behind || queue.is_ended.load(.Acquire) { queue.way.ask(true) }
 }
 fn MapQueue.keep(queue: MapQueue, move job: MapJob) {
     let sent = queue.left.try_send(move job)
@@ -1017,7 +1020,7 @@ fn MapQueue.serve_one(queue: MapQueue, which: MapLane, work: (move MapJob) -> ()
         queue.keep(move job)
         return true
     }
-    if job.peeks { queue.make_way(which) }
+    if job.peeks { queue.make_way(job.behind) }
     work(move job)
     true
 }

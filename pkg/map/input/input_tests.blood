@@ -1224,22 +1224,20 @@ test "a window that is written ahead ends for whatever is asked for behind it, a
     assert !at_first && for_another_lane && for_the_end
 }
 
-test "a job that nobody has asked for takes back no word of another map's, and goes on only while nothing else waits for its lane" {
+test "a job that nobody has asked for ends for what was asked for behind it in any lane, and not for what waited before it" {
     let (queue, seen) = (MapQueue.new(), std.sync.Channel.unbounded<bool>())
     queue.put(MapJob { lane: .Telling, ticket: 1, what: .Cursors, peeks: true })
-    queue.put(MapJob { lane: .Telling, ticket: 2, what: .Cursors })
+    // Play, or a click into another map.
+    queue.put(MapJob { lane: .Hours, ticket: 2, what: .Cursors })
     queue.put(MapJob { lane: .Telling, ticket: 3, what: .Cursors, peeks: true })
-    let behind_a_click = queue.way().is_asked()
+    let keeps_the_word = queue.way().is_asked()
     let _ = queue.serve_one(.Telling, { move _ => let _ = seen.try_send(queue.way().is_asked()) })
-    let while_it_waits = seen.try_recv()
-    let _ = queue.serve_one(.Telling, { move _ => () })
-    // A card that waits for its own lane waits no shorter without it.
-    queue.put(MapJob { lane: .Cards, ticket: 4, what: .Cursors })
+    let before_play = seen.try_recv()
     let _ = queue.serve_one(.Telling, { move _ => let _ = seen.try_send(queue.way().is_asked()) })
-    let beside_a_card = seen.try_recv()
+    let behind_play = seen.try_recv()
     seen.release()
     let _ = queue.close()
-    assert behind_a_click && while_it_waits == .Ok(true) && beside_a_card == .Ok(false)
+    assert keeps_the_word && before_play == .Ok(true) && behind_play == .Ok(false)
 }
 
 test "a job that was not begun comes back for the next round, in the order in which it was put in" {
