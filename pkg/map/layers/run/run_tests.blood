@@ -1392,7 +1392,7 @@ test "a changed map part and every layer that reads it appear together" {
 
 /// Has the layer find that its columns changed at another time than it was told before.
 priv fn Bench.retell(mut bench: Bench, layer: Layer) {
-    for wave in 0..WAVES { for slot in mut bench.layers.waves[wave] { if slot.layer == layer && slot.key is .Some(own) { slot.key = .Some(LayerKey { change: own.change, earlier: own.earlier + 7 }) } } }
+    for wave in 0..WAVES { for slot in mut bench.layers.waves[wave] { if slot.layer == layer && slot.key is .Some(own) { slot.key = .Some(LayerKey { change: own.change, earlier: [own.earlier[0] + 7, own.earlier[1]] }) } } }
 }
 
 test "behind more of the recording the picture builds nothing while somebody beside it makes its hour anew, and all of it when nobody does" {
@@ -1794,4 +1794,127 @@ test "look2 target crossing below ship limit does not change columns or rebuild 
     assert Layer.Ships.after_at(far_gliding, LIMITS) == [.Some(.Viewer), .None]
     let ships_at = set.layers.find_index({ layer => layer == .Ships })
     assert ships_at is .Some(at) && set.reads[at].holds(map.hour.column(.NavalMissionLedgers, "task_forces")) && !set.reads[at].holds(map.hour.column(.TaskForceMapMotion, "path"))
+}
+
+/// Another view of the hour that a bench shows: its layers alone. Tells what it has been lent and how it stands with that, and gives everything back.
+priv fn Bench.beside(mut bench: Bench, mut layers: Layers, options: MapOptions, camera: Heights, ground: Ground, mut made: Pretended) -> (Vec<Layer>, str) {
+    let world = bench.parts.bare()
+    let scene = Scene { hour: bench.shown.look(bench.history), world, options, camera, ground, raid_offers: .Some(bench.offers) }
+    let lent = layers.borrow(mut bench.layers, scene, 0)
+    layers.build_with(scene, .Every) { given => try made.build(given) }
+    let how = told(layers)
+    let hour: i32 = if bench.shown.moment() is .Some(moment) { moment.at.hour } else { 0 }
+    assert layers.refusals().is_empty() && layers.hours().all({ own => own.1 == hour })
+    layers.give_back(mut bench.layers, lent)
+    ([Layer.of(at) for at in 0..LAYER_COUNT if lent >> at & 1 != 0], how)
+}
+
+test "what one view has made of an hour serves another view of it, but for what asked for something that is another one there, and for whoever reads that" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // Vision reads the viewer, and the units read both.
+        let set = set_of([(.Viewer, named([])), (.Naval, named([])), (.Political, named([MOVING])), (.Radar, named([])), (.Weather, named([MOVING])), (.Snow, named([])), (.Vision, named([MOVING])), (.Rails, named([])), (.Units, named([MOVING]))])
+        let bench = Bench.new(on, set)
+        bench.layers = Layers.numbered(0, 0)
+        bench.layers.adopt(set, bench.shown)
+        let made = Pretended.new()
+        made.choices = [(.Viewer, .Country), (.Political, .Mode), (.Weather, .Fog), (.Rails, .Graphics)]
+        made.ground = [.Units]
+        made.below = [(.Snow, 900.0f32)]
+        let first = bench.turn(on, 1_200, mut made)
+        let every = [slot for slot in set.layers]
+        // The same look at the same hour: all of it is there, and nobody builds anything.
+        let (camera, ground) = (bench.camera, bench.ground)
+        for number in 0..7u64 {
+            let (options, eye, seen) = (bench.options.clone(), camera, ground)
+            let expected: Vec<Layer> = match number {
+                0 => [slot for slot in every]
+                1 => {
+                    options.country = .Tag("SPR")
+                    // Everything that reads the viewer goes with it.
+                    [layer for layer in every if layer != .Viewer && layer.after()[0] != .Some(.Viewer) && layer.after()[1] != .Some(.Viewer) && layer != .Units]
+                }
+                2 => {
+                    options.mode = .Stock(.Terrain)
+                    [layer for layer in every if layer != .Political]
+                }
+                3 => {
+                    options.fog = !options.fog
+                    [layer for layer in every if layer != .Weather]
+                }
+                4 => {
+                    options.graphics.trees = !options.graphics.trees
+                    [layer for layer in every if layer != .Rails]
+                }
+                5 => {
+                    seen.west = 0.25f32
+                    [layer for layer in every if layer != .Units]
+                }
+                _ => {
+                    eye.height = 800.0f32
+                    [layer for layer in every if layer != .Snow]
+                }
+            }
+            let layers = Layers.numbered(0, number + 1)
+            layers.adopt(set, bench.shown)
+            let begun = Pretended.new()
+            begun.choices = made.choices.clone()
+            begun.ground = made.ground.clone()
+            begun.below = made.below.clone()
+            let (lent, how) = bench.beside(mut layers, options, eye, seen, mut begun)
+            assert lent.len() == expected.len() && lent.all({ layer => expected.contains(layer) })
+            assert (how == first) == (number == 0)
+            // What it was lent is shown, though its own of those layers was never built: nobody waits for them.
+            for wave in 0..WAVES { for slot in mut layers.waves[wave] { if lent.contains(slot.layer) { slot.waits = true; slot.late = 3; slot.missing = 5 } } }
+            assert !layers.waits() && !layers.is_late() && layers.waiting().is_empty() && layers.waiting_bits() == 0 && layers.pictures_missing() == 0
+            // The view that lent them has them back as they were, and builds nothing for it.
+            assert told(bench.layers) == first && bench.turn(on, 1_200, mut made) == first
+            // Of its own the other one keeps what it has made, and is lent the same again.
+            let (again, still) = bench.beside(mut layers, options, eye, seen, mut begun)
+            assert again == lent && still == how
+        }
+    }
+}
+
+test "two views that differ, are made equal and differ again show each its own, and no version stands for two results" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let set = set_of([(.Viewer, named([])), (.Radar, named([MOVING]))])
+        let bench = Bench.new(on, set)
+        bench.layers = Layers.numbered(0, 0)
+        bench.layers.adopt(set, bench.shown)
+        let (made, theirs) = (Pretended.new(), Pretended.new())
+        made.choices = [(.Radar, .Mode)]
+        theirs.choices = made.choices.clone()
+        let layers = Layers.numbered(0, 1)
+        layers.adopt(set, bench.shown)
+        let (own, other) = (bench.options.clone(), bench.options.clone())
+        other.mode = .Stock(.Terrain)
+        let before: Vec<str> = []
+        for (hour, differs) in [(1_200i32, true), (1_500, true), (1_500, false), (1_700, false), (1_700, true)] {
+            let lead = bench.turn(on, hour, mut made)
+            let (lent, how) = bench.beside(mut layers, if differs { other } else { own }, bench.camera, bench.ground, mut theirs)
+            assert lent.contains(.Radar) == !differs && (how == lead) == !differs
+            // Another result has another number, whoever made it.
+            if differs { assert !before.contains(how) }
+            before.push(how)
+            before.push(lead)
+        }
+        // In an hour that the lender has not made nothing is lent.
+        bench.go(on, 1_800)
+        let (lent, _) = bench.beside(mut layers, own, bench.camera, bench.ground, mut theirs)
+        assert lent.is_empty()
+    }
 }

@@ -292,6 +292,9 @@ priv fn game_of(resolve: content.layers.ResolveOptions) -> content.settings.map_
 /// Commands share the map and header choices only with a session that shows this very history. For another recording use the saved fog setting and its own player.
 priv fn command_view(film: app.agent.Film, own: settings.app.App, mut job: settings.export.Job, recording: settings.campaigns.Recording, in_session: bool) -> Whom {
     job.framed.map.fog = own.settings().value().map.fog
+    // The maps in widgets stand as they were left, unless the command says where the camera is.
+    job.framed.tile_maps = own.tile_maps(job.target, own.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 })
+    if film.camera is .Some(place) { for tile in mut job.framed.tile_maps { tile.place = .Some(place) } }
     // Only a standalone command can claim the first slot without matching the session's selection.
     let whom = Whom { role: if in_session { .None } else { .Some(settings.campaigns.Role { number: 0 }) }, follow: .Player }
     if recording.branch(record.hour.BranchId { number: job.branch }) is .Some(branch) { whom.take_branch(branch) }

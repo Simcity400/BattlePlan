@@ -4,6 +4,7 @@ namespace app.turn
 /// The map's key for the router, and what of it has the keyboard, in the words of the state.
 fn App.map_key(a: App) -> Option<draw.marks.Key> { if a.own.maps.is_wanted() { .Some(map_layer()) } else { .None } }
 fn App.map_focus(a: App, key: draw.marks.Key) -> Option<settings.app.Surface> {
+    if a.own.maps.beside_with(key) is .Some(at) { return .Some(a.own.maps.beside[at].surface()) }
     if key != map_layer() { return .None }
     if a.own.windows.lend() is .Some(lend) { return .Some(.Detail(lend.window)) }
     match a.state.map_place()? { .Widget(_) => .Some(.Map(2)), _ => .Some(.Map(0)) }

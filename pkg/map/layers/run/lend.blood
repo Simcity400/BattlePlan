@@ -1,0 +1,81 @@
+/// Several views of one hour. Each has layers of its own, and what one has made serves another wherever it would have made the very same: for as long as that one builds or draws, the layer stands in its place.
+///
+/// ```blood
+/// let lent = layers.borrow(mut lender, scene, 0)       // the columns are those of the lender: one pair for all views of a campaign
+/// layers.build(scene, .Every)                          // builds what is left
+/// layers.give_back(mut lender, lent)
+/// ```
+///
+/// Between the two calls nobody looks at `lender`. Nothing is copied: two places change what they hold.
+namespace map.layers.run
+
+/// Takes what the lender has made and what is right for this scene too. Answers which layers those are, a bit each. `but`: those that another lender has given already.
+pub fn Layers.borrow(mut layers: Layers, mut lender: Layers, scene: Scene, but: u64) -> u64 {
+    // Those of another lender are in their places already.
+    if but == 0 { layers.elsewhere = 0 }
+    layers.note_camera(scene)
+    layers.look_at(scene)
+    let .Some(moment) = scene.hour.moment() else { return 0 }
+    if lender.recording != scene.hour.recording() || lender.parts != PartsSeen.of(scene.world) { return 0 }
+    let others: Choices = if lender.options is .Some(theirs) { scene.options.others(theirs) } else { return 0 }
+    let lent: u64 = 0
+    for wave in 0..WAVES {
+        // A layer hangs only on the waves before, and what those have been lent is in its place by now.
+        let now = std.mem.replace(mut layers.waves[wave], [])
+        for at in 0..now.len() {
+            let layer = now[at].layer
+            let bit = 1u64 << layer.index()
+            if now[at].refused || but & bit != 0 { continue }
+            let .Some(place) = lender.waves[wave].find_index({ slot => slot.layer == layer }) else { continue }
+            if !lender.waves[wave][place].serves(scene, layers, others, now[at].reads, moment.at.hour) { continue }
+            let mine = std.mem.replace(mut now[at], LayerSlot.of(layer, LayerOut.nothing(), 0))
+            let theirs = std.mem.replace(mut lender.waves[wave][place], mine)
+            theirs.is_lent = true
+            now[at] = theirs
+            lent |= bit
+        }
+        layers.waves[wave] = now
+    }
+    lent
+}
+/// Whether this result is the one that a view would make of the scene. `earlier`: the layers of that view. `others`: in which options the two views differ.
+priv fn LayerSlot.serves(slot: LayerSlot, scene: Scene, earlier: Layers, others: Choices, reads: map.hour.Wanted, hour: i32) -> bool {
+    // One that the lender has only borrowed itself goes back to whoever made it before anybody else gets it.
+    if slot.is_lent || slot.late != 0 || slot.renews || !slot.is_made_for(scene.hour, reads) || slot.holds.choices.meet(others) { return false }
+    let key = slot.key_for(scene, earlier)
+    // The key names the very results that it was made of.
+    key is .Some(_) && key == slot.key && slot.holds.in_scene(scene, hour)
+}
+/// Every layer of `lent` goes back to whom it belongs.
+pub fn Layers.give_back(mut layers: Layers, mut lender: Layers, lent: u64) {
+    layers.exchange(mut lender, lent, false)
+    layers.elsewhere |= lent
+}
+/// The very same once more, for whoever draws what was borrowed while it was built. Neither side has built anything since.
+pub fn Layers.borrow_again(mut layers: Layers, mut lender: Layers, lent: u64) {
+    layers.exchange(mut lender, lent, true)
+    layers.elsewhere &= ~lent
+}
+priv fn Layers.exchange(mut layers: Layers, mut lender: Layers, those: u64, comes: bool) {
+    if those == 0 { return }
+    for wave in 0..WAVES {
+        for at in 0..layers.waves[wave].len() {
+            let layer = layers.waves[wave][at].layer
+            if those & (1u64 << layer.index()) == 0 { continue }
+            let .Some(place) = lender.waves[wave].find_index({ slot => slot.layer == layer }) else { continue }
+            let here = std.mem.replace(mut layers.waves[wave][at], LayerSlot.of(layer, LayerOut.nothing(), 0))
+            here.is_lent = false
+            let there = std.mem.replace(mut lender.waves[wave][place], here)
+            there.is_lent = comes
+            layers.waves[wave][at] = there
+        }
+    }
+}
+/// A view that nobody leads from now on has nothing but its own.
+pub fn Layers.shows_its_own(mut layers: Layers) { layers.elsewhere = 0 }
+/// How many layers a view has made for itself, for whoever measures.
+pub fn Layers.own_count(layers: Layers) -> u64 {
+    let out: u64 = 0
+    for wave in layers.waves { for slot in wave { if !slot.is_lent && !slot.refused && slot.version != 0 { out += 1 } } }
+    out
+}

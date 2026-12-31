@@ -6,7 +6,7 @@
 ///     page.read(track, campaign, moment)                     // the campaign that is shown, then each one it is compared with
 ///     page.build(moment, fades, cx, design)                  // the sheets of what changed
 ///     page.send(mut store, card, mut ring, mut frame, text)? // to the card
-///     page.steps(MAP, mut steps)                             // where they lie in the picture
+///     page.steps(MAP, others, mut steps)                     // where they lie in the picture, with the numbers of further maps
 ///
 /// Every widget shows the asked hour or says why it can't. An older picture stays only where `campaign.open.Board` says `.Held`: while
 /// something that no file holds yet is being made, or the recording is changed over. So there is no budget and nothing comes late. A
@@ -52,9 +52,12 @@ priv fn has_role(pictured: Option<Pictured>) -> bool { if pictured is .Some(own)
 @derive(Eq, Default)
 pub struct ExpandKeys { pub expand: Option<str> = .None, pub restore: Option<str> = .None }
 
-/// Only this placement holds the live map. Its caption, when present, takes space below it.
+/// This placement holds a live map. Its caption, when present, takes space below it. `beside`: other placements that hold one each. `elsewhere`: what any further one says.
 @derive(Eq)
-pub struct MapWidget { pub placement: settings.pages.PlacementId, pub foot: Option<Vec<widget.core.Phrase>> = .None, pub elsewhere: value.body.Body }
+pub struct MapWidget { pub placement: settings.pages.PlacementId, pub foot: Option<Vec<widget.core.Phrase>> = .None, pub elsewhere: value.body.Body, pub beside: Vec<MapBeside> = [] }
+/// Another widget with a live map, and its caption.
+@derive(Eq)
+pub struct MapBeside { pub placement: settings.pages.PlacementId, pub foot: Option<Vec<widget.core.Phrase>> = .None }
 
 /// What stands on the page: everything that is not of a campaign and not of an hour.
 ///
@@ -373,8 +376,17 @@ fn Leaf.put(mut leaf: Leaf, shown: Shown, offset: f32, least: f32, cx: widget.co
                 leaf.tiles[i].say_body(map_body)
                 if leaf.tiles[i].given.counted != own.foot { leaf.tiles[i].given.counted = own.foot.clone() }
             } else {
-                leaf.tiles[i].given.counted = .None
-                if shown.map_widget is .Some(live) { leaf.tiles[i].say_body(live.elsewhere) } else { leaf.tiles[i].say_body(map_body) }
+                let foot: Option<Vec<widget.core.Phrase>> = .None
+                let is_live = false
+                if shown.map_widget is .Some(live) {
+                    for own in live.beside {
+                        if own.placement != leaf.tiles[i].id { continue }
+                        is_live = true
+                        foot = own.foot.clone()
+                    }
+                }
+                if leaf.tiles[i].given.counted != foot { leaf.tiles[i].given.counted = foot }
+                if shown.map_widget is .Some(live) && !is_live { leaf.tiles[i].say_body(live.elsewhere) } else { leaf.tiles[i].say_body(map_body) }
             }
         }
         if leaf.tiles[i].is_preview { leaf.tiles[i].put_preview(shown) }
@@ -570,8 +582,8 @@ priv fn sheet_step(tile: Tile, cut: draw.Area, behind: draw.card.Behind, mut ste
     steps.push(.Sheet { id, cut, behind })
 }
 /// Adds what lies on the page to the steps of the picture, from the lowest to the highest; previews are not among them. `map`: the
-/// number that the map's own step gets, at its place among the widgets. Writes into the list that is kept.
-pub fn Page.steps(page: Page, map: u32, mut steps: Vec<draw.card.Step>) {
+/// number that the map's own step gets, at its place among the widgets, and `beside` those of other widgets with a map. Writes into the list that is kept.
+pub fn Page.steps(page: Page, map: u32, beside: [(settings.pages.PlacementId, u32)], mut steps: Vec<draw.card.Step>) {
     if page.is_blank() { return }
     let cut = draw.Area.touched(page.area)
     let leaf: view Leaf = page.leaves[page.at]
@@ -582,6 +594,7 @@ pub fn Page.steps(page: Page, map: u32, mut steps: Vec<draw.card.Step>) {
             if tile.is_preview || leaf.is_raised(tile) != is_high { continue }
             sheet_step(tile, cut, .Ground, mut steps)
             if spot is .Some(own) { if own.placement == tile.id { steps.push(.Other { number: map, area: draw.Area.touched(own.picture).cut(cut) }) } }
+            for one in beside { if one.0 == tile.id && page.map_spot_of(one.0) is .Some(own) { steps.push(.Other { number: one.1, area: draw.Area.touched(own.picture).cut(cut) }) } }
         }
     }
 }

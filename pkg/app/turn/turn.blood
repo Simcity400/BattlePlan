@@ -344,7 +344,7 @@ pub fn App.turns(mut a: App, around: Around, still: MapStill) -> Shown needs { D
 priv fn App.next_with_desk(a: App, around: Around, still: MapStill, asked: Option<f64>) -> Option<f64> needs { std.sys.Clock } { sooner(sooner(a.next_with_films(a.next_in_round(still, asked)), sooner(a.lacking_ends_in(), a.dressed_in())), around.desk.names_in(std.sys.Clock.now())) }
 /// Whether something of the screen is not there yet: of the page, of the window around it or of the map.
 fn App.lacks_something(a: App) -> bool { a.is_opening() || a.own.art.is_waiting() || (a.is_page_shown() && a.page.is_waiting()) || a.lacks_map() || !a.own.windows.waiting_for(true).is_empty() }
-fn App.lacks_map(a: App) -> bool { a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.state.map().is_failed() && (a.own.maps.live.is_empty() || !a.own.maps.live[0].stands().is_whole) }
+fn App.lacks_map(a: App) -> bool { a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.state.map().is_failed() && (a.own.maps.live.is_empty() || !a.own.maps.live[0].stands().is_whole || a.awaits_maps_beside()) }
 /// Whether the comparison of the installed files goes behind the map: until its first whole picture always, and behind that for as long as anything of it is missing, unless a page waits for those files.
 fn App.puts_map_first(a: App) -> bool { a.waits_for_map() || a.lacks_map() && !a.awaits_page() }
 /// A turn for whoever measures (`sys.marks`): `turn DREW HOUR MAP LACKS FOR`: whether it made a picture, the hour that it was asked for, the one that the map shows, what of the screen still
@@ -591,7 +591,7 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     a.leave_ended_field()
     a.clock.laps.lap(.Menus)
     a.asked.needs_art_frame = false
-    a.clock.has_drawn = has_to_draw(draws || a.is_windowed, brings_pictures, a.own.maps.stands()) && !a.leaves_to_card(draws)
+    a.clock.has_drawn = has_to_draw(draws || a.is_windowed || a.own.maps.is_beside_new(), brings_pictures, a.own.maps.stands()) && !a.leaves_to_card(draws)
     let held = if waits_for_row { a.holds_picture() } else { 0 }
     let awaits_size = a.is_windowed && a.is_page_shown() && a.page.awaits_size()
     let awaits_picture = awaits_size || a.awaits_map_there() && !a.own.maps.is_popped
@@ -852,6 +852,7 @@ fn App.lacks(a: App, awaits_unstarted_map: bool) -> Option<str> {
     if a.is_page_shown() && a.page.is_naming() { return .Some("names of the page are being read") }
     // The box kept by map_first belongs to the last picture. A visible map also waits for its first one, while the layers are being read.
     if a.own.maps.is_wanted() && !(a.own.maps.stands() is .Some(stands) && stands.is_whole) && (a.own.maps.box is .Some(_) || (awaits_unstarted_map && a.map_box().is_some())) { return .Some("the map isn't whole") }
+    if a.own.maps.box is .Some(_) && a.awaits_maps_beside() { return .Some("the map of another widget isn't whole") }
     let windows = a.own.windows.waiting_for(true)
     if windows.is_empty() { .None } else { .Some(windows[0].clone()) }
 }

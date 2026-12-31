@@ -586,7 +586,7 @@ priv fn App.take_content(mut a: App, at: u64, move news: campaign.content.Conten
     a.own.held[at].edition += 1
     if a.state.campaigns().shown_role() == .Some(role) {
         if answer.is_some() || has_other_files || was_without || is_vouched { a.own.maps.waits_for_designs = false }
-        if (was_without || is_vouched) && !a.own.maps.live.is_empty() { a.own.maps.live[0].ask_designs_anew() }
+        if (was_without || is_vouched) && !a.own.maps.live.is_empty() { a.own.maps.ask_designs_anew() }
     }
     // What was named while the files could not be told may say so.
     if !was_named && a.is_named(at) {
@@ -751,7 +751,7 @@ priv fn App.follow_scripts(mut a: App, at: u64, shown: [facts.all.Dataset]) {
 fn App.follow_compare(mut a: App, at: u64, shown: [facts.all.Dataset], for_report: bool = false) {
     if a.own.held[at].has_asked_compare || a.own.held[at].reached.is_empty() { return }
     let is_shown_campaign = a.state.campaigns().shown_role() == .Some(a.own.held[at].role)
-    let map_needs = is_shown_campaign && (for_report || a.own.maps.is_for_films || !a.own.maps.battles.is_empty() || a.own.maps.choices.is_noted || (!a.own.maps.live.is_empty() && a.own.maps.live[0].wants_compare()))
+    let map_needs = is_shown_campaign && (for_report || a.own.maps.is_for_films || !a.own.maps.battles.is_empty() || a.own.maps.choices.is_noted || (!a.own.maps.live.is_empty() && a.own.maps.wants_compare()))
     let page_needs = !shown.is_empty() || a.state.page() is .Analytics | .Simulator || !a.state.details().windows().is_empty() || !a.has_map_to_show()
     if !map_needs && !page_needs && !a.own.held[at].compares_now { return }
     a.own.held[at].has_asked_compare = true

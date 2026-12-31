@@ -35,6 +35,10 @@ pub enum AppEvent {
     PopOut(settings.map.PopOutEvent)
     /// The map goes into this widget.
     MapHere(settings.pages.PlacementId)
+    /// What the user has changed on a map that lies in another widget than the app's own map.
+    @game.json.Serde(skip: true) MapBeside(settings.pages.PlacementId, settings.map.ViewerChange)
+    /// The app's own map is that widget's from now on: its own one is out of sight, or somebody walks or flies in this one.
+    @game.json.Serde(skip: true) MapLeads(settings.pages.PlacementId)
     Notice(settings.machine.NoticeEvent)
     Files(FilesEvent)
     Library(settings.library.LibraryEvent)
@@ -113,7 +117,7 @@ pub fn AppEvent.area(event: AppEvent) -> str {
         .Go(_) => "navigation"
         .Load(_) | .Open(_) | .Launch(_) | .Show(_) | .Campaign(_, _) | .ChooseJoin(_) => "campaign"
         .Header(_, _) => "header country"
-        .Map(_, _) | .Start(_) | .PopOut(_) | .MapHere(_) => "map"
+        .Map(_, _) | .Start(_) | .PopOut(_) | .MapHere(_) | .MapBeside(_, _) | .MapLeads(_) => "map"
         .Notice(_) => "notices"
         .Files(_) => "appearance files"
         .Library(_) | .Edits(_) | .Upgrades(_) => "library"

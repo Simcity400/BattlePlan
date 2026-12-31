@@ -27,7 +27,7 @@ pub struct Held {
     /// What pictures read with the options that were asked for so far: from far away, and from everywhere.
     far: map.hour.Wanted
     all: map.hour.Wanted
-    /// The last options that were asked for. One, or none.
+    /// The options that were asked for last, of each map that reads here. None before the first.
     asked: Vec<map.layers.run.MapOptions>
     /// What is still to be read.
     left: Vec<HoldStep>
@@ -299,12 +299,16 @@ pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.Map
 
 /// Has what pictures with these options read held as well, wherever their camera stands. Call it when somebody chooses another mode or switches
 /// something on, between two steps: what is seen with them is read next, and until then a view keeps the options before (`View.awaits_options`). With the options that it knows it does nothing.
-pub fn Held.ask(mut held: Held, options: map.layers.run.MapOptions, limits: map.layers.run.Limits) {
-    if held.knows(options) && held.limits == limits { return }
-    held.asked = [options.clone()]
+pub fn Held.ask(mut held: Held, options: map.layers.run.MapOptions, limits: map.layers.run.Limits) { held.ask_for_all([options.clone()], limits) }
+/// The same for several maps of the campaign at once: `all` are the options of each.
+pub fn Held.ask_for_all(mut held: Held, all: [map.layers.run.MapOptions], limits: map.layers.run.Limits) {
+    if held.asked.len() == all.len() && all.all({ own => held.knows(own) }) && held.limits == limits { return }
+    held.asked = all.to_vec()
     held.limits = limits.clone()
-    held.far.add_all(map.layers.run.LayerSet.of(options, ABOVE_ALL, limits).wanted(.Every))
-    held.all.add_all(map.layers.run.LayerSet.of(options, EVERYWHERE, limits).wanted(.Every))
+    for options in all {
+        held.far.add_all(map.layers.run.LayerSet.of(options, ABOVE_ALL, limits).wanted(.Every))
+        held.all.add_all(map.layers.run.LayerSet.of(options, EVERYWHERE, limits).wanted(.Every))
+    }
     held.wait_for_columns()
 }
 
@@ -336,8 +340,8 @@ priv fn Held.near_now(held: Held) -> map.hour.PieceNear {
     let asked = held.asked_now()
     map.hour.PieceNear { asked, direction: held.way_now(asked), around: if held.holds_all.load(.Acquire) { .None } else { held.holds_around }, shown: .Some(unpacked(held.shown_hour.load(.Acquire))) }
 }
-/// Whether these are the options that it was asked for last.
-fn Held.knows(held: Held, options: map.layers.run.MapOptions) -> bool { held.asked.len() == 1 && held.asked[0] == options }
+/// Whether these are among the options that it was asked for last.
+fn Held.knows(held: Held, options: map.layers.run.MapOptions) -> bool { held.asked.any({ own => own == options }) }
 
 priv fn Held.wait_for_columns(mut held: Held) {
     let promoted = false
@@ -355,7 +359,7 @@ priv fn Held.wait_for_columns(mut held: Held) {
 fn Held.seen_now(held: Held) -> map.hour.Wanted {
     let wanted = held.own.front.clone()
     wanted.add_all(held.own.beside)
-    if held.asked.len() == 1 { wanted.add_all(map.layers.run.LayerSet.of(held.asked[0], held.heights_now(), held.limits).wanted(.Every)) }
+    for options in held.asked { wanted.add_all(map.layers.run.LayerSet.of(options, held.heights_now(), held.limits).wanted(.Every)) }
     wanted
 }
 

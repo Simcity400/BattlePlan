@@ -547,7 +547,7 @@ priv fn View.prepare_flat_over(mut view_: View, hour: SeenHour, given: MapGiven,
         if graphics.plan_labels() && !parts.sprites.is_empty() && !view_.passes.labels.is_empty() {
             key.labels = true
             let labels: view map.names.GroundTexts = if hour.slot.out(.Orders) is .Some(out) { out.orders[0].plans.labels } else { view_.hour.no_labels }
-            if view_.passes.labels[0].prepare(labels, view_.next.sets() + 1, view_.passes.bands[0].labels(), parts.sprites[0], card, mut view_.constants, mut view_.writes)? { changed = true }
+            if view_.passes.labels[0].prepare(labels, view_.sets(), view_.passes.bands[0].labels(), parts.sprites[0], card, mut view_.constants, mut view_.writes)? { changed = true }
         }
     }
     if has_arrows && now.interface {
@@ -595,7 +595,7 @@ priv fn View.prepare_figures(mut view_: View, hour: SeenHour, given: MapGiven, n
         key.names = true
         let fade = view_.fade_names(given.world, now)
         let names: view map.names.Names = if hour.slot.out(.Names) is .Some(out) { out.names[0] } else { view_.hour.no_names }
-        let asked = map.names.NamesGiven { camera, size, copies: sight.copies, fade, regions: now.names, sprites: parts.sprites[0], lists: view_.next.sets() + 1 }
+        let asked = map.names.NamesGiven { camera, size, copies: sight.copies, fade, regions: now.names, sprites: parts.sprites[0], lists: view_.sets() }
         if view_.passes.names[0].prepare(names, asked, card, mut view_.constants, mut view_.writes)? { changed = true }
     }
     changed

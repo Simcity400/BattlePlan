@@ -496,6 +496,10 @@ priv fn drag_profile(of: WholeHour, passes: shade.Passes, mut out: Out) needs { 
             fronts_kept(of, place, heights, ground, own, held, back_hours.view_of()[0..40])?
             continue
         }
+        if bench.args.len() > 11 && bench.args[11] == "led" {
+            led_digests(of, passes, place, heights, ground, own, held, back_hours.view_of()[0..8])
+            continue
+        }
         if bench.args.len() > 11 && bench.args[11] == "digests" {
             layer_digests(of, passes, place, heights, ground, own, held, back_hours, if bench.args.len() > 12 { bench.args[12] } else { "back" })
             continue

@@ -269,7 +269,7 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     }
     if a.asked.needs_art_frame || a.own.art.is_waiting() || a.ui.bars.waits_for_art() { seen.awaited.push(app.agent.Awaited { title: "Pictures" }) }
     if a.aircraft.list().is_loading { seen.awaited.push(app.agent.Awaited { title: "Aircraft" }) }
-    if a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && !a.own.maps.live[0].stands().is_whole {
+    if a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && (!a.own.maps.live[0].stands().is_whole || a.awaits_maps_beside()) {
         seen.awaited.push(app.agent.Awaited { title: "Map", reason: .Some("some of the map\u{2019}s layers are still being drawn") })
     }
     if a.is_catalogue_drawing() {
@@ -291,7 +291,8 @@ priv fn held_work(inbox: Inbox, work: app.agent.script.MapWork) -> Vec<app.agent
 /// menus, sheets and bars count (`chrome.moving`), and the map while it fades in or goes to a place (`map_settling`); besides, a widget that goes over from its loading marks to its picture.
 priv fn App.moving_now(a: App, has_page: bool) -> app.agent.Moving needs { sys.maths.C64 } {
     let map: Option<str> = if a.own.maps.box is .Some(_) && a.own.maps.is_wanted() && !a.own.maps.live.is_empty() { a.own.maps.live[0].moving() } else { .None }
-    let map_fades = map.is_none() && a.own.maps.box is .Some(_) && a.own.maps.is_wanted() && !a.own.maps.live.is_empty() && a.own.maps.live[0].is_fading_in()
+    if map is .None { map = a.own.maps.moving_beside() }
+    let map_fades = map.is_none() && a.own.maps.box is .Some(_) && a.own.maps.is_wanted() && !a.own.maps.live.is_empty() && (a.own.maps.live[0].is_fading_in() || a.own.maps.fades_beside())
     // At once: a widget goes over from its loading marks to what it shows, or the next turn goes on with the page.
     let is_fading = has_page && a.page.next_turn() is .Some(left) && left <= 0.0
     app.agent.Moving {
@@ -404,6 +405,13 @@ priv fn App.is_map_pending(a: App, wanted_hour: i32) -> bool {
         .Some(ms) => ms.is_stale || a.own.maps.is_behind || ms.hour != wanted_hour
     }
 }
+/// The same for the map of a widget, whichever of the live ones it is. None: the widget shows no live map.
+priv fn App.is_widget_map_pending(a: App, id: settings.pages.PlacementId, wanted_hour: i32) -> Option<bool> {
+    if a.state.map_shows(.Widget(id)) is .Live { return .Some(a.is_map_pending(wanted_hour)) }
+    if !a.state.maps_beside().contains(id) { return .None }
+    let .Some(stands) = a.own.maps.beside_stands(id) else { return .Some(true) }
+    .Some(stands.is_loading || !stands.is_whole || !(stands.shown is .Some(ms) && !ms.is_stale && ms.hour == wanted_hour))
+}
 priv fn App.wanted_hour_for(a: App, widget: dash.page.WidgetAt, page_hour: i32, comparison: Option<settings.pages.Compare>) -> i32 {
     let .Some(placed) = a.state.pages().placement(widget.placement) else { return page_hour }
     if placed.time is .Pin(pinned) { return pinned }
@@ -473,9 +481,8 @@ fn App.pictured_look(a: App) -> PicturedLook {
         visible += 1
         let body: Option<value.body.Body> = if a.page.body(at) is .Some(own) { .Some(own.to_owned()) } else { .None }
         let target = a.wanted_hour_for(w, hour, comparison)
-        let is_wait = if w.is_map && a.state.map_shows(.Widget(w.placement)) is .Live && body == .Some(.Picture) {
-            a.is_map_pending(target)
-        } else {
+        let of_map: Option<bool> = if w.is_map && body == .Some(.Picture) { a.is_widget_map_pending(w.placement, target) } else { .None }
+        let is_wait = if of_map is .Some(own) { own } else {
             a.is_widget_pending(w, body, a.page.hour_of(at), target)
         }
         if is_wait { pending += 1 }
@@ -499,13 +506,14 @@ priv fn App.drag_census(a: App, hour: i32) -> Vec<DragWidgetRead> {
         let target = a.wanted_hour_for(w, hour, comparison)
         let body: Option<value.body.Body> = if a.page.body(at) is .Some(own) { .Some(own.to_owned()) } else { .None }
         let is_live_map = w.is_map && a.state.map_shows(.Widget(w.placement)) is .Live
-        let is_settled = if is_live_map && body == .Some(.Picture) {
-            !a.is_map_pending(target)
-        } else {
+        let of_map: Option<bool> = if w.is_map && body == .Some(.Picture) { a.is_widget_map_pending(w.placement, target) } else { .None }
+        let is_settled = if of_map is .Some(own) { !own } else {
             !a.is_widget_pending(w, body.clone(), a.page.hour_of(at), target)
         }
         let shown_hour: Option<i32> = if is_live_map {
             a.map_shown_hour()
+        } else if a.own.maps.beside_stands(w.placement) is .Some(stands) {
+            if stands.shown is .Some(ms) { .Some(ms.hour) } else { .None }
         } else {
             match body {
                 .Some(.Held { since }) => .Some(since)

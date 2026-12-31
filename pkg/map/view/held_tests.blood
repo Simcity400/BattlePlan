@@ -2267,3 +2267,55 @@ test "deferred holding serves shown-hour past work without starting steps or fut
         assert held.is_holding_deferred() && held.next() is .None && !held.lacks_past(on, ask)
     }
 }
+
+test "one hour goes from view to view: each finds all of its columns in it as the file has them, also behind another one that has made room, and none is read twice" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        write_far_and_near_recording("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+        let (ground, parts) = (map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, map.world.Parts.nothing())
+        let (theirs, mine) = (shown_options("default"), shown_options("terrain"))
+        let (usual, clicked) = (OwnReads.of(theirs, nobody, 1), OwnReads.of(mine, Marked { units: [map.base.Unit.Division(7)], ..nobody }, 2))
+        let (held, first) = Held.at_first_with(on, theirs, at_height(1800.0f32), CUTOFFS, usual, moment_in(run, run.first))
+        held.ask(mine, CUTOFFS)
+        held.ask_own(clicked)
+        let _ = held_whole(mut held, on)
+        let source = Source { on, held, line }
+        let (lead, led) = (HourSlot.new(held.history), HourSlot.new(held.history))
+        lead.begin_with(first, held.history)
+        let ask = HourAsk { options: theirs, camera: at_height(1800.0f32), ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
+        let (cells, grew) = (0u64, 0u64)
+        for picture in 0..8i32 {
+            let at = moment_in(run, run.first + picture * 3)
+            let rooms = lead.rooms
+            lead.choose_under(held, ask, CUTOFFS, true)
+            assert lead.go_later(source, at, at, ask, .Every)? == .Some(at)
+            assert lead.pair.shown.has(lead.every) && lead.pair.shown.differences(held.history, on, lead.every, mut cells).is_empty()
+            // The other one looks at another mode, comes near the ground, and somebody clicks a division there: each wants columns that nobody had room for.
+            let with_click = picture > 4
+            let ask_led = HourAsk { options: mine, camera: at_height(if picture > 2 { 100.0f32 } else { 1800.0f32 }), own: .Some(if with_click { clicked } else { usual }), is_led: true, ..ask }
+            let told = held.hand_hour()
+            lead.hand_on(mut led)
+            assert lead.pair.shown.moment() is .None && led.pair.shown.moment() == .Some(at)
+            led.choose_under(held, ask_led, CUTOFFS, true)
+            assert led.go_later(source, at, at, ask_led, .Every)? == .Some(at)
+            assert led.pair.shown.has(led.every) && led.pair.shown.differences(held.history, on, led.every, mut cells).is_empty()
+            // Whoever is led says nothing of where the hand is.
+            assert held.hand_hour() == told
+            led.hand_on(mut lead)
+            assert led.pair.shown.moment() is .None && lead.pair.shown.moment() == .Some(at)
+            if lead.rooms != rooms { grew += 1 }
+            // Behind room that somebody else has made its columns lie elsewhere. It chooses them anew, for the very same hour.
+            lead.choose_under(held, ask, CUTOFFS, true)
+            assert lead.chosen_in == lead.rooms && lead.go_later(source, at, at, ask, .Every)? == .Some(at)
+            assert lead.pair.shown.has(lead.every) && lead.pair.shown.differences(held.history, on, lead.every, mut cells).is_empty()
+        }
+        assert grew > 0 && cells > 0
+    }
+}

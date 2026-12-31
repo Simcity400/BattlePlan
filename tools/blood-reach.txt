@@ -64,6 +64,7 @@ app.turn.Lending
 app.turn.LiveOpened
 app.turn.LiveThere
 app.turn.Made
+app.turn.MapBeside
 app.turn.MapSigns
 app.turn.MapStill
 app.turn.Maps
