@@ -1446,6 +1446,24 @@ test "while the map plays, a card two hours behind always names the hour of its 
     assert card.is_whole && card.title == "Battle" && card.body == "Losses 11"
 }
 
+test "the date line stays in place as a playing card falls behind and catches up" {
+    let card = CardHeld {}
+    let under = CardUnder { now: .Ask(.LandBattle(7)), rect: [0.0f32; 4] }
+    let still = map.windows.land_combat.host.StillStamp {}
+    for step in 0i32..10i32 {
+        let now = record.file.RunHour { run: 1, hour: 100 + step }
+        if step % 2 == 0 {
+            let ticket = step.to_u64()
+            card.asked = [CardAsked { ask: .LandBattle(7), at: now, ticket, still, seek: 3 }]
+            card.take(ticket, CardMade { tip: map.base.Tooltip { title: "Battle", ..map.base.Tooltip.default() }, held: record.hour.Held.at(now.hour) })
+        }
+        card.follow(under, now, still, .Some(3))
+        let hour = now.hour - step % 2
+        assert card.title == "As of Hour $hour\nBattle"
+        assert card.is_whole == (hour == now.hour)
+    }
+}
+
 test "a province drops its previous local time and controller on a jump or load" {
     let card = CardHeld {}
     let ask = CardAsk.Of(.Province { province: 3, card: .Location { category: false }, routes: [], units: [], wings: [] })

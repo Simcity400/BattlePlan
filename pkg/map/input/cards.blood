@@ -72,14 +72,15 @@ fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour
             let same_ask = !held.made.is_empty() && held.made[0].ask == ask
             let same_run = same_ask && held.made[0].at.run == at.run
             let current = same_run && held.made[0].made.held.holds(at.hour)
-            let earlier = same_run && !current && playing == .Some(held.made[0].seek) && held.made[0].at.hour < at.hour
+            let in_play = same_run && playing == .Some(held.made[0].seek)
+            let earlier = in_play && !current && held.made[0].at.hour < at.hour
             held.lacks_parts = current && held.made[0].lacks_parts
             held.is_whole = current && !is_before(held.made[0].still, still)
             if earlier || (current && (held.is_whole || !(ask is .Of(.AlliedPlans)))) {
                 let tip = held.made[0].made.tip.clone()
                 let hour = held.made[0].at.hour
                 held.show(tip)
-                if earlier { held.date_answer(hour) }
+                if in_play { held.date_answer(hour) }
             } else {
                 // Empty text would leave expired figures visible through the tooltip's hide delay.
                 let title = if same_ask || under.province is .Some(_) { "${map.cards.READING}" } else { "" }
