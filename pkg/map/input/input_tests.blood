@@ -1392,6 +1392,28 @@ test "what is written over the map is found where the pointer is told, whatever 
     assert limits.press(draw.marks.Point { x: 44.0f32, y: 59.0f32 }) && limits.held == .Some(.Open) && !limits.press(draw.marks.Point { x: 12.0f32, y: 22.0f32 }) && zoomed_part(.None, 2.0f32) is .None
 }
 
+test "Allied Plans hides the previous list until the displayed hour has an answer" {
+    let card = CardHeld {}
+    let under = CardUnder { now: .Ask(.Of(.AlliedPlans)), rect: [0.0f32; 4] }
+    let still = map.windows.land_combat.host.StillStamp { parts: 2 }
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let next = record.file.RunHour { run: 1, hour: 101 }
+    card.asked = [CardAsked { ask: .Of(.AlliedPlans), at, ticket: 1, still }]
+    card.take(1, CardMade { tip: map.base.Tooltip { body: "France", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 100, until: 101 } })
+    card.follow(under, at, still)
+    assert card.is_whole && card.body == "France"
+    card.follow(under, next, still)
+    assert card.body.is_empty() && card.wanted.len() == 1 && card.awaits()
+    card.asked = [CardAsked { ask: .Of(.AlliedPlans), at: next, ticket: 2, still }]
+    card.follow(under, next, still)
+    assert card.body.is_empty() && card.wanted.is_empty() && card.awaits()
+    card.take(2, CardMade { tip: map.base.Tooltip { body: "No allies", ..map.base.Tooltip.default() }, held: record.hour.Held { from: 101, until: 102 } })
+    card.follow(under, next, still)
+    assert card.is_whole && card.body == "No allies"
+    card.follow(under, record.file.RunHour { run: 2, hour: 101 }, still)
+    assert card.body.is_empty() && card.wanted.len() == 1
+}
+
 test "a card stands in the hours that it was read for, and another thing under the pointer has none yet" {
     let card = CardHeld {}
     let at = record.file.RunHour { run: 1, hour: 100 }

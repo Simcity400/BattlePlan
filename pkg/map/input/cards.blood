@@ -70,7 +70,9 @@ fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour
             if !(held.under.len() == 1 && held.under[0] == ask) { held.under = [ask.clone()] }
             let is_there = !held.made.is_empty() && held.made[0].ask == ask
             held.lacks_parts = is_there && held.made[0].lacks_parts
-            if is_there {
+            held.is_whole = is_there && held.made[0].at.run == at.run && held.made[0].made.held.holds(at.hour) && !is_before(held.made[0].still, still)
+            // The Allied Plans button supplies its own title while this hour's list is being read.
+            if is_there && (held.is_whole || !(ask is .Of(.AlliedPlans))) {
                 let tip = held.made[0].made.tip.clone()
                 held.show(tip)
             } else {
@@ -78,7 +80,6 @@ fn CardHeld.follow(mut held: CardHeld, under: CardUnder, at: record.file.RunHour
                 let title = if under.province is .Some(_) { "${map.cards.READING}" } else { "" }
                 held.show(map.base.Tooltip { title, ..map.base.Tooltip.default() })
             }
-            held.is_whole = is_there && held.made[0].at.run == at.run && held.made[0].made.held.holds(at.hour) && !is_before(held.made[0].still, still)
             let is_asked = !held.asked.is_empty() && held.asked[0].ask == ask && held.asked[0].at == at && !is_before(held.asked[0].still, still)
             if !held.is_whole && !is_asked { held.wanted.push(ask.clone()) }
         }
