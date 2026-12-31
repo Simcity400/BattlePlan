@@ -277,6 +277,44 @@ layer RefuseRecordingSync(path: str): std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
+priv fn unsaved_in(live: Live) -> u64 needs { publish.Outside } { if live.unsaved(CAMPAIGN) is .Some(own) { own.hours } else { 0 } }
+/// Hours are committed, more are written, and then the disk refuses a commit while the game stands still. How many hours count as waiting to be saved at each of these moments, and once the disk is well again.
+priv fn counted_over_a_refusal(places: Places, naming: Naming, lent: publish.live.Lent) -> Vec<u64> needs { publish.Outside, std.sys.Clock.TestControl } fails { publish.Failed } {
+    let live = Live.new()
+    let counts: Vec<u64> = []
+    let done = try {
+        for most in [101u64, 31] {
+            let asked: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+            let _ = live.advance(places, { _ => false }, naming, lent, { => count_to(asked, most) })?
+            if most == 101 { live.work_ahead(places, false, lent, { => true }) }
+            counts.push(unsaved_in(live))
+        }
+        provide { RefuseRecordingSync(record.settings.unsaved_path(places.recordings, CAMPAIGN)) } { live.work_ahead(places, false, lent, { => true }) }
+        counts.push(unsaved_in(live))
+        // Nobody asks the disk again at once.
+        assert !live.advance(places, { _ => false }, naming, lent, { => false })?
+        live.work_ahead(places, false, lent, { => true })
+        counts.push(unsaved_in(live))
+        std.sys.Clock.TestControl.advance(std.time.nanos(RETRY_NS))
+        let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+        live.work_ahead(places, false, lent, { => true })
+        counts.push(unsaved_in(live))
+    }
+    live.close()
+    (move done)?
+    counts
+}
+test "a commit that the disk refuses counts no hour twice, and is tried again only after a while" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("refused-commit")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = a_session(folder.path(), 0, false)?
+        let counts = provide { std.sys.Clock.Test } { with_recorder(folder.path(), { naming, lent => try counted_over_a_refusal(places, naming, lent) })? }
+        assert counts.len() == 5 && counts[0] > 90 && counts[1] > counts[0] + 20 && counts[2..] == [counts[0], counts[0], 460]
+        assert publish.made.count_right_hours(record.settings.unsaved_path(places.recordings, CAMPAIGN))? == 460
+    }
+}
+
 fn read_live(places: Places) -> bool needs { publish.Outside } fails { publish.Failed } {
     with_recorder(places.session, { naming, lent => {
         let live = Live.new()

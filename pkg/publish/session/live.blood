@@ -96,7 +96,7 @@ fn Live.take_out(mut live: Live, name: str) -> Campaign needs { publish.Outside 
 }
 
 /// A campaign that can't be written is tried again after ten seconds.
-priv const RETRY_NS: u64 = 10_000_000_000
+const RETRY_NS: u64 = 10_000_000_000
 /// Or once ten times as long has passed as the last try to bring its recording up to date took: each may write more than the whole recording.
 priv const RENEWS_IN: u64 = 10
 
@@ -151,6 +151,8 @@ pub fn Live.work_ahead(mut live: Live, places: Places, saves: bool, lent: publis
         if (try live.campaigns[at].work_ahead(places, way, lent)) is .Err(publish.Failed { why }) {
             warn(retained(places, live.campaigns[at].name, why))
             live.campaigns[at].let_go()
+            // `advance` opens it again then and takes the hours once more. A disk that is full stays so for longer than a look.
+            live.campaigns[at].error = .Some((why.clone(), std.sys.Clock.now() + RETRY_NS))
         }
     }
 }
@@ -452,7 +454,7 @@ priv fn Campaign.save(mut campaign: Campaign, places: Places, mut loads: Vec<Loa
         if placed.unrenamed is .Some(why) { say(why) }
         saved = .Some(placed.path.clone())
     } else if campaign.heard.unsaved.count > 0 { fail failure(places.recordings, "no recording of campaign ${campaign.name}; nothing saved") }
-    campaign.heard.unsaved = publish.live.Hours {}
+    campaign.heard.all_saved()
     saved
 }
 

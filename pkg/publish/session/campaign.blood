@@ -405,6 +405,7 @@ priv fn Campaign.tell_news(mut campaign: Campaign) needs { publish.Outside } {
 fn Campaign.let_go(mut campaign: Campaign) needs { publish.Outside } {
     if std.mem.replace(mut campaign.journal, .None) is .Some(journal) { journal.close() }
     if std.mem.replace(mut campaign.writer, .None) is .Some(writer) {
+        campaign.heard.falls_back()
         let left = writer.into_wrote()
         if left.is_some() { if std.mem.replace(mut campaign.wrote, move left) is .Some(before) { before.close() } } else { if move left is .Some(nobody) { nobody.close() } }
     }

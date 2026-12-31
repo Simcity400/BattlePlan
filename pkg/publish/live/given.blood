@@ -123,6 +123,8 @@ pub struct Heard {
     pub written: Hours
     /// Those that no commit has saved yet.
     pub unsaved: Hours
+    /// Both as they stood at the last commit.
+    priv committed: (Hours, Hours)
     /// The branch and the hour that were written last.
     pub latest: Option<(u64, i32)>
     pub players: Players
@@ -137,7 +139,7 @@ pub struct Heard {
 }
 
 pub fn Heard.nothing() -> Heard {
-    Heard { written: Hours {}, unsaved: Hours {}, latest: .None, players: Players {}, loads: [], left_out: [], commits: [], compactions: [] }
+    Heard { written: Hours {}, unsaved: Hours {}, committed: (Hours {}, Hours {}), latest: .None, players: Players {}, loads: [], left_out: [], commits: [], compactions: [] }
 }
 
 /// Takes note of an hour that went into the recording. `several`: whether several people played in it, if the hour says it.
@@ -150,7 +152,18 @@ fn Heard.hour(mut heard: Heard, branch: u64, hour: i32, several: Option<bool>) {
 
 fn Heard.commit(mut heard: Heard, committed: Committed) {
     if committed.is_saved { heard.unsaved = Hours {} }
+    heard.committed = (heard.written, heard.unsaved)
     heard.commits.push(committed)
+}
+/// The writer was let go of. Hours that no commit has are not in the recording, and come once more.
+pub fn Heard.falls_back(mut heard: Heard) {
+    heard.written = heard.committed.0
+    heard.unsaved = heard.committed.1
+}
+/// The user has saved what is there.
+pub fn Heard.all_saved(mut heard: Heard) {
+    heard.unsaved = Hours {}
+    heard.committed.1 = Hours {}
 }
 
 /// Hours of a load that nobody wanted.
