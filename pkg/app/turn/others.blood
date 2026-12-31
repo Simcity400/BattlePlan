@@ -133,9 +133,10 @@ fn App.other_sample(a: App, role: settings.campaigns.Role, sample: game.time.Sam
 }
 /// What the widgets with maps of other campaigns say: whose map it is, and why there is none where that is so.
 fn App.say_other_maps(a: App, mut said: CutSaid) {
-    for id in a.state.maps_beside() {
+    if !(a.state.page() is .Analytics) { return }
+    for id in a.state.maps_of_others() {
         let .Some(role) = a.state.other_campaign(id) else { continue }
-        let own = dash.page.MapBeside { placement: id, says: a.other_says(role), campaign: .Some(a.name_beside(role, a.state.campaigns().shown_role() ?? role)) }
+        let own = dash.page.MapBeside { placement: id, says: a.other_says(role), campaign: if a.state.campaigns().shown_in(role) is .Some(_) { .Some(a.name_beside(role, a.state.campaigns().shown_role() ?? role)) } else { .None } }
         let widget = std.mem.replace(mut said.widget, .None) ?? dash.page.MapWidget { placement: .None, elsewhere: .Waiting }
         let known = widget.beside.find_index({ one => one.placement == id })
         if known is .Some(at) {
@@ -145,7 +146,12 @@ fn App.say_other_maps(a: App, mut said: CutSaid) {
         said.widget = .Some(move widget)
     }
 }
+priv const NOT_OPEN: str = "This map\u{2019}s campaign isn\u{2019}t open."
 priv fn App.other_says(a: App, role: settings.campaigns.Role) -> Option<value.body.Body> {
+    if a.state.campaigns().shown_in(role) is .None {
+        let comes = a.state.campaigns().slot(role) is .Some(slot) && slot.state() is .Opening { .. }
+        return .Some(if comes { .Loading { label: .Loading, label_shown: false } } else { .Unavailable { message: NOT_OPEN.clone() } })
+    }
     let (.Some(sample), .Some(shown), .Some(key)) = (a.state.map_sample(), a.state.campaigns().shown_in(role), a.other_key(role)) else { return .None }
     if a.other_sample(role, sample) is .None { return .Some(.OutsideRecording { covers: .Some(value.body.Span { first: shown.branch.extent.first, last: shown.branch.extent.last }) }) }
     if a.own.maps.other_state(key) is .Some(.Refused(why)) { return .Some(.Unavailable { message: why.clone() }) }

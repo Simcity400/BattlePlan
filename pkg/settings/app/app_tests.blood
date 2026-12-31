@@ -1066,4 +1066,6 @@ test "a map of another campaign is there once that one is open, also on a page w
     // With its campaign it goes.
     let _ = app.step(.Campaign(role, .Close))?
     assert app.maps_beside().is_empty() && app.map().is_closed()
+    // Its widgets stay, for whoever shows them to say why there is no map.
+    assert app.maps_of_others() == [first, second]
 }

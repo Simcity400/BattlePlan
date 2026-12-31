@@ -394,6 +394,11 @@ pub fn App.maps_beside(app: App) -> Vec<settings.pages.PlacementId> {
     }
     out
 }
+/// The widgets of the shown page whose map is of another campaign, open or not.
+pub fn App.maps_of_others(app: App) -> Vec<settings.pages.PlacementId> {
+    let shown = app.campaigns.shown_role()
+    [app.pages.placements()[at].id for at in 0..app.pages.known().len() if app.pages.known()[at].is_map() && app.pages.placements()[at].reads.other_role(shown).is_some()]
+}
 /// The campaign whose map that widget shows, where it is another one than the shown.
 pub fn App.other_campaign(app: App, id: settings.pages.PlacementId) -> Option<settings.campaigns.Role> { if app.pages.placement(id) is .Some(own) { own.reads.other_role(app.campaigns.shown_role()) } else { .None } }
 fn App.options_in(app: App, map: settings.map.Map, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions {
