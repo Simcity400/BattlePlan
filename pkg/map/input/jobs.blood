@@ -47,7 +47,7 @@ struct Question { map_number: u64, shown: Shown, click: u64, through: i32 }
 /// `stands`: the hour stands that it asks about, so all that anybody may ask of it is read at once (`MapGiven.look`). While time plays the hour is over soon. `opens`: somebody waits for the window that it writes, so the pictures that it
 /// lacks come with it (`Sprites.claim`).
 /// `peeks`: nobody has asked for it yet, so it ends for whatever is asked for behind it.
-pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat, peeks: bool = false, whose: Option<u16> = .None, cards: Vec<CardAhead> = [] }
+pub struct MapJob { pub lane: MapLane, pub ticket: u64, question: Option<Question> = .None, stands: bool = false, opens: bool = false, what: JobWhat, peeks: bool = false, whose: Option<u16> = .None, ahead: Vec<InputAhead> = [] }
 
 /// Who looks at which hour, and what he sees: a copy of what the layers have worked out, for a task that is lent nothing of a map.
 struct JobSeen {
@@ -467,7 +467,7 @@ fn MapDone.check_reads(mut done: MapDone, mut bench: MapBench, reads_hours: bool
     else { done.unread = interrupted.clone() }
 }
 fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
-    let MapJob { ticket, what, cards, .. } = move job
+    let MapJob { ticket, what, ahead, .. } = move job
     match move what {
         .Click { ask, at } => MapDone.with(ticket, .Click(click_told(move ask, at, given, files.source.on, files.kept)))
         .Targets { place, targets, seen } => {
@@ -480,11 +480,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             answer.elapsed_ns = std.perf.now_ns().saturating_sub(started)
             MapDone.with(ticket, .Card(move answer))
         }
-        .Pointer { ask, seen } => {
-            let rosters = map.cards.AirRosters.nothing()
-            let ours = card_given(seen, rosters, given, files)
-            MapDone.with(ticket, .Pointer(pointer_told(move ask, seen, mut bench.cards, ours, files)))
-        }
+        .Pointer { ask, seen } => MapDone.with(ticket, .Pointer(bench.read_pointer(move ask, seen, given, files)))
         .Window { ask, seek, seen } => {
             // Of the windows only that of an air region tells losses that a pass has cleared away.
             let rosters = if ask.selection is .AirRegion(_) | .Raid(_) | .RaidReport(_) { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
@@ -539,7 +535,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             MapDone.with(ticket, .Names(map.windows.controls.SearchIndex.read(map.windows.controls.SearchGiven { on: files.source.on, kept: files.kept, moment: seen.moment, world: given.world, viewer: seen.viewer, flags: sprites.small_flags, folding: files.folding })))
         }
         .NextHour(next) => {
-            if files.level is .Some(own) { (if next[0].is_awaited() { own } else { own.lowered() }).lend({ => prepare_hour(mut next[0], cards, mut bench, given, files) }) } else { prepare_hour(mut next[0], cards, mut bench, given, files) }
+            if files.level is .Some(own) { (if next[0].is_awaited() { own } else { own.lowered() }).lend({ => prepare_hour(mut next[0], ahead, mut bench, given, files) }) } else { prepare_hour(mut next[0], ahead, mut bench, given, files) }
             MapDone.with(ticket, .NextHour(move next))
         }
         .Scripts(asked) => {

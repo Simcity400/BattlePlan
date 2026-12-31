@@ -11,8 +11,8 @@ namespace map.view
 pub bundle SlotWork = { record.file.Reading, map.layers.run.Building }
 
 pub struct HourSlot {
-    /// A card made with these layers. A different hover has a different key.
-    pub prepared_card: Vec<HourCard> = []
+    /// Answers made with these layers. Each is tied to the input that asked for it.
+    pub prepared: HourAnswers = HourAnswers {}
     pub pair: map.hour.Pair
     pub layers: map.layers.run.Layers
     /// The hour and the line that it shows. None before the first one.
