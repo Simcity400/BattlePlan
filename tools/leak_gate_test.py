@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import random
 import re
 import subprocess
 import sys
@@ -139,6 +140,36 @@ class Planted(unittest.TestCase):
         self.assertEqual(found, {"battleplan_0.2.0_amd64.deb/control.tar.xz/control.tar/control": {"term"},
                                  "battleplan_0.2.0_amd64.deb/data.tar.xz/data.tar/usr/lib/battleplan/battleplan": {"user-path"},
                                  "battleplan_0.2.0_amd64.deb/data.tar.xz/data.tar/usr/share/battleplan/leak": {"user-path"}})
+
+    def test_packed_bytes_that_read_as_an_address_stop_no_package_and_what_lies_beside_them_is_searched(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch, noise = Path(scratch), random.Random(1)
+            notices = noise.randbytes(200_000) + f" {SAMPLES['email']} ".encode() + noise.randbytes(200_000)
+            with tarfile.open(scratch / "data.tar.xz", "w:xz") as tar:
+                info = tarfile.TarInfo("./usr/share/doc/battleplan/THIRD-PARTY-NOTICES.txt")
+                info.size = len(notices)
+                tar.addfile(info, io.BytesIO(notices))
+            packed = (scratch / "data.tar.xz").read_bytes()
+            self.assertIn(SAMPLES["email"].encode(), packed)
+
+            def package(name, owner):
+                body = b"!<arch>\n" + f"{'data.tar.xz':<16}{owner:<12}{0:<6}{0:<6}{'100644':<8}{len(packed):<10}`\n".encode() + packed + b"\n" * (len(packed) % 2)
+                (scratch / name).write_bytes(body)
+                return run_gate(self, scratch, name)
+
+            result, found = package("noise.deb", 0)
+            self.assertEqual((result.returncode, found), (0, {}), result.stdout + result.stderr)
+            result, found = package("header.deb", TERM[:12])
+            self.assertEqual((result.returncode, found), (1, {"header.deb": {"term"}}), result.stdout + result.stderr)
+
+    def test_a_setups_own_program_is_searched(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            program = bytearray(b"MZ".ljust(0x3C, b"\0") + (0x40).to_bytes(4, "little") + b"PE\0\0".ljust(24, b"\0") + bytes(40) + b"own program")
+            program[0x46:0x48], program[0x54:0x56] = (1).to_bytes(2, "little"), (0).to_bytes(2, "little")
+            program[0x58 + 16:0x58 + 24] = (11).to_bytes(4, "little") + (0x80).to_bytes(4, "little")
+            (scratch / "battleplan-setup.exe").write_bytes(program + b"packed")
+            self.assertEqual(gate.unpacked_part(scratch / "battleplan-setup.exe", "setup", "Nsis"), bytes(program))
 
     def test_an_appimages_squashfs_starts_where_its_runtime_elf_ends_or_it_is_refused(self):
         def elf(sections_at, count, tail):
