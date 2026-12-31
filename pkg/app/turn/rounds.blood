@@ -46,6 +46,8 @@ struct MapSigns {
     /// Pieces made during an early-exited load have been written beside the turns.
     is_kept: Atomic<bool>
     is_reading_hours: Atomic<bool>
+    /// Asked while somebody waits for what he has clicked and no time plays (`App.follow_click`).
+    click: map.base.GiveWay = map.base.GiveWay.new()
     arrivals: std.sync.Channel<map.world.Arrival>
     done: std.sync.Channel<map.input.MapDone>
     /// Answers that belong into the still map: they wait for the end of the round.
@@ -738,7 +740,7 @@ priv fn with_scripts(
     let facts: Option<view script.triggers.Facts> = if scripts is .Ok(own) { .Some(own.facts) } else { .None }
     let world = parts.world(with_.basis)
     let given = map.view.MapGiven { world, passes: with_.passes, shaders: with_.shades.store, facts, state: .Some(with_.state) }
-    let source = map.view.Source { read_delay_ms: .Some(around.inbox.read_delay_ms), ..source_of(hours) }
+    let source = map.view.Source { read_delay_ms: .Some(around.inbox.read_delay_ms), way: .Some(signs.click), ..source_of(hours) }
     let step = a.next_hours(hours, parts, with_.first.view_of(), given)
     // While time plays there is always an hour that lacks something, and what holds the hours themselves has its turn between two of those.
     a.own.maps.owes_hours = step is .Some(.Past(_))
@@ -1056,6 +1058,7 @@ fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving(
 /// What somebody clicks ends the work for other hours. Nothing of it is lost: a step gives what it has.
 priv fn App.follow_click(mut a: App, still: MapStill) {
     let is_awaited = a.awaits_click()
+    if still.signs is .Some(signs) { signs.click.ask(is_awaited && !a.is_hour_moving()) }
     if is_awaited && !a.own.maps.is_click_awaited && still.signs is .Some(signs) && signs.is_reading() && still.source is .Some(own) { own.held.hurry() }
     a.own.maps.is_click_awaited = is_awaited
 }

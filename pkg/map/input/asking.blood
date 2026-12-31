@@ -220,6 +220,8 @@ fn LiveMap.ask_for_hour(mut own: LiveMap, given: map.view.MapGiven, source: map.
     own.view_[0].is_served_ahead = own.is_served_ahead()
     own.view_[0].has_lane = !(own.at is .Film(_)) && !own.is_refused(.NextHour)
     if !own.view_[0].is_served_ahead { return .None }
+    // What somebody waits for goes before an hour that nobody has asked for yet.
+    if own.rests && own.awaits_click() { return .None }
     let .Some(next) = own.view_[0].asks_next(given, source, own.hours_under_way()) else { return .None }
     let ticket = own.ticket(.NextHour)
     let job = MapLane.Hours.job(ticket, .NextHour([move next]))

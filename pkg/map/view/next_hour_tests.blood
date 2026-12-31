@@ -619,6 +619,20 @@ test "an answer without an hour says nothing of how long one takes, and the same
     assert !lane.holds_off(memory(5, 1), 0)
 }
 
+test "an hour that was left for a waiting click says nothing of the hours, and is asked for again behind it" {
+    let lane = NextLane.new()
+    for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 14.4 }) }
+    for _ in 0..12u64 { lane.receive(made(10, 7, 0.024)) }
+    let lead = lane.lead()
+    lane.receive(NextHour { is_made: false, is_given_up: true, fills: true, asked_with: .Some(memory(5, 1)), ..made(11, 7, 0.001) })
+    // The memory is as it was: one that was not there would not be asked for before that changes.
+    assert lane.lead() == lead && !lane.holds_off(memory(5, 1), 0)
+    // The first hour of all that is left makes no lane that others may begin beside.
+    let first = NextLane.new()
+    first.receive(NextHour { is_made: false, is_given_up: true, fills: true, asked_with: .Some(memory(5, 1)), ..made(11, 7, 0.001) })
+    assert first.holds_off(memory(5, 1), 1) && !first.holds_off(memory(5, 1), 0)
+}
+
 test "hours that a play has to read from the file are aimed at where the hand will be, with few threads one at a time, and the first of a play alone" {
     let lane = NextLane.new()
     for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 14.4 }) }
