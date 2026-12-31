@@ -43,9 +43,20 @@ struct Terms { bonuses: Vec<(u64, i64)>, change_xp: Result<i64, str> }
 fn put_bonuses(words: content.script.Vocabulary, mut sum: Vec<(u64, i64)>, bonuses: [content.military.mio_traits.Bonus]) {
     for own in bonuses {
         let .Some(index) = stat_at(words, std.text.ascii_lower_str(own.name)) else { continue }
-        if sum.find_index({ held => held.0 == index }) is .Some(at) { sum[at].1 = sum[at].1.wrapping_add(own.value) }
-        else { sum.push((index, own.value)) }
+        add_bonus(mut sum, index, own.value)
     }
+}
+priv fn add_bonus(mut sum: Vec<(u64, i64)>, index: u64, value: i64) {
+    if sum.find_index({ held => held.0 == index }) is .Some(at) { sum[at].1 = sum[at].1.wrapping_add(value) }
+    else { sum.push((index, value)) }
+}
+
+/// The game subtracts the saved bonuses in place. A removed bonus goes
+/// after the current offer, in the order in which the design held it.
+fn bonus_changes(current: [(u64, i64)], previous: [(u64, i64)]) -> Vec<(u64, i64)> {
+    let changes = [(index, value) for (index, value) in current]
+    for (index, value) in previous { add_bonus(mut changes, index, 0i64.wrapping_sub(value)) }
+    [(index, value) for (index, value) in changes if value != 0]
 }
 
 /// What a company gives equipment `key`. `open` says whether it can be taken at all, which decides on its traits; it is asked only if they give something.
@@ -166,10 +177,16 @@ priv fn Site.is_open(site: Site, reference: u64, tree: content.military.mio_trai
     e.organisation_conditions(scripts.given, reference, [(.Visible, tree.visible), (.Available, tree.available)])?
 }
 
+struct BonusChanges {
+    stats: Vec<(u64, i64)> = []
+    missing: Vec<str> = []
+}
+
 /// The current offer, which can differ from the bonuses applied when the design was made.
 struct Growth {
     changed: bool = false
     stats: Vec<(u64, i64)> = []
+    changes: BonusChanges = BonusChanges {}
     progress: Option<Result<(i32, i64), str>> = .None
     availability: Result<Option<str>, str> = .Ok(.None)
 }
@@ -204,7 +221,8 @@ fn Site.growth(site: Site, key: str, mut lacking: script.effects.Describer) -> G
     if site.word(row.token) is .Some(token) && site.traits()?.outline(token)? is .Some(tree) {
         availability = kept(try map.windows.organisation.team_availability(site.organisation_given(), reference, tree, mut lacking))
     }
-    Growth { changed: !site.matches_recorded(terms.bonuses)?, stats: terms.bonuses, progress: .Some(progress), availability }
+    let (same, changes) = site.compare_recorded(terms.bonuses)?
+    Growth { changed: !same, stats: terms.bonuses, changes, progress: .Some(progress), availability }
 }
 priv fn grown_from(what: str, why: str) -> content.Refused { refused("whether the design's company would give it other bonuses than it holds, from $what ($why)") }
 /// The companies of the country that can design equipment `key`, in the country's order. What is wrong with one of them costs only that one.
@@ -290,16 +308,20 @@ priv fn Site.team_of(site: Site, row: record.tables.domains.economy.IndustrialOr
         availability: kept(try map.windows.organisation.team_availability(given, id, tree, mut lacking))
     })
 }
-/// Whether a company would still give a design what it holds of it.
-fn Site.matches_recorded(site: Site, stats: [(u64, i64)]) -> bool fails { content.Refused } {
-    let .Some(state) = site.hour.state() else { return false }
-    let held: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+/// Compare with the saved bonuses and keep their order for the upgrade hover.
+fn Site.compare_recorded(site: Site, stats: [(u64, i64)]) -> (bool, BonusChanges) fails { content.Refused } {
+    let .Some(state) = site.hour.state() else { return (false, BonusChanges {}) }
+    let held: Vec<(u64, i64)> = []
+    let changes = BonusChanges {}
     for entry in state.design_team_bonus {
         let .Some(name) = site.word(entry.index) else { fail grown_from("the design's bonuses", "token ${entry.index} has no recorded spelling") }
-        let .Some(index) = stat_at(site.words(), std.text.ascii_lower_str(name)) else { return false }
-        let before = held.remove(index) ?? 0
-        held.insert(index, before.wrapping_add(entry.value))
+        let .Some(index) = stat_at(site.words(), std.text.ascii_lower_str(name)) else {
+            changes.missing.push("Unknown equipment stat $name in the design's saved bonuses")
+            continue
+        }
+        add_bonus(mut held, index, entry.value)
     }
-    if held.len() != stats.len() { return false }
-    std.slice.all(stats, { own => held.get_cloned(own.0) == .Some(own.1) })
+    let same = changes.missing.is_empty() && held.len() == stats.len() && std.slice.all(stats, { own => held.contains(own) })
+    if !same { changes.stats = bonus_changes(stats, held) }
+    (same, changes)
 }

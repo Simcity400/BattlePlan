@@ -38,6 +38,7 @@ struct Design {
     niche: Option<i32>
     company: Company
     offer: Vec<(u64, i64)> = []
+    renewal_changes: BonusChanges = BonusChanges {}
     progress: Option<Result<(i32, i64), str>> = .None
     /// Whether the company can be taken, in the game's words.
     availability: Result<Option<str>, str> = .Ok(.None)
@@ -403,6 +404,7 @@ fn Site.edited(site: Site, recorded: Design, edit: Edit, paid: Edit, with_teams:
             .Ok(offer) => {
                 grown = .Ok(offer.changed)
                 design.offer = offer.stats.clone()
+                design.renewal_changes = offer.changes.clone()
                 design.progress = offer.progress.clone()
                 design.availability = offer.availability.clone()
             }
@@ -581,7 +583,7 @@ priv fn Site.change_company(site: Site, mut design: Design, recorded_team: u64, 
     }
     design.teams = .Some(teams)
     let is_unchanged = recorded_team == 0
-    if !is_unchanged && !changes_role && (try selected(design, recorded_team)) is .Ok(at) && design.teams is .Some(all) { is_unchanged = (try site.matches_recorded(all[at].stats)) is .Ok(true) }
+    if !is_unchanged && !changes_role && (try selected(design, recorded_team)) is .Ok(at) && design.teams is .Some(all) { is_unchanged = (try site.compare_recorded(all[at].stats)) is .Ok((true, _)) }
     if is_unchanged {
         design.unchanged_team = .Some(recorded_team)
         if design.edit.team == design.unchanged_team { design.edit.team = .None }

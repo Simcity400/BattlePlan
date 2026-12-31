@@ -515,15 +515,24 @@ priv fn Site.write_renewal(site: Site, mut form: map.windows.host.Form, design: 
     if design.teams is .None || design.company is .Unknown { .. } { return form.hide(path) }
     let enabled = !site.is_licensed() && design.renewable is .Ok(.Some(_))
     if !enabled { form.change(path) { mut own => own.enabled = .Some(false) } }
+    let missing: Vec<str> = []
     let body: Option<str> = .None
     if design.renewable is .Ok(_) {
         let key = if enabled { "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO" } else { "INDUSTRIAL_ORG_TOOLTIP_NO_UPGRADE_ALREADY_ASSIGNED_MIO" }
         let line = text_or_key(texts, key)
         // The game appends the variant notice even when the arrow is disabled.
         if !site.hour.kind.is_modular() { line.push(" "); line.push(text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_CREATE_VARIANT")) }
+        if enabled {
+            let lines: Vec<str> = [text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_BONUS_DIFF")]
+            missing = design.renewal_changes.missing.clone()
+            site.speaker().team_lines(design.renewal_changes.stats, "  ", mut lines, mut missing)
+            line.push("\n\n")
+            line.push(std.text.join(lines, "\n"))
+        }
         body = .Some(line)
     }
-    form.hover(path, map.windows.host.Hover { title: text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_HEADER"), body, later: written(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_DELAYED"), missing: if design.renewable is .Err(why) { [why.clone()] } else { [] } })
+    if design.renewable is .Err(why) { missing.push(why.clone()) }
+    form.hover(path, map.windows.host.Hover { title: text_or_key(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_HEADER"), body, later: written(texts, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_DELAYED"), missing })
 }
 fn renewal_path(kind: Kind) -> str { if kind.is_modular() { "upgrade_assigned_industrial_org" } else { "change_design_team/upgrade_assigned_industrial_org" } }
 
@@ -618,19 +627,24 @@ fn Speaker.team_tip(speaker: Speaker, key: str, name: str, stats: [(u64, i64)], 
     if !stats.is_empty() {
         if !lines.is_empty() { lines.push("") }
         lines.push(said(texts, "INDUSTRIAL_ORGANIZATION_TOOLTIP_EQUIPMENT_WILL_GET", [("EQUIPMENT", .Text(speaker.equipment_name(key)))]))
-        for (index, value) in stats {
-            let .Some((_, label, positive)) = stat_row(speaker.words, index) else {
-                missing.push("Unknown equipment stat $index")
-                continue
-            }
-            let own = "${label}_MOD_DIFF"
-            let diff = if texts.get(own) is .Some(_) { own } else if positive { "STAT_MODIFIER_DIFF" } else { "STAT_MODIFIER_DIFF_NEG" }
-            lines.push("${text_or_key(texts, label)}${said(texts, diff, [("VALUE", .Fixed5(value))])}")
-        }
+        speaker.team_lines(stats, "", mut lines, mut missing)
     }
     lines.push("")
     lines.push(instructions.clone())
     map.windows.host.Hover { title, body: .Some(std.text.join(lines, "\n")), missing }
+}
+
+fn Speaker.team_lines(speaker: Speaker, stats: [(u64, i64)], indent: str, mut lines: Vec<str>, mut missing: Vec<str>) {
+    let texts = speaker.texts
+    for (index, value) in stats {
+        let .Some((_, label, positive)) = stat_row(speaker.words, index) else {
+            missing.push("Unknown equipment stat $index")
+            continue
+        }
+        let own = "${label}_MOD_DIFF"
+        let diff = if texts.get(own) is .Some(_) { own } else if positive { "STAT_MODIFIER_DIFF" } else { "STAT_MODIFIER_DIFF_NEG" }
+        lines.push("$indent${text_or_key(texts, label)}${said(texts, diff, [("VALUE", .Fixed5(value))])}")
+    }
 }
 
 priv fn Site.company_hover(site: Site, design: Design) -> map.windows.host.Hover {
