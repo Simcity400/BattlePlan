@@ -12,7 +12,7 @@ pub struct Earlier { pub at: record.file.RunHour, pub entry: Option<u64> }
 /// that asks had no time left (`answers_among`). `of_part`: a part of a finding told it (`PartHeld`), identified by line and part number.
 pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, kept: AnswerKept, of_part: Option<(u64, u64)> = .None, pub is_new: bool = false, pub is_waiting: bool = false }
 /// What a dataset keeps for itself from question to question, to work out anew only what has changed. One that does so is a case here, in a box.
-pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>), AirSides(Box<facts.air.SidesKept>) }
+pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>), AirSides(Box<facts.air.SidesKept>), IdeaNames(Box<facts.politics.IdeaNamesKept>) }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
 fn Given.answers(given: Given, ask: Ask, found: [Found]) -> bool {
     given.answer.version > 0 && given.dataset == ask.dataset && given.which == ask.which && given.lists == ask.lists && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour) && given.of_part == answering_part(found, ask)
@@ -573,7 +573,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let .Some(own) = spending_of(found, ask.at.run) else { return not_ready(ask) }
             facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
         }
-        .Politics(own) => politics_answer(tables, desk, found, entries[place], ask, own)
+        .Politics(own) => politics_answer(tables, desk, found, entries[place], ask, own, mut kept)
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
         .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
         // A log is asked for its pages (`pages`).
