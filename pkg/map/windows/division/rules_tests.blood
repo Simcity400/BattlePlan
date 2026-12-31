@@ -15,6 +15,19 @@ test "a square and a picker preview never enter a click or the saved edit" {
     assert (try Edit.read(.Some("{\"preview\":[1,1,256]}"))) is .Err(_)
 }
 
+test "Reset stays offered once a unit was tried out, and neither a save nor a copy keeps that" {
+    let edit = (Edit {}).opened(at_line(1, 2), .None)
+    let shown = preview_of((Edit { tried: true, ..edit.clone() }).text(), .Choice(3))
+    let left = Edit.read(after_trial(shown))?
+    assert left.tried && left.pointed is .None && left.open == edit.open && !left.is_edited() && left.closed().tried
+    assert after_trial(preview_of("{}", .Save)) is .None && after_trial(edit.text()) is .None
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
+    let template = equipment_template()
+    let view_ = map.windows.host.WindowView {}
+    assert revision_of(view_, "First", texts, template, left, .None, made_layout([[INFANTRY]], [])) == Revision { can_reset: true }
+    assert design_text(.Some(left.text())) == .Some("{}")
+}
+
 test "the commander hover subtracts only lost abilities and sums the difference by modifier" {
     let before = Bonuses { abilities: ["a", "b"], modifiers: [("first", 200), ("removed", -10)] }
     let after = Bonuses { abilities: ["b", "c"], modifiers: [("first", 100), ("last", -5)] }

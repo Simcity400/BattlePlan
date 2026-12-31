@@ -50,11 +50,11 @@ struct Revision { action: Action = .Unchanged, can_reset: bool = false }
 
 fn revision_of(view_: map.windows.host.WindowView, title: str, texts: content.texts.localisation.Localisation, template: Template, edit: Edit, editing: Option<view Editing>, layout: record.tables.base.TemplateLayout) -> Revision {
     let name = renamed(view_, title, texts, template)
-    if !name && view_.saved_edit is .None && !edit.is_edited() { return Revision {} }
+    if !name && view_.saved_edit is .None && !edit.is_edited() { return Revision { can_reset: edit.tried } }
     let .Ok(saved) = try Edit.read(view_.saved_edit) else { return Revision { action: .Save, can_reset: true } }
     let touched = edit.changes != saved.changes
     let new_hq = view_.is_draft && edit.blank && template.is_hq()
-    let reset = new_hq || touched || edit.model != saved.model || edit.model_category != saved.model_category
+    let reset = new_hq || touched || edit.tried || edit.model != saved.model || edit.model_category != saved.model_category
     let empty = !layout.regiments.cells.any({ cell => cell.occupied })
     if touched {
         let different = if editing is .Some(own) { layout != own.original() }

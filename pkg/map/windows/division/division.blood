@@ -225,7 +225,7 @@ priv fn write_with<S: map.windows.equipment.DesignSource>(mut form: map.windows.
         if around.template.can_modify() {
             let unique = renamed(view_, title, texts, around.template) && !game.text.trim(title).is_empty() && (try name_taken(given.hour.now.tables.frame, texts, around.template, title, true, view_.copies)) is .Ok(false)
             let copy = if unique { title.clone() } else { filled_text(texts, "DESIGNER_DUPLICATE_OF_NAME", [("TEMPLATE_NAME", .Text(title.clone()))]) }
-            form.press("duplicate_button", map.windows.host.Press { act: .BeginDesign { name: copy, edit: edit.closed().text() } })
+            form.press("duplicate_button", map.windows.host.Press { act: .BeginDesign { name: copy, edit: edit.chosen().text() } })
         }
     }
     if !is_hq { write_division(mut form, given, around.template, edit, menus, worked.roles) }
@@ -264,7 +264,7 @@ priv fn write_with<S: map.windows.equipment.DesignSource>(mut form: map.windows.
     let escape: Option<map.windows.host.Act> = if leads_back is .Some(text) { .Some(.Show(text.clone())) } else if has_menu { .Some(.Show(back.clone())) } else { .None }
     form.tell(map.windows.host.Told { title: .Some(title), back: escape })
     if is_picking && editing is .Some(own) {
-        write_choice(mut form, edit, own, layout, picker, change, current, back)
+        write_choice(mut form, edit, own, layout, picker, change, back)
     }
     asked
 }
