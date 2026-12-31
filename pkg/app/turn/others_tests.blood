@@ -19,3 +19,21 @@ test "a campaign from before an update shares the still map, and one with anothe
     // The same names with other files in them.
     assert !own.serves(StillKey { files: [7; 32], ..own.clone() })
 }
+
+test "another campaign is never asked for a second time before its answer is there" {
+    let key = OtherKey { role: settings.campaigns.Role { number: 2 }, recording: settings.campaigns.RecordingId { text: "one" }, branch: 0 }
+    let others: Vec<OtherSeen> = []
+    begin_asking(mut others, key)
+    // Memory ran short while a slow drive was read, there is room again, and the time to ask once more has come.
+    others[0].state = .NoRoom
+    others[0].again_from = .Some(1.0)
+    assert !others[0].is_due(5.0)
+    others[0].is_out = false
+    assert !others[0].is_due(0.5) && others[0].is_due(5.0)
+    begin_asking(mut others, key)
+    assert others.len() == 1 && others[0].state == .Asked && others[0].is_out && !others[0].is_due(9.0)
+    // One whose file didn't answer says so until it does.
+    others[0] = OtherSeen { key: key.clone(), state: .Refused("away"), again_from: .Some(1.0) }
+    begin_asking(mut others, key)
+    assert others.len() == 1 && others[0].state == .Refused("away") && !others[0].is_due(9.0)
+}

@@ -23,7 +23,8 @@ struct OtherKey { role: settings.campaigns.Role, recording: settings.campaigns.R
 @derive(Eq)
 enum OtherState { Asked, There, Refused(str), NoRoom }
 /// `again_from`: when it is asked once more, in seconds of the clock, for one whose file didn't answer. Its words stand until then.
-struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None }
+/// `is_out`: the answer to its asking is still to come, whatever became of it meanwhile. Until then it isn't asked again, and isn't forgotten either: two answers for one campaign would be two of it in memory.
+struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None, is_out: bool = false }
 /// Its hours and all that goes with them. `edition`: of the content in `contents`. `asked`: what the hours were asked for last.
 linear struct OtherHours {
     key: OtherKey
@@ -351,7 +352,10 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
                     if revision is .Some(_) { a.own.maps.others[a.own.maps.others.len() - 1].again_from = .Some(a.clock.now + LOOK_EVERY) }
                 }
             }
-            .There { key, hours: read_ } => if a.own.maps.is_without_room(key) { read_.close() } else if wanted.contains(key) {
+            .There { key, hours: read_ } => if a.own.maps.is_without_room(key) {
+                for own in mut a.own.maps.others { if own.key == key { own.is_out = false } }
+                read_.close()
+            } else if wanted.contains(key) {
                 let hours = move read_
                 // Its maps make their first hour themselves.
                 hours.first = []
@@ -373,7 +377,7 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
             one.close()
         }
     }
-    a.own.maps.others.retain({ own => wanted.contains(own.key) || own.state == .Asked })
+    a.own.maps.others.retain({ own => wanted.contains(own.key) || own.is_out })
     while signs.other_news.try_recv() is .Ok((key, news)) {
         let place: Option<u64> = .None
         for at in 0..others.len() { if others[at].key == key { place = .Some(at) } }
@@ -403,15 +407,23 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
             a.clock.is_due = true
             continue
         }
-        if is_again && !a.own.maps.is_without_room(key) { for own in mut a.own.maps.others { if own.key == key { own.again_from = .None } } } else { a.own.maps.note_other(key, .Asked) }
+        begin_asking(mut a.own.maps.others, key)
         let _ = signs.other_asks.send(OtherAsk { key: key.clone(), ask, base: with_.base.key.clone() })
     }
 }
-fn Maps.is_other_due(maps: Maps, key: OtherKey, now: f64) -> bool { maps.others.any({ own => own.key == key && own.again_from is .Some(from) && now >= from }) }
+/// It is out from here on. One whose file didn't answer keeps its words meanwhile.
+fn begin_asking(mut others: Vec<OtherSeen>, key: OtherKey) {
+    let state: OtherState = .Asked
+    for own in others { if own.key == key && own.state is .Refused(_) { state = own.state.clone() } }
+    others.retain({ own => own.key != key })
+    others.push(OtherSeen { key: key.clone(), state, is_out: true })
+}
+fn Maps.is_other_due(maps: Maps, key: OtherKey, now: f64) -> bool { maps.others.any({ own => own.key == key && own.is_due(now) }) }
+fn OtherSeen.is_due(own: OtherSeen, now: f64) -> bool { !own.is_out && own.again_from is .Some(from) && now >= from }
 /// How long until one of them is asked again.
 fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
     let out: Option<f64> = .None
-    for own in maps.others { if own.again_from is .Some(from) { out = sooner(out, .Some((from - now).max(0.0))) } }
+    for own in maps.others { if !own.is_out && own.again_from is .Some(from) { out = sooner(out, .Some((from - now).max(0.0))) } }
     out
 }
 fn let_go_hours(mut hours: StillHours) -> map.view.HeldBefore { hours.held.let_go(hours.hand.recording) }
