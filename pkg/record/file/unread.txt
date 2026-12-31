@@ -399,6 +399,7 @@ pkg/past/map.blood basis_of sections_of: NotTold, or no section for the run (map
 # What an upgrade left beside a recording. Nothing is taken away that could not be read.
 pkg/publish/live/upgrade.blood clear_upgrades clear_upgrade clear_beside: whose says Unknown, and the file stays
 pkg/publish/live/upgrade.blood whose: Unknown says it, and so the file stays
+pkg/publish/live/november_place.blood bring_originals is_of originals_in: one that can't be read stays where it is, and the next save looks again
 pkg/record/november/file.blood Source.is_newest_of: false, so the old file keeps its name and the upgrade says Changed
 pkg/record/write/tighten.blood was_made_from: false, so whose gives the file a name of its own and takes nothing away
 pkg/record/file/standing.blood standing: none, as for a file that is no recording. Whoever takes files away asks standing_or_why

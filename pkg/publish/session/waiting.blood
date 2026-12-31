@@ -65,14 +65,14 @@ pub fn save_waiting(recordings: str, campaign: str, naming: Naming, stop: Option
     let lock = names_lock(recordings)?
     let done = try save_waiting_locked(recordings, campaign, naming)
     lock.release()
-    if done? is .Some(saved) { .Some(SavedAs { original, ..saved.clone() }) } else { .None }
+    if done? is .Some(saved) { .Some(SavedAs { original: if saved.original.is_some() { saved.original.clone() } else { original }, ..saved.clone() }) } else { .None }
 }
 
 priv fn save_waiting_locked(recordings: str, campaign: str, naming: Naming) -> Option<SavedAs> needs { publish.Outside } fails { publish.Failed } {
     let .Some(path) = locate(recordings, campaign)? else { return .None }
     let placed = save_located(Places { session: "", recordings: recordings.clone() }, campaign, path, naming, .Ended { through: .None, heard: .None, renames: false })?
     if placed.unrenamed is .Some(why) { say(why) }
-    .Some(SavedAs { path: placed.path, by_tag: placed.by_tag })
+    .Some(SavedAs { path: placed.path, by_tag: placed.by_tag, original: placed.original })
 }
 
 /// The same for a session that was recovered, if its hours are really the last ones in the recording. `session_id` is the
@@ -94,7 +94,7 @@ priv fn save_recovered_locked(places: Places, session_id: u64, campaign: str, na
     if newest.saved == .Some(newest.revision) && !is_unsaved_recording(path) { return SavedAs { path, by_tag: .None } }
     let placed = save_located(places, campaign, path, naming, .Ended { through: .None, heard: .None, renames: false })?
     if placed.unrenamed is .Some(why) { say(why) }
-    SavedAs { path: placed.path, by_tag: placed.by_tag }
+    SavedAs { path: placed.path, by_tag: placed.by_tag, original: placed.original }
 }
 
 /// What the recording will be called when it is saved. Nothing when it can't be told, or when there is none.
@@ -112,7 +112,9 @@ pub fn discard_waiting(recordings: str, campaign: str, stop: Option<view record.
     let done = try discard_waiting_locked(recordings, campaign)
     lock.release()
     done?
-    original
+    // One that nobody ever saved lies unseen. It is told from what is there, for whoever wrote it anew may have ended before he said so.
+    let unseen = publish.live.originals_in(record.settings.unsaved_folder(recordings), campaign)
+    if unseen.is_empty() { original } else { .Some(unseen[unseen.len() - 1].clone()) }
 }
 
 priv fn discard_waiting_locked(recordings: str, campaign: str) needs { publish.Outside } fails { publish.Failed } {
