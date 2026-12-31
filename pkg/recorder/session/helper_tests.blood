@@ -984,3 +984,27 @@ test "after damage only the next recording moves to a fresh folder and every ear
         assert publish.made.count_right_hours(path)? == 6 && publish.made.count_right_hours(saved.recordings[0])? == 4
     }
 }
+
+/// How often the helper looks for room when it is there at the `comes`th look, and how long that takes in milliseconds.
+priv fn waits_for_room(comes: u32, before: (Inbox) -> ()) -> (u32, u64) {
+    provide { std.sys.Clock.Test } {
+        let inbox = Inbox.new()
+        before(inbox)
+        let clock = std.time.Timer.start()
+        let looks: u32 = 0
+        inbox.await_until({ =>
+            looks += 1
+            looks >= comes
+        })
+        let took = clock.elapsed_ns() / MILLISECOND
+        inbox.close()
+        (looks, took)
+    }
+}
+test "before a large reading the helper waits for memory, but not once the game has ended or something is broken off, and never for good" {
+    assert waits_for_room(1, { _ => () }) == (1, 0)
+    assert waits_for_room(4, { _ => () }) == (4, 150)
+    assert waits_for_room(1_000_000, { _ => () }).1 == 20_000
+    assert waits_for_room(1_000_000, { inbox => inbox.rest.store(true, .Release) }) == (1, 0)
+    assert waits_for_room(1_000_000, { inbox => inbox.quit.request() }) == (1, 0)
+}

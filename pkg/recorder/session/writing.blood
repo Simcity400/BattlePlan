@@ -515,7 +515,7 @@ priv fn run_session(order: WriteOrder, move taken: Vec<Taken>, missing: Missing,
         let foresees = fork { provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             // What is being read already is there in a moment.
             ahead.wait()
-            if identity is .Some(own) && can_read { foreseen.read(order.session, own, lent.installed, true) } else { foreseen.give_up() }
+            if identity is .Some(own) && can_read { foreseen.read(order.session, own, lent.installed, true, { => inbox.await_room() }) } else { foreseen.give_up() }
         } }
         provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             let texts = writing.run(mut live, move taken, identity, inbox, lent, exit)

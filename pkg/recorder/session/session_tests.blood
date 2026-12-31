@@ -696,11 +696,12 @@ test "what the first hour needs of the game is kept as soon as the installation 
         let order = GatherOrder { program: "$game/hoi4.exe", running: "$game/hoi4.exe", installation: Installation { game_dir: game, user_dir: "$root/player", cache_dir: "$root/cache", why: .None }, recorder_version: "1" }
         let (taken, news) = take_content(order, content.layers.Stop.new())?
         defer taken.close()
-        let ahead = Ahead.new()
+        let (ahead, inbox) = (Ahead.new(), Inbox.new())
+        defer inbox.close()
         let .Some(job) = taken.for_ahead(news, order) else { assert false; return }
         ahead.ask(move job)
         scope {
-            let works = fork { ahead.work() }
+            let works = fork { ahead.work(inbox) }
             ahead.wait()
             ahead.end()
             works.join_ok()
@@ -716,8 +717,11 @@ test "what the first hour needs of the game is kept as soon as the installation 
         let session = "$root/session"
         std.sys.Fs.make_dir_all(session)?
         assert taken.pack_facts(session, identity)? != KEPT
+        let told: u32 = 0
         let foreseen = publish.live.Foreseen.new()
-        foreseen.read(session, identity, order.installation.own_options(), true)
+        foreseen.read(session, identity, order.installation.own_options(), true, { => told += 1 })
+        // Kept is kept: nobody waits for memory then.
+        assert told == 0
         assert (try kept_texts(taken.mount.layers(), "english")) is .Ok(_)
         taken.keep()
         assert kept_for_recordings(root)? == kept

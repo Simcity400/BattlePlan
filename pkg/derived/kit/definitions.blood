@@ -113,6 +113,12 @@ priv fn roster_for_layers(roster: record.identity.Roster) -> content.layers.Rost
 /// Reads what `wanted` names out of the files that a recording carries: `length` bytes at `place`, packed for `identity`.
 /// `options` says where the game, the player's folder and the cache are, for a recording that names the installed files.
 pub fn read_definitions(move place: content.layers.PackPlace, length: u64, identity: record.identity.Identity, options: content.layers.ResolveOptions, wanted: [Definition]) -> Definitions needs { content.Reading, lua.Native } {
+    read_definitions_behind(move place, length, identity, options, wanted, { => () })
+}
+/// So many bytes it takes at its most when nothing of it is kept, measured on 1 January 2027 with the game as it is sold: the game's program is read whole and taken apart. What is kept of it takes little.
+pub const DEFINITIONS_TAKE: u64 = 160 << 20
+/// The same for somebody who can wait for that much memory: `before` is called once if they have to be read out of the game's files, and never when they are kept.
+pub fn read_definitions_behind(move place: content.layers.PackPlace, length: u64, identity: record.identity.Identity, options: content.layers.ResolveOptions, wanted: [Definition], before: () -> ()) -> Definitions needs { content.Reading, lua.Native } {
     let opened = try content.layers.Pack.open(move place, length)
     let pack = match move opened {
         .Ok(pack) => pack
@@ -124,7 +130,7 @@ pub fn read_definitions(move place: content.layers.PackPlace, length: u64, ident
         .Err(failure) => return Definitions.absent("the recording's game facts cannot be mounted: ${failure.why}")
     }
     // A pack of another recording is not mounted.
-    let own = if mount.packs.len() == 0 { Definitions.absent(other_pack(mount)) } else { kept_or_read(mount, identity, options, wanted) }
+    let own = if mount.packs.len() == 0 { Definitions.absent(other_pack(mount)) } else { kept_or_read(mount, identity, options, wanted, before) }
     let _ = mount.close()
     own
 }
@@ -142,12 +148,12 @@ priv const KEPT_FORM: str = "1"
 /// Reading them takes more than a second of a processor, in the first hours that somebody plays and records. So they are kept in the recorder's cache
 /// from one recording to the next, for as long as the files answer the same and the recording was made with the same game, DLC, mods and recorder. Which collector wrote it changes nothing of what the files say. Each list of `wanted` has a file of its
 /// own: the pass over finished recordings asks for less than the writers do, a minute after every game.
-priv fn kept_or_read(mount: content.layers.Mount, identity: record.identity.Identity, options: content.layers.ResolveOptions, wanted: [Definition]) -> Definitions needs { content.Reading, lua.Native } {
+priv fn kept_or_read(mount: content.layers.Mount, identity: record.identity.Identity, options: content.layers.ResolveOptions, wanted: [Definition], before: () -> ()) -> Definitions needs { content.Reading, lua.Native } {
     let own = std.bytes.Bytes.new()
     let by_any = identity.clone()
     by_any.collector_hash = [0u8; 32]
     let is_told = (try record.records.put_identity(mut own, by_any)) is .Ok(_)
-    if options.cache_dir == "" || !is_told || !awaits_needs(mount.packs[0]) { return read_mounted(mount, mount.layers(), wanted) }
+    if options.cache_dir == "" || !is_told || !awaits_needs(mount.packs[0]) { return read_mounted(mount, mount.layers(), wanted, before) }
     // What only the recording says, such as a layer that the game didn't prove, no file answers: it stands in the form.
     let made_with = std.hash.Blake3.new()
     made_with.update(own.view_of())
@@ -158,7 +164,7 @@ priv fn kept_or_read(mount: content.layers.Mount, identity: record.identity.Iden
     mount.keep_in(folder, if options.program == "" { identity.recorder_version } else { options.program })
     let named = std.hash.Blake3.new()
     named.update(std.bytes.of_str(list))
-    let read: Result<Definitions, content.Failure> = try mount.layers().kept("recording-definitions-${content.kept.tag(named.finish())}", form, { stack => .Ok(read_mounted(mount, stack, wanted)) })
+    let read: Result<Definitions, content.Failure> = try mount.layers().kept("recording-definitions-${content.kept.tag(named.finish())}", form, { stack => .Ok(read_mounted(mount, stack, wanted, before)) })
     // What can't be written is read again the next time.
     let made = !mount.made().is_empty()
     let faults = mount.keep_made()
@@ -181,7 +187,8 @@ priv fn retire_old_definitions(folder: str) needs { std.sys.Fs } {
 /// Whether the recorder left it to the reader to work out what sub-units need.
 priv fn awaits_needs(pack: content.layers.Pack) -> bool needs { content.Reading } { (try pack.equipment_section()) is .Err(refused) && refused.why == content.names.equipment_facts.AWAITING_VERDICT }
 
-priv fn read_mounted(mount: content.layers.Mount, layers: content.layers.Layers, wanted: [Definition]) -> Definitions needs { content.Reading, lua.Native } {
+priv fn read_mounted(mount: content.layers.Mount, layers: content.layers.Layers, wanted: [Definition], before: () -> ()) -> Definitions needs { content.Reading, lua.Native } {
+    before()
     let own = Definitions.absent("no registered writer declares it")
     let defines: Option<Result<content.defines_values.Defines, content.Failure>> = .None
     for definition in wanted {

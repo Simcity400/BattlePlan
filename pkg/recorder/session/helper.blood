@@ -83,6 +83,20 @@ fn Inbox.is_rest_asked(inbox: Inbox) -> bool { inbox.rest.load(.Acquire) }
 /// The recorder is gone, or has nothing more to order.
 fn Inbox.is_over(inbox: Inbox) -> bool { inbox.lines.is_closed() && inbox.lines.len() == 0 }
 
+/// So long the helper waits for the memory of a large reading. On a full computer room mostly comes back within seconds.
+priv const PATIENCE: u64 = 20 * SECOND
+/// Before the game's definitions are read out of its files: a program that is refused memory in the middle of it ends, and the hours that it writes wait for the next one. Waits until the system would give that much, but not
+/// once the game has ended or something is to be broken off, and never longer than `PATIENCE`. Then they are read all the same.
+fn Inbox.await_room(inbox: Inbox) needs { std.sys.Clock, std.sys.Stdio, sys.process.Native } {
+    // The first hours come into the recording later then, and somebody may ask why.
+    if !sys.process.memory_fits(derived.kit.DEFINITIONS_TAKE) { say("This computer has hardly any memory left. The recorder waits up to ${PATIENCE / SECOND} s for some before it reads the game's definitions; the hours wait in the journal.") }
+    inbox.await_until({ => sys.process.memory_fits(derived.kit.DEFINITIONS_TAKE) })
+}
+fn Inbox.await_until(inbox: Inbox, has_room: () -> bool) needs { std.sys.Clock } {
+    let clock = std.time.Timer.start()
+    while !has_room() && !inbox.is_rest_asked() && !inbox.quit.requested() && clock.elapsed_ns() < PATIENCE { std.sys.Clock.sleep(std.time.millis(50)) }
+}
+
 /// The next order if there is one.
 fn Inbox.look(inbox: Inbox) -> Option<Order> needs { std.sys.Stdio } {
     loop {
@@ -140,12 +154,12 @@ fn Ahead.ask(ahead: Ahead, move job: AheadJob) {
     let _ = ahead.jobs.send(move job)
 }
 /// On a task of its own, until `end`. What was asked for another installation meanwhile is passed over.
-fn Ahead.work(ahead: Ahead) needs { publish.Outside } {
+fn Ahead.work(ahead: Ahead, inbox: Inbox) needs { publish.Outside } {
     loop {
         let came = try ahead.jobs.recv()
         let .Ok(job) = move came else { return }
         let AheadJob { pack, identity, installed } = job
-        if ahead.jobs.len() == 0 && !ahead.jobs.is_closed() { publish.live.read_ahead(move pack, identity, installed) }
+        if ahead.jobs.len() == 0 && !ahead.jobs.is_closed() { publish.live.read_ahead(move pack, identity, installed, { => inbox.await_room() }) }
         let is_last = ahead.open.with { mut open => open -= 1; open == 0 }
         if is_last { ahead.is_idle.release(1) }
     }
@@ -160,7 +174,7 @@ fn Ahead.end(ahead: Ahead) { std.sync.Channel.close(ahead.jobs) }
 /// Carries out the orders. Beside them definitions are read ahead.
 fn serve(inbox: Inbox, tells: (TellAsk) -> ()) needs { Helping } {
     let ahead = Ahead.new()
-    sys.called.beside({ => ahead.work() }) { =>
+    sys.called.beside({ => ahead.work(inbox) }) { =>
         serve_orders(inbox, ahead, tells)
         ahead.end()
     }
@@ -185,8 +199,12 @@ priv fn serve_orders(inbox: Inbox, ahead: Ahead, tells: (TellAsk) -> ()) needs {
                         let (content, news) = move made
                         tell(.Gathered(news.clone()))
                         content.keep()
-                        if content.for_ahead(news, asked) is .Some(job) { ahead.ask(move job) }
+                        let job = content.for_ahead(news, asked)
+                        // One behind the other: each of them takes more than all else that the helper does, and side by side they took twice as much.
+                        // Of the installation that was gathered before this one they may still be on their way.
+                        ahead.wait()
                         content.keep_texts()
+                        if move job is .Some(own) { ahead.ask(move own) }
                         if std.mem.replace(mut held, .Some(move content)) is .Some(twin) { twin.close() }
                     }
                     .Err(refused) => {
