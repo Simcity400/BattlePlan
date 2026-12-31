@@ -84,13 +84,15 @@ struct CardMade { tip: map.base.Tooltip, held: record.hour.Held }
 /// The kinds of window that have a first one of their own.
 @derive(Copy, Eq)
 enum AheadKind { State, Sea, Air, Land, Naval }
+const AHEAD_KINDS: [AheadKind; 5] = [AheadKind.State, AheadKind.Sea, AheadKind.Air, AheadKind.Land, AheadKind.Naval]
 /// Any one of the kind that there is at the hour. None: no battle is fought, say.
-fn AheadKind.any(kind: AheadKind, world: map.world.World, seen: JobSeen) -> Option<map.reads.combat.Selection> {
+fn AheadKind.any(kind: AheadKind, world: map.world.World, seen: JobSeen, on: record.file.Recording, kept: record.hour.Kept) -> Option<map.reads.combat.Selection> needs { record.file.Reading, std.tasks.Tasks } {
     let basis = world.basis()
     match kind {
         .State => {
-            let found: Option<u32> = .None
-            basis.states.definitions().for_each { _, state => if found is .None && !state.provinces.is_empty() { found = .Some(state.provinces[0]) } }
+            // One's own tells more than any other: what is built there, by which technologies, and who resists.
+            let found = own_province(world, seen, on, kept)
+            if found is .None { basis.states.definitions().for_each { _, state => if found is .None && !state.provinces.is_empty() { found = .Some(state.provinces[0]) } } }
             if found is .Some(province) { .Some(.State(province)) } else { .None }
         }
         .Sea | .Air => {
@@ -101,6 +103,18 @@ fn AheadKind.any(kind: AheadKind, world: map.world.World, seen: JobSeen) -> Opti
         .Land => if seen.engagements.first(.Land) is .Some(battle) { .Some(.Land(battle)) } else { .None }
         .Naval => if seen.engagements.first(.Naval) is .Some(battle) { .Some(.Naval(battle)) } else { .None }
     }
+}
+/// A province with a state that the country which looks controls.
+priv fn own_province(world: map.world.World, seen: JobSeen, on: record.file.Recording, kept: record.hour.Kept) -> Option<u32> needs { record.file.Reading, std.tasks.Tasks } {
+    let (frame, _) = record.derive.read_frame(on, kept, [record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Links.READS], seen.moment.at)
+    let links = record.derive.Links.read(frame) catch { _ => return .None }
+    let states = frame.column(.Provinces, "state") catch { _ => return .None }
+    let holders = frame.column(.Provinces, "controller") catch { _ => return .None }
+    for row in 0..std.num.min(states.len(), holders.len()) {
+        let province = states.keys()[row].low.to_u32()
+        if states.number(row) != 0 && links.slot(holders.number(row).to_u32()) == .Some(seen.viewer.ours) && world.basis().provinces.definitions.get_view(province) is .Some(known) && known.kind == .Land { return .Some(province) }
+    }
+    .None
 }
 enum JobWhat {
     Click { ask: map.input.clicks.ClickAsk, at: record.file.RunHour }
@@ -475,7 +489,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             MapDone.with(ticket, .Window(move made)).and_pictures(move brought)
         }
         .Ahead { kind, seen, .. } => {
-            let .Some(selection) = kind.any(given.world, seen) else { return MapDone.with(ticket, .Ahead(true)) }
+            let .Some(selection) = kind.any(given.world, seen, files.source.on, files.kept) else { return MapDone.with(ticket, .Ahead(true)) }
             let ask = map.windows.land_combat.host.WindowAsk.unseen(selection, seen.style.nato)
             let rosters = if kind == .Air { seen.rosters(files) } else { map.cards.AirRosters.nothing() }
             bench.layouts.fit(given.world.basis().interface, seen.extent)
@@ -809,7 +823,7 @@ pub struct MapQueue {
     open_hours: std.sync.Atomic<u64>
     /// At which hour the map is that all this is for (`map.raids.OfferStop`).
     hour: map.base.HourNow
-    /// Whether somebody waits for the lane of the windows: then one that is written ahead ends.
+    /// Whether anything else has been asked for since: then a window that is written ahead ends.
     way: map.base.GiveWay
     /// A word from each lane that has left, for whoever waits for the last one.
     gone: std.sync.Channel<bool>
@@ -826,7 +840,8 @@ pub fn MapQueue.new() -> MapQueue {
 }
 /// Never waits: 0.3 us. Behind `end` it is kept for the next round.
 pub fn MapQueue.put(queue: MapQueue, move job: MapJob) {
-    if job.lane == .Telling { queue.way.ask(!(job.what is .Ahead { .. })) }
+    // It is only asked for while nobody wants anything: whatever comes behind it is wanted, an hour that somebody jumps to above all.
+    queue.way.ask(!(job.what is .Ahead { .. }))
     let sent = match job.lane { .Telling => queue.telling.try_send(move job), .Cards => queue.cards.try_send(move job), .Scripts => queue.scripts.try_send(move job), .Making => queue.making.try_send(move job), .Hours => queue.hours.try_send(move job) }
     match move sent {
         .Ok(_) => {}

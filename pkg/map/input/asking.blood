@@ -114,7 +114,7 @@ fn LiveMap.wants_ticket(own: LiveMap, ticket: u64) -> bool { std.slice.any(own.u
 fn MapLane.job(lane: MapLane, ticket: u64, move what: JobWhat) -> MapJob { MapJob { lane, ticket, what: move what } }
 fn LiveMap.input_job(mut own: LiveMap, asked: AskedFor, question: Question, move what: JobWhat) -> MapJob {
     let ticket = own.ticket_for(asked, .Some(question))
-    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests, opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
+    MapJob { lane: if asked is .Card | .Pointer { .Cards } else { .Telling }, ticket, question: .Some(question), stands: own.rests && !(asked is .Click | .Window(_) && own.ahead_at == .Some(question.shown.at)), opens: asked is .Window(slot) && own.over[0].windows[slot].is_awaited(), what: move what }
 }
 
 /// Who looks at the hour on the screen. None while the layers don't say so.
@@ -197,12 +197,14 @@ fn LiveMap.ask_ahead(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
     if own.ahead_with == .Some(still) {
         let _ = try own.ahead.remove(0)
         own.ahead_with = .None
+        if own.ahead.is_empty() && own.ahead_from == .Some(question.shown.at) { own.ahead_at = own.ahead_from }
         own.is_restless = true
         return .None
     }
     own.ahead_with = .Some(still)
+    if own.ahead.len() == AHEAD_KINDS.len() { own.ahead_from = .Some(question.shown.at) }
     let ticket = own.ticket(.Ahead)
-    .Some(MapJob { stands: true, ..MapLane.Telling.job(ticket, .Ahead { kind: own.ahead[0], at: question.shown.at, seen }) })
+    .Some(MapLane.Telling.job(ticket, .Ahead { kind: own.ahead[0], at: question.shown.at, seen }))
 }
 /// While time plays, the hour that the next picture shows (`map.view.NextHour`). It has a lane of its own, so it waits for nothing and nothing for it. Where the file has left a question of one open the map goes its way without
 /// until it is asked again: each picture builds what it has time for.

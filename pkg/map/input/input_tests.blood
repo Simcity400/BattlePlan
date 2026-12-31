@@ -1211,19 +1211,17 @@ test "passes that the card refused are asked for again with another quality or m
     assert card.holds(.Some(100), SHAPE, still) && !card.holds(.Some(101), SHAPE, still)
 }
 
-test "a window that is written ahead ends for whoever wants its lane, and for the end of the round, and for nobody else" {
+test "a window that is written ahead ends for whatever is asked for behind it, and for the end of the round" {
     let queue = MapQueue.new()
     let at_first = queue.way().is_asked()
     queue.put(MapJob { lane: .Making, ticket: 1, what: .Cursors })
     let for_another_lane = queue.way().is_asked()
-    queue.put(MapJob { lane: .Telling, ticket: 2, what: .Cursors })
-    let for_a_window = queue.way().is_asked()
     let _ = queue.close()
     let other = MapQueue.new()
     other.end_others()
     let for_the_end = other.way().is_asked()
     let _ = other.close()
-    assert !at_first && !for_another_lane && for_a_window && for_the_end
+    assert !at_first && for_another_lane && for_the_end
 }
 
 test "a job that was not begun comes back for the next round, in the order in which it was put in" {
