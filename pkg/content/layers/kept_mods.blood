@@ -161,6 +161,55 @@ fn Mount.to_take_from_copies(mount: Mount) -> Vec<str> needs { content.Reading }
     let .Ok(moved) = try who_moved(layers, others) else { return [] }
     [mount.layers[at].id.clone() for at in moved]
 }
+/// Why provinces may lie elsewhere today than in the campaign, for the list of limitations. By the picture of the provinces, of which the index of each mod has the digest. That another file says something else of a province than then doesn't tell whether it is its colour or its terrain.
+/// None also while nobody has compared: whoever has drawn by then begins anew. Of what a mod said then that nobody noted down `Mount.unknown_provinces` tells.
+pub fn Layers.moved_provinces(layers: Layers) -> Option<str> needs { content.Reading } {
+    let mount: view Mount = layers.mount
+    let others = [at for at in mount.recorded.at if mount.layers[at].is_other_here()]
+    if !mount.is_compared() || others.is_empty() { return .None }
+    let table = std.bytes.of_str("map/definition.csv")
+    let picture = std.bytes.of_str("map/provinces.bmp")
+    let doubts = layers.name_doubts()
+    let is_moved = doubts.files.any({ one => one.path == picture && one.names is .Some(_) })
+    let is_open = doubts.missing is .Some(_) || doubts.files.any({ one => one.path == table || one.path == picture })
+    if !is_moved && !is_open { return .None }
+    // The highest that brings such a file or brought it, by the name that the stack gives it. Whoever moved them has another picture.
+    let own = mount.names_of_places()
+    let named: Vec<Vec<u8>> = [picture.to_vec()]
+    if own.len() == 2 { named.push(own[1].clone()) }
+    if !is_moved {
+        named.push(table.to_vec())
+        if own.len() == 2 { named.push(own[0].clone()) }
+    }
+    let who: Option<u64> = .None
+    for at in others { if mount.layers[at].touches(named) { who = .Some(at) } }
+    let .Some(at) = who else { return .Some(GAME_MAP_CHANGED) }
+    let layer: view Layer = mount.layers[at]
+    .Some(if is_moved && layer.role == .Mod { "The mod ${layer.name()} has changed its map since this campaign was recorded: some provinces may lie elsewhere." } else { layer.open_provinces() })
+}
+priv const GAME_MAP_CHANGED: str = "The game's own map has changed since the recording: provinces may lie elsewhere than in the campaign."
+priv fn Layer.open_provinces(layer: Layer) -> str { if layer.role == .Mod { "The mod ${layer.name()} has changed since the recording: nobody can say whether its provinces lie where they lay in the campaign." } else { GAME_MAP_CHANGED } }
+/// The same of what has changed and brings a map, where nobody noted down what it said then. Reads nothing, and is right also where another mount has compared.
+pub fn Mount.unknown_provinces(mount: Mount) -> Option<str> {
+    for one in mount.compared().changed {
+        for layer in mount.layers {
+            if layer.id != one.id || layer.is_kept || layer.prior is .Some(_) || layer.art_unmounted is .Some(_) { continue }
+            let own: view Inventory = layer.inventory
+            for file in 0..own.count() { if own.is_covered(file) && is_graph(own.lower(file)) { return .Some(layer.open_provinces()) } }
+        }
+    }
+    .None
+}
+/// Installed in another state than the recording's, and read as it is installed.
+priv fn Layer.is_other_here(layer: Layer) -> bool { layer.differs() && !layer.is_kept && layer.art_unmounted is .None }
+/// Whether one of these files is another one than then, or is gone or new, or nobody can say.
+priv fn Layer.touches(layer: Layer, named: [Vec<u8>]) -> bool {
+    named.any({ lower =>
+        let is_there = find_member(layer.inventory, lower) is .Some(_)
+        let .Some(before) = layer.prior else { return is_there }
+        if before.scripts.find_index({ file => content.parser.lower(file.path) == lower }) is .Some(at) { before.scripts[at].changed is .Some(_) } else { is_there }
+    })
+}
 /// What was seen of the installed mods that gave way goes on being watched, or nobody would notice that one of them is the recording's again.
 fn Mount.watch_instead(mut mount: Mount, gave_way: Vec<(str, LayerSource, Option<str>)>, seen: Vec<(str, Witness)>) {
     for (id, source, descriptor) in gave_way { for layer in mut mount.layers { if layer.id == id && layer.is_kept { layer.gave_way = .Some((source.clone(), descriptor.clone())) } } }

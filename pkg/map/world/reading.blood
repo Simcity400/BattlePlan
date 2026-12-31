@@ -107,6 +107,7 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
         // At a very first opening nobody waits for them: `Basis.keep` finds them.
         .Words => if !layers.mount.is_deferred() { layers.mount.find_words() }
         .Provinces => {
+            if facts.moved_provinces() is .Some(line) { out.warnings.push(line) }
             let (ground, geometry) = facts.kept("provinces", "3", { stack => try read_ground(stack) })?
             out.geometry.push(geometry)
             out.ground.push(ground)
