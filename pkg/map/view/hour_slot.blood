@@ -259,7 +259,7 @@ priv fn HourSlot.go_whole(mut slot: HourSlot, source: Source, asked: map.hour.Mo
 /// `hand`: where the playhead is. While time plays the picture may go to an hour just before (`goal_for`).
 fn HourSlot.go_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment, hand: map.hour.Moment, ask: HourAsk, part: map.layers.run.Part) -> Option<map.hour.Moment> needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
     let history: view map.hour.History = source.held.history
-    let changed = slot.pair.shown.follow(history)
+    let (stood, changed) = (slot.pair.shown.moment(), slot.pair.shown.follow(history))
     let awaits = slot.is_held_back || slot.awaits(source.held, slot.every, ask, asked.at.hour)
     if part != .Beside {
         // A step can also unset the columns of the hour we kept. Read back only what the new memory lacks, once for this change, before lending that hour again.
@@ -304,6 +304,8 @@ fn HourSlot.go_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment,
         }
     }
     let .Some(now) = shown else { return .None }
+    // Whole once, or left for another hour, it is no ground alone any more: what another height asks for later comes as ever.
+    if slot.is_ground && (slot.pair.shown.moment() != stood || slot.pair.shown.has(slot.every)) { slot.is_ground = false }
     if slot.awaits_own() {
         let late = slot.late_front.clone()
         late.add(slot.late_beside)
@@ -331,7 +333,6 @@ priv fn HourSlot.take_by_state(mut slot: HourSlot, source: Source, state: Option
     if slot.pair.shown.has(late) || !shelf.has(source.on, now.at) { return }
     let _ = shelf.look(source.on, now.at, false) { kept => slot.pair.shown.finish_by_state(source.on, kept, source.held.history, late) }
 }
-/// Whether columns that the view was asked for only now are still to come: for the hours that follow, and for this one (`lacks_late`).
 /// Whether the shown hour still has nothing but its ground. Asked of the columns, for the picture may have come to a whole hour by another way than the lane's.
 fn HourSlot.has_ground_alone(slot: HourSlot) -> bool { slot.is_ground && !slot.pair.shown.has(slot.every) }
 /// The columns of the first half with those of the names that lie on it: names of another hour would tell of owners that the ground no longer has.
@@ -340,6 +341,7 @@ fn HourSlot.with_names(slot: HourSlot) -> map.hour.Chosen {
     slot.layers.add_chosen_of([.Names, .Labels], mut out)
     out
 }
+/// Whether columns that the view was asked for only now are still to come: for the hours that follow, and for this one (`lacks_late`).
 pub fn HourSlot.awaits_own(slot: HourSlot) -> bool { !slot.late_front.is_nothing() || !slot.late_beside.is_nothing() }
 pub fn HourSlot.lacks_late(slot: HourSlot) -> bool { slot.lacks_stripes() || !slot.late_beside.is_nothing() && !slot.pair.shown.has(slot.late_beside) }
 

@@ -767,7 +767,7 @@ priv fn with_scripts(
     let world = parts.world(with_.basis)
     let given = map.view.MapGiven { world, passes: with_.passes, shaders: with_.shades.store, facts, state: .Some(with_.state) }
     let source = map.view.Source { read_delay_ms: .Some(around.inbox.read_delay_ms), way: .Some(signs.click), ..source_of(hours) }
-    let step = a.next_hours(hours, parts, with_.first.view_of(), given)
+    let step = a.next_hours(hours, parts, with_.first.view_of(), given, signs)
     // While time plays there is always an hour that lacks something, and what holds the hours themselves has its turn between two of those.
     a.own.maps.owes_hours = step is .Some(.Past(_))
     a.own.maps.was_unpacking = step is .Some(.Unpack(_))
@@ -1022,7 +1022,7 @@ fn may_begin_hours(due: map.view.HeldDue, may_hold: bool, is_scrub_moving: bool,
     may_begin(due, may_hold)
 }
 /// The next step of the hours: none before the map has shown a picture, for a round lasts as long as its step. A newer state of the recording comes before all others (`Held.due`).
-priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first: [map.world.Step], given: map.view.MapGiven) -> Option<HoursStep> {
+priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first: [map.world.Step], given: map.view.MapGiven, signs: MapSigns) -> Option<HoursStep> {
     if !a.has_picture_to_keep() || !parts.awaits(first).is_empty() { return .None }
     let wants_steps = a.wants_held_steps()
     if wants_steps {
@@ -1032,6 +1032,8 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     }
     let fills = a.fills_to(hours.line)
     hours.held.fill_at_rest(fills)
+    // As in `begin_hours_step`: as long as nobody has taken what the last step read, the memory names the same one, and it would be read again in every round.
+    if signs.news.len() != 0 || a.has_ground_alone() { return .None }
     if a.newer_ask(hours) is .Some(newer) { return .Some(.Newer(newer)) }
     if !a.own.films.runs.is_empty() || wants_steps && a.goes_on_from(hours.hand.recording.container.revision()) { hours.held.hold_all() }
     if a.own.maps.is_parked && !a.own.maps.is_for_films { return .None }

@@ -1932,6 +1932,42 @@ test "far-altitude jumps read zero columns from disk while near-altitude jumps r
     }
 }
 
+test "the ground of an hour stands alone until that hour is whole once or another one is shown, and no height brings it back" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        write_far_and_near_recording("r")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, far, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let usual = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
+        let (held, first) = Held.at_first_with(on, options, far, CUTOFFS, usual, moment_in(run, run.first))
+        held.holds_around = .Some(200)
+        let _ = held_whole(mut held, on)
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let ask = HourAsk { options, camera: far, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
+        let there = moment_in(run, run.through)
+        // The hand goes on, or the hour that it left the map on becomes whole without the lane.
+        for goes_on in [true, false] {
+            let slot = HourSlot.new(held.history)
+            slot.begin_with(first.clone(), held.history)
+            slot.choose_under(held, ask, CUTOFFS, false)
+            go_to(mut slot.pair, Source { on, held, line }, there.at.hour, .Ok(there), slot.with_names())?
+            slot.is_ground = true
+            assert slot.go_later(Source { on, held, line }, there, there, ask, .Every)? == .Some(there) && slot.has_ground_alone()
+            let next = if goes_on { moment_in(run, run.through - 1) } else { there }
+            if !goes_on { go_to(mut slot.pair, Source { on, held, line }, there.at.hour, .Ok(there), slot.every)? }
+            assert slot.go_later(Source { on, held, line }, next, next, ask, .Every)? == .Some(next) && slot.pair.shown.has(slot.every) && !slot.has_ground_alone()
+            // The wheel turns: near the ground the map asks for columns that this hour hasn't.
+            slot.choose_under(held, HourAsk { camera: at_height(100.0f32), ..ask }, CUTOFFS, false)
+            assert !slot.pair.shown.has(slot.every) && !slot.has_ground_alone()
+        }
+    }
+}
+
 test "promoting a near-only column into far fills it across the whole campaign with zero disk reads at altitude" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
