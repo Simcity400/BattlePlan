@@ -15,6 +15,11 @@ pub struct Supply {
     /// The hubs that stood the last time each country was told, under the start of its key range.
     priv kept: Map<uint.U128, Hubs>
     priv trains: collector.sorties.Part
+    /// For a partial hour, which must include the rows of countries that were not due.
+    priv inventory: Map<uint.U128, record.tables.domains.land.TrainInventoryRow>
+    pub gaps: SupplyGaps
+    /// Row key within its table, to its place in the status report.
+    priv gap_places: Map<(u64, u64), u64>
     priv selection: collector.workers.owners.Selection
     priv prints: collector.workers.owners.Prints
     priv provinces: engine.land.ProvinceMemo
@@ -27,7 +32,8 @@ pub struct Supply {
 }
 pub fn Supply.new() -> Supply {
     Supply {
-        nodes: collector.sorties.Part.new(), kept: Map.new(), trains: collector.sorties.Part.new(), selection: collector.workers.owners.Selection.staggered(0, false), prints: collector.workers.owners.Prints.new(), provinces: engine.land.ProvinceMemo.new()
+        nodes: collector.sorties.Part.new(), kept: Map.new(), trains: collector.sorties.Part.new(), inventory: Map.new(), gaps: SupplyGaps {}, gap_places: Map.new()
+        selection: collector.workers.owners.Selection.staggered(0, false), prints: collector.workers.owners.Prints.new(), provinces: engine.land.ProvinceMemo.new()
         trucks: TruckDemand { withheld_rows: 0, last_hour: .None, last_reason: .None }, owed: [], found: .None, withheld: collector.memory.Withheld.nothing()
     }
 }
@@ -36,7 +42,7 @@ pub fn Supply.new() -> Supply {
 priv struct Errand { game: u64, is_trains: bool, part: u64, parts: u64, is_whole: bool, chosen: Vec<u32>, slots: Vec<u32> }
 priv fn Errand.wants(errand: Errand, country: u32) -> bool { errand.is_whole || (try errand.chosen.binary_search(country)).is_ok() }
 /// What an errand has brought: hubs with their ways, which lie in `paths`, or trains.
-priv struct Load { is_trains: bool, rows: Vec<engine.land.SupplyNodeRow>, paths: Vec<u32>, trains: engine.world.SupplyTrains, failure: Option<str>, withheld: collector.memory.Withheld }
+priv struct Load { is_trains: bool, rows: Vec<engine.land.SupplyNodeRow>, paths: Vec<u32>, trains: engine.world.SupplyTrains, missing: Vec<engine.land.MissingRoute> = [], failure: Option<str>, withheld: collector.memory.Withheld }
 priv fn Load.nothing(is_trains: bool) -> Load { Load { is_trains, rows: [], paths: [], trains: engine.world.SupplyTrains.new(), failure: .None, withheld: collector.memory.Withheld.nothing() } }
 priv fn Load.refused(is_trains: bool, why: str) -> Load {
     let load = Load.nothing(is_trains)
@@ -136,6 +142,7 @@ priv fn read_load(errand: Errand, mut provinces: engine.land.ProvinceMemo) -> Lo
         let paths: Vec<u32> = []
         let report = withheld.reading(.SupplyNodes) { => read_nodes(errand, mut rows, mut paths, mut provinces) }
         if report.outcome is .Unavailable(why) { load.failure = .Some(why.clone()) }
+        load.missing = move report.missing
         load.rows = move rows
         load.paths = move paths
     }
@@ -152,6 +159,36 @@ priv fn read_nodes(errand: Errand, mut rows: Vec<engine.land.SupplyNodeRow>, mut
     engine.land.SupplyNode.walk_part_where(errand.game, errand.part, errand.parts, { country => errand.wants(country) }, mut rows, mut paths, mut provinces)
 }
 
+/// Status is requested less often than the collector reads. Name every affected row once, even
+/// when different entries fail in successive hours. Count repeats and give the last reason.
+@derive(std.Json)
+pub struct SupplyGaps {
+    pub nodes: u64 = 0
+    pub trains: u64 = 0
+    pub last_hour: Option<i32> = .None
+    pub rows: Vec<SupplyGap> = []
+}
+@derive(std.Json)
+pub struct SupplyGap {
+    pub table: str, pub country: u32, pub index: Option<u32>, pub province: Option<u32>
+    pub occurrences: u64, pub last_hour: i32, pub reason: str
+}
+priv fn Supply.note_gap(mut supply: Supply, hour: i32, country: u32, index: Option<u32>, province: Option<u32>, reason: str) {
+    let table: record.tables.Table = if index.is_some() { .SupplyNodes } else { .TrainInventory }
+    let key = if index is .Some(hub) { (country.to_u64() << 32) | hub.to_u64() } else { country.to_u64() }
+    let place = (table.id().to_u64(), key)
+    supply.gaps.last_hour = .Some(hour)
+    if supply.gap_places.lookup(place) is .Some(at) {
+        supply.gaps.rows[at].occurrences += 1
+        supply.gaps.rows[at].last_hour = hour
+        supply.gaps.rows[at].province = province
+        supply.gaps.rows[at].reason = reason.clone()
+    } else {
+        let _ = supply.gap_places.insert(place, supply.gaps.rows.len())
+        supply.gaps.rows.push(SupplyGap { table: table.name(), country, index, province, occurrences: 1, last_hour: hour, reason: reason.clone() })
+    }
+}
+
 /// The rows of the countries whose turn it is. Either table can be unavailable by itself.
 pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: collector.projection.Stretch) -> SupplyTables {
     let read = std.mem.replace(mut supply.found, .None)
@@ -160,19 +197,55 @@ pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: col
     let trains: Vec<record.tables.domains.land.TrainInventoryRow> = []
     let node_failure: Option<str> = .None
     let train_failure: Option<str> = .None
+    let lost_nodes: u32 = 0
+    let lost_trains: u32 = 0
     for load in loads {
         if load.is_trains {
+            lost_trains += load.trains.missing.len().to_u32()
+            for one in load.trains.missing { supply.note_gap(at.hour, one.country, .None, .None, one.why) }
             if train_failure.is_none() { train_failure = load.failure.clone() }
             if train_failure.is_none() { for one in load.trains.rows { trains.push(train_row(one, load.trains)) } }
         } else {
+            lost_nodes += load.missing.len().to_u32()
+            for one in load.missing { supply.note_gap(at.hour, one.country, .Some(one.index), .Some(one.province), one.why) }
             if node_failure.is_none() { node_failure = load.failure.clone() }
         }
     }
+    supply.gaps.nodes += lost_nodes.to_u64()
+    supply.gaps.trains += lost_trains.to_u64()
     let node_covers = supply.nodes.covers<record.tables.domains.land.SupplyNodeRow>(supply.selection)
-    if node_failure.is_none() { node_covers = supply.changed_hubs(loads, move node_covers, mut nodes) }
+    let node_told: collector.projection.Told<record.tables.domains.land.SupplyNodeRow> = if node_failure is .Some(why) {
+        supply.nodes.missed(.SupplyNodes, at, stretch, why)
+    } else if lost_nodes != 0 {
+        // A partial table is a snapshot. Keep the undisturbed countries at their own sample hours,
+        // never an old row of one of today's countries, even one whose last hub was lost.
+        if node_covers is .Some(parts) {
+            for part in parts { let _ = supply.kept.remove(part.first) }
+            for (_, hubs) in supply.kept.entries() { for row in hubs.rows { nodes.push(node_row(row, hubs.paths)) } }
+        }
+        for load in loads { for row in load.rows { nodes.push(node_row(row, load.paths)) } }
+        supply.nodes.forget()
+        supply.kept.clear()
+        collector.projection.whole(.Partial { rows: nodes.len(), unread: lost_nodes }, move nodes)
+    } else {
+        let ranges = supply.changed_hubs(loads, move node_covers, mut nodes)
+        supply.nodes.tell(.SupplyNodes, at, stretch, ranges, move nodes)
+    }
     let train_covers = supply.trains.covers<record.tables.domains.land.TrainInventoryRow>(supply.selection)
-    let node_told = if node_failure is .Some(why) { supply.nodes.missed(.SupplyNodes, at, stretch, why) } else { supply.nodes.tell(.SupplyNodes, at, stretch, node_covers, move nodes) }
-    let train_told = if train_failure is .Some(why) { supply.trains.missed(.TrainInventory, at, stretch, why) } else { supply.trains.tell(.TrainInventory, at, stretch, train_covers, move trains) }
+    if train_covers is .Some(parts) {
+        for part in parts { let _ = supply.inventory.remove(part.first) }
+    } else { supply.inventory.clear() }
+    let train_told: collector.projection.Told<record.tables.domains.land.TrainInventoryRow> = if train_failure is .Some(why) {
+        supply.trains.missed(.TrainInventory, at, stretch, why)
+    } else if lost_trains != 0 {
+        for (_, row) in supply.inventory.entries() { trains.push(row.clone()) }
+        supply.trains.forget()
+        supply.inventory.clear()
+        collector.projection.whole(.Partial { rows: trains.len(), unread: lost_trains }, move trains)
+    } else {
+        for row in trains { supply.inventory.insert(record.rows.Row.key(row), row.clone()) }
+        supply.trains.tell(.TrainInventory, at, stretch, train_covers, move trains)
+    }
     SupplyTables { nodes: move node_told, trains: move train_told }
 }
 pub fn Supply.settled(mut _supply: Supply) { }
@@ -182,6 +255,7 @@ pub fn Supply.forget(mut supply: Supply) {
     supply.nodes.forget()
     supply.kept.clear()
     supply.trains.forget()
+    supply.inventory.clear()
     supply.prints.forget()
     supply.owed.clear()
     supply.found = .None
