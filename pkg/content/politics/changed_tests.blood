@@ -1,7 +1,8 @@
 namespace content.politics
 
 /// A file of a mod for each reader that tells what a definition says, and what is asked of it.
-priv const FILES: [(str, str); 17] = [
+priv const FILES: [(str, str); 19] = [
+    ("common/dynamic_modifiers/a.txt", "made_burden = { made_speed = 1 }"), ("common/map_modes/a.txt", "made_mode = { top = { type = none } }")
     ("common/factions/templates/a.txt", "made_template = { name = THEN }"), ("common/occupation_laws/a.txt", "made_law = { icon = 5 tooltip = tip }"), ("common/scientist_traits/a.txt", "made_trait = { name = N }")
     ("common/combat_tactics.txt", "phases = { } made_tactic = { }"), ("common/military_industrial_organization/organizations/a.txt", "made_firm = { icon = GFX_firm }")
     ("common/military_industrial_organization/policies/a.txt", "made_policy = { name = P icon = GFX_p }"), ("common/unit_leader/a.txt", "leader_traits = { made_one = { } }"), ("common/abilities/a.txt", "ability = { made_push = { icon = GFX_push } }")
@@ -52,6 +53,7 @@ priv fn refused_by(layers: content.layers.Layers) -> Vec<(str, str)> needs { con
     let trait_why = if leaders.traits.get("made_one") is .Some(own) { std.text.join(own.unsupported, "; ") } else { "not there" }
     let region_why = if regions.regions.get_view(7) is .Some(own) { match own.name_key { .Ok(key) => if key == "REGION_7" { "" } else { key.clone() }, .Err(why) => why.clone() } } else { "not there" }
     [
+        ("made_burden", why_not(try content.politics.dynamic_modifiers.read(layers, names)?.find("made_burden"))), ("made_mode", why_not(try content.map.scripted_map_modes.read(layers)?.known.holds("made_mode")))
         ("made_template", why_not(try content.politics.faction_templates.read(layers, names)?.get("made_template"))), ("made_law", why_not(try laws.find("made_law"))), ("kept_law", why_not(try laws.find("kept_law")))
         ("made_trait", why_not(try content.politics.seen(scientists.get("made_trait")?)?.display_key())), ("made_tactic", tactics.tactics[0].unproven.clone() ?? ""), ("made_firm", why_not(try firms.tree("made_firm")))
         ("made_firm", why_not(try organisations.template(b"made_firm"))), ("made_policy", why_not(try organisations.policies.policy(b"made_policy"))), ("made_one", trait_why)
