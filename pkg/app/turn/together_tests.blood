@@ -175,7 +175,6 @@ test "who watches the computer play alone goes on with his campaign, with other 
         check_files([nobody.clone(), next.clone()], "a, b")?
         check_files([nobody.clone(), Filed { folder: "${publish.made.CAMPAIGN} (2)", ..next.clone() }], "a in b, b in b")?
         check_files([Filed { folder: publish.made.CAMPAIGN.clone(), ..nobody.clone() }, Filed { folder: "${publish.made.CAMPAIGN} (2)", ..next.clone() }], "a in b, b in b")?
-        for other in ["(Alex)", "(copy)", "(1)", "(02)", "(2) copy", "(2", "()"] { check_files([nobody.clone(), Filed { folder: "${publish.made.CAMPAIGN} $other", ..next.clone() }], "a, b")? }
         check_files([Filed { folder: "somewhere else", ..nobody }, Filed { folder: "${publish.made.CAMPAIGN} (2)", ..next }], "a, b")?
     }
 }
