@@ -309,7 +309,13 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
             .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested(), is_passing: failure.is_passing() }
         }
         .Ok(edition) => {
-            let Edition { base: fresh, interface } = move edition
+            let Edition { base: fresh, interface, is_in } = move edition
+            if is_in {
+                hand.close()
+                for edit in move interface { edit.close() }
+                for one in move fresh { one.close(shaders) }
+                return .TakenOver
+            }
             if marks is .Some(own) {
                 own.tell(from, std.perf.now_ns(), 0, { => "still map: a hand on the recording, the mount and the basis" })
                 if !fresh.is_empty() { for cost in fresh[0].basis.costs { own.tell(cost.begun, cost.ended, cost.cycles, { => "basis: ${cost.what}" }) } }
@@ -592,10 +598,11 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
     if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .Dir } else { false }
 }
 
-/// Empty where the still map that is there was made of the same.
+/// Empty where the still map that is there was made of the same. `is_in`: it has taken in what was saved, and stays.
 priv linear struct Edition {
     base: Vec<StillBase> = Vec.new_linear()
     interface: Vec<InterfaceEdit> = Vec.new_linear()
+    is_in: bool = false
 }
 priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.file.Recording, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>, stop: content.layers.Stop) -> Edition needs { StillReading } fails { content.Failure } {
     map_folders_ok(ask.places)?
@@ -638,6 +645,16 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
             fail failure.clone()
         }
         let load = load_ask(ask, identity.language, identity.game_version)
+        if had is .Some(own) && own.editing && own.base.key.same_request(key) && own.stage is .Some(stage) {
+            let is_in = take_in_place(own.base.basis, mount, stage) catch { failure => {
+                let _ = mount.close()
+                fail failure
+            } }
+            if is_in {
+                let _ = mount.close()
+                return Edition { is_in: true }
+            }
+        }
         let change: Result<Option<map.world.InterfaceRevision>, content.Failure> = if had is .Some(own) && own.editing && own.base.key.same_request(key) {
             try recorded_revision(own.base.basis, mount, load, stop)
         } else { .Ok(.None) }
