@@ -450,7 +450,7 @@ priv fn scripts_of(given: Given, defines: content.defines_values.Defines, produc
         .None => ()
     }
     // Neither needs the other, and which fails is told in this order.
-    let halves = std.tasks.par_map_dynamic([0u64, 1], 1) { half =>
+    let halves = std.tasks.par_map_dynamic([0u64, 1], content.read_in_a_row(2)) { half =>
         if half == 0 { ScriptsHalf.Facts(try script.triggers.Facts.read_with(given.layers, read_before, given.grounds.rules, dear)) } else {
             let own = script.texts.ReadBefore { defines, names: products.names, states }
             ScriptsHalf.Texts(if given.before.is_sparing { try script.texts.Content.read_sparing(given.layers, own, given.files.language, given.grounds.numeric, given.grounds.rules) } else { try script.texts.Content.read(given.layers, own, given.files.language, given.grounds.numeric, given.grounds.rules) })

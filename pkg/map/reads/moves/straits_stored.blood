@@ -1,6 +1,25 @@
 /// How the rules of canals and straits stood for every country through a session that ended, as bytes that stand in the recording. Most countries share what is told of a rule, so each such story stands there once.
 namespace map.reads.moves
 
+/// All stretches of a run that are known, rising, each as `bytes` gives it.
+pub fn StraitVerdicts.kept(verdicts: StraitVerdicts, run: u32) -> Vec<(i32, i32, Vec<u8>)> {
+    let hours = [(own.first, own.last) for own in verdicts.runs if own.is_whole && own.run == run && own.last >= own.first]
+    hours.sort()
+    let out: Vec<(i32, i32, Vec<u8>)> = []
+    for (first, last) in hours { if verdicts.bytes(run, first, last) is .Some(own) { out.push((first, last, own)) } }
+    out
+}
+pub fn StraitVerdicts.has_run(verdicts: StraitVerdicts, run: u32) -> bool { verdicts.runs.any({ own => own.is_whole && own.run == run && own.last >= own.first }) }
+/// Puts stretches that `kept` gave beside each other again, with or without gaps between them. None: there is none, or they are not of one and the same.
+pub fn StraitVerdicts.beside(parts: [StraitVerdicts]) -> Option<StraitVerdicts> {
+    if parts.is_empty() { return .None }
+    let out = parts[0].clone()
+    for part in parts[1..] {
+        if part.countries != out.countries || part.rules != out.rules { return .None }
+        out.add_runs(part)
+    }
+    .Some(out)
+}
 /// What is known, and in place of what it knows of this run what `other` tells of it: a recording tells of one run at a time, for all countries, and the other runs of the history stay. `countries`: those that somebody looks through,
 /// which `other` has.
 pub fn StraitVerdicts.taking(verdicts: StraitVerdicts, other: StraitVerdicts, run: u32, countries: [u32]) -> StraitVerdicts {
@@ -11,7 +30,16 @@ pub fn StraitVerdicts.taking(verdicts: StraitVerdicts, other: StraitVerdicts, ru
     out.add_runs(other.of_countries(both))
     out
 }
-/// The same for fewer countries, rising, each of which it has.
+/// What is known, and of `other` the stretches of which no hour is known yet. `countries`: those that somebody looks through, which `other` has.
+pub fn StraitVerdicts.adding(verdicts: StraitVerdicts, other: StraitVerdicts, countries: [u32]) -> StraitVerdicts {
+    if verdicts.rules != other.rules || !verdicts.covers(countries) { return other.clone() }
+    let both = [slot for slot in verdicts.countries if other.countries.contains(slot)]
+    let (out, fresh) = (verdicts.of_countries(both), other.of_countries(both))
+    fresh.runs.retain { own => !verdicts.runs.any({ held => held.is_whole && held.run == own.run && held.first <= own.last && own.first <= held.last }) }
+    out.add_runs(fresh)
+    out
+}
+/// The same runs for fewer countries, rising, each of which it has.
 priv fn StraitVerdicts.of_countries(verdicts: StraitVerdicts, countries: Vec<u32>) -> StraitVerdicts {
     let out = verdicts.clone()
     if countries == verdicts.countries { return out }

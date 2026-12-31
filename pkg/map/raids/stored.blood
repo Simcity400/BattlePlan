@@ -2,6 +2,23 @@
 /// keeps a digest of that beside them. Signs are not: a visual mod of whoever looks may bring others, so each is chosen anew when the bytes are read.
 namespace map.raids
 
+/// All stretches of a run that are known, rising, each as `bytes` gives it.
+pub fn RaidMemory.kept(memory: RaidMemory, run: u32) -> Vec<(i32, i32, Vec<u8>)> {
+    let hours = [(own.first, own.last) for own in memory.runs if own.run == run && own.last >= own.first]
+    hours.sort()
+    let out: Vec<(i32, i32, Vec<u8>)> = []
+    for (first, last) in hours { if memory.bytes(run, first, last) is .Some(own) { out.push((first, last, own)) } }
+    out
+}
+/// What is known, and of `other` the stretches of which no hour is known yet: two know the same of an hour.
+pub fn RaidMemory.adding(memory: RaidMemory, other: RaidMemory) -> RaidMemory {
+    let (out, fresh) = (memory.clone(), other.clone())
+    fresh.runs.retain { own => !memory.runs.any({ held => held.run == own.run && held.first <= own.last && own.first <= held.last }) }
+    out.take_in(fresh, RaidMemory.nothing())
+    out
+}
+pub fn RaidMemory.has_run(memory: RaidMemory, run: u32) -> bool { memory.runs.any({ own => own.run == run && own.last >= own.first }) }
+
 /// The hours of a run from its first to its last one. None: they are not all known, or not as one stretch.
 pub fn RaidMemory.bytes(memory: RaidMemory, run: u32, first: i32, last: i32) -> Option<Vec<u8>> {
     let .Some(place) = memory.runs.find_index({ own => own.run == run && own.first == first && own.last == last }) else { return .None }

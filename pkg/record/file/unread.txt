@@ -19,6 +19,7 @@ pkg/map/input/cards_ahead.blood prepare_hour: MapJob.run checks the recording af
 pkg/map/input/jobs.blood JobSeen.rosters MapBench.read_card MapBench.read_window MapBench.write_window read_names: MapJob.run asks the file behind each job and lets go of everything the bench keeps
 pkg/campaign/content/content.blood Files.open_beside: Files.no_pack keeps the reason for names and art and sets Files.is_unread for another opening
 pkg/map/view/held.blood Held.read_past_telling: checks Container.answered before sharing a partial result and at the end, when HeldNews reports any unread step
+pkg/map/view/kept_past.blood Held.load_past: none. It reads the app's own file, and what that can't tell is worked out by the hour
 
 # An answer about one hour or one question. It says itself that it could not be read (Standing.Unreadable, TableRefused.Unread, Answer.unread), and nobody keeps it for longer than that hour.
 pkg/record/hour/read.blood plan plan_near plans_near read read_again read_from read_jobs read_near read_needs read_plans read_whole: Standing.Unreadable of the planes, which holds for this hour alone

@@ -26,6 +26,7 @@ test "installed files are compared behind the first page, and what is told of it
         std.sys.Fs.write("$root/steamapps/common/Game/tweakergui_assets.zip", make_stored_zip([("common/ideas/z.txt", "ideas = { z = 1 }"), ("events/z.txt", "z")]))?
         let (identity, bytes) = recorded_in(root)?
         let mod_file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        let states: Vec<Option<[u8; 32]>> = []
         for (round, text) in [("same", "ideas = { b = 1 }"), ("changed", "ideas = { b = 2 }")] {
             put(mod_file, text)?
             let (at_once, later, memory) = ("$root/cache-$round", "$root/later-$round", Memory.new())
@@ -40,15 +41,16 @@ test "installed files are compared behind the first page, and what is told of it
             // What the readers read is the same before and after it.
             let read = try all_ideas(mount.layers())
             let doubted: Vec<Option<str>> = [mount.names_told()]
-            let early_digest = mount.content_digest()
+            let (early_digest, early_state) = (mount.content_digest(), mount.files_digest())
             let turns = try compared_whole(mount)
             doubted.push(mount.names_told())
             let (told, again) = (comparison_told(mount), try compared_whole(mount))
             let late_digest = mount.content_digest()
+            states.push(mount.files_digest())
             let still = try mount.admit()
             memory.learn(mount)
             let _ = mount.close()
-            assert early_digest is .None && late_digest == digest
+            assert early_digest is .None && late_digest == digest && early_state is .None
             assert before == NOT_COMPARED && !had_read && read? == "ideas = { a = 1 }${text}ideas = { z = 1 }"
             // Of a changed mod nobody has kept the names: those of today stand, and what was read goes on.
             assert told == wanted && turns? >= 2 && again? == 1 && still is .Ok(_) && doubted[0] == .Some(NAMES_OF_TODAY)
@@ -59,6 +61,8 @@ test "installed files are compared behind the first page, and what is told of it
             let _ = next.close()
             assert knew && read_anew == 0 && said == wanted
         }
+        // What was worked out from today's files is known again as long as they are the same, also where they are not the campaign's any more.
+        assert states[0] is .Some(_) && states[1] is .Some(_) && states[0] != states[1]
     }
 }
 test "every reader of the comparison takes a file of any size, and each file is read once" {

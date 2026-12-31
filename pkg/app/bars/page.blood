@@ -98,10 +98,15 @@ pub fn plate_of(given: Given) -> Plate {
     match state.map().state() {
         .Failed { why } => map_failed(state, why)
         .Creating { .. } => opening()
-        _ => if is_opening { opening() } else if is_open { .Nothing } else { .Welcome }
+        _ => if is_opening { opening() } else if is_open { map_or_outside(state) } else { .Welcome }
     }
 }
 fn opening() -> Plate { .Status { box: ui.controls.Status { tone: .Busy, title: OPENING }, retry: .None } }
+/// The map, or what its campaign has where the clock stands outside of it. In the words of a widget.
+priv fn map_or_outside(app: settings.app.App) -> Plate {
+    let .Some(covers) = app.map_outside() else { return .Nothing }
+    .Status { box: ui.controls.Status { tone: .Quiet, title: value.body.OUTSIDE_MESSAGE, reason: .Some("${value.date.format_date_time(covers.first)} – ${value.date.format_date_time(covers.last)}"), says_reason: true }, retry: .None }
+}
 /// The one for the map alone: its own window, or a widget that has it.
 pub fn map_plate(app: settings.app.App, surface: settings.map.MapSurface) -> Plate {
     match app.map_shows(surface) {
@@ -109,7 +114,7 @@ pub fn map_plate(app: settings.app.App, surface: settings.map.MapSurface) -> Pla
         .Nothing => opening()
         .Live => match app.map().state() {
             .Failed { why } => map_failed(app, why)
-            .Ready { .. } => .Nothing
+            .Ready { .. } => map_or_outside(app)
             _ => opening()
         }
     }

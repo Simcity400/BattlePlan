@@ -13,6 +13,8 @@ fn App.follow_head(mut a: App) needs { Drawing } {
     let role = a.state.campaigns().shown_role()
     let place: Option<u64> = if role is .Some(own) { a.place_of(own) } else { .None }
     let hour: i32 = if a.state.sample() is .Some(sample) { sample.hour() } else { 0 }
+    // Beside another campaign the clock goes where this one has nothing. It is played by the same country still, as its nearest hour names it.
+    if a.state.map_outside() is .Some(own) { hour = std.num.clamp(hour, own.first, own.last) }
     let edition: u64 = if place is .Some(at) { a.own.held[at].edition } else { 0 }
     let same_head = a.head.role == role && a.head.edition == edition
     let is_ui_open = a.ui.surfaces.is_any_open(.None) || a.state.location() is .Settings(_) || a.state.frames().state() is .Open { .. }

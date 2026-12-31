@@ -255,7 +255,8 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
         let was_part = place < out.pages.len() && out.pages[place].is_part && out.searches.awaits_rest
         if place < out.pages.len() {
             let held = std.mem.replace(mut out.pages[place].moments, .None)
-            if out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && asks_alike(out.pages[place].ask, question.ask) { moments = move held }
+            // They name rows by where they stand, and in a part, or in another one, these stand elsewhere.
+            if out.pages[place].of_part == number && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && asks_alike(out.pages[place].ask, question.ask) { moments = move held }
         }
         // Its rows are picked among moments for which nothing was lacking.
         let is_whole = was_whole && moments is .Some(_)

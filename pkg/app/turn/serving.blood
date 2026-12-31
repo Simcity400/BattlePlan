@@ -269,7 +269,7 @@ fn App.see(mut a: App, ask: app.agent.Look, inbox: Inbox, still: MapStill) -> ap
     }
     if a.asked.needs_art_frame || a.own.art.is_waiting() || a.ui.bars.waits_for_art() { seen.awaited.push(app.agent.Awaited { title: "Pictures" }) }
     if a.aircraft.list().is_loading { seen.awaited.push(app.agent.Awaited { title: "Aircraft" }) }
-    if a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && (!a.own.maps.live[0].stands().is_whole || a.awaits_maps_beside()) {
+    if a.own.maps.stands() is .Some(stands) && !stands.is_whole || a.lacks_beside_shown() {
         seen.awaited.push(app.agent.Awaited { title: "Map", reason: .Some("some of the map\u{2019}s layers are still being drawn") })
     }
     if a.is_catalogue_drawing() {

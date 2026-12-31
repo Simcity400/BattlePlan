@@ -533,6 +533,29 @@ pub fn Layers.name_doubts(layers: Layers) -> NameDoubts needs { content.Reading 
     layers.asks(if own.is_empty() { .Undoubted([]) } else { .Campaign })
     own
 }
+/// By what these layers are known again at another opening, for whoever keeps in the app's own folder what he worked out from them: the files as they are now, and which names of a mod that changed are in doubt. The latter hangs on what is known of the
+/// mod as it was, and that may be found one day and not the other. None while nobody knows one of them, or where definitions are withheld as a whole.
+pub fn Layers.state_digest(layers: Layers) -> Option<[u8; 32]> {
+    let files = layers.mount.files_digest()?
+    if layers.definition_gap() is .Some(_) { return .None }
+    let key = layers.context_digest()
+    let all: Vec<u8> = []
+    all.push_bytes(files)
+    all.push_bytes(key)
+    if layers.mount.names_withheld is .Some(why) {
+        put_line(mut all, why)
+        let known: Option<NameDoubts> = layers.mount.standing.held.with { mut held => if held.doubts.find_index({ one => one.0 == key }) is .Some(at) { .Some(held.doubts[at].1.clone()) } else { .None } }
+        let .Some(own) = known else { return .None }
+        put_line(mut all, own.missing ?? "")
+        for file in own.files {
+            put_line(mut all, "${display(file.path)} ${file.why} ${file.is_moved}")
+            // No list is another thing than an empty one.
+            if file.names is .Some(names) { for name in names { put_line(mut all, name) } } else { put_line(mut all, "?") }
+        }
+        for (from_, to) in own.targets { put_line(mut all, "$from_ $to") }
+    }
+    .Some(std.crypto.sha256(all))
+}
 /// The names in these folders for which today's definitions do not stand. A doubt elsewhere doesn't count, also for what is kept.
 pub fn Layers.doubts_in(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } {
     let own = layers.doubts_told().catalogue(folders)

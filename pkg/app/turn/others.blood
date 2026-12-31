@@ -19,17 +19,21 @@ namespace app.turn
 /// Which history of which campaign.
 @derive(Eq)
 struct OtherKey { role: settings.campaigns.Role, recording: settings.campaigns.RecordingId, branch: u64 }
-/// What became of it, for the turns: it is read, it is there, or why there is no map of it. `NoRoom`: it gave back all that it held, and is asked again (`Maps.lacks_room`).
+/// What became of it, for the turns: it is read, it is there, or why there is no map of it. `NoRoom`: it gave back all that it held, and is asked again (`Maps.lacks_room`). `Anew`: so it did because a mod of its own still map was saved.
 @derive(Eq)
-enum OtherState { Asked, There, Refused(str), NoRoom }
+enum OtherState { Asked, There, Refused(str), NoRoom, Anew }
 /// `again_from`: when it is asked once more, in seconds of the clock, for one whose file didn't answer. Its words stand until then.
 /// `has_own_still`: `OtherHours.still`, for whoever only sees the turns.
+/// `edition`: of what its keeper had read of its files when it was asked for. One that was refused is asked again when that is another one: whoever breaks a mod by a save mends it by the next, also while the broken one is still being read.
 /// `is_out`: the answer to its asking is still to come, whatever became of it meanwhile. Until then it isn't asked again, and isn't forgotten either: two answers for one campaign would be two of it in memory.
-struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None, is_out: bool = false, has_own_still: bool = false }
+struct OtherSeen { key: OtherKey, state: OtherState, again_from: Option<f64> = .None, is_out: bool = false, has_own_still: bool = false, edition: u64 = 0 }
 /// The still map of a campaign that was played with other files than the shown one. Its parts come one after the other: many at once would leave a tenth more memory lying, and nobody waits for them as for the shown map. Whoever opens the campaign
-/// brings those of its first picture (`read_with_own`), and what a camera needs behind that is a step of its own (`HoursStep.Part`). `number`: no other one has it. `portraits`: as `Maps.portraits`. `is_kept`: what was made of its files is written.
-linear struct OwnStill { base: StillBase, parts: map.world.Parts, events: content.events.LazyEvents, number: u64, portraits: Option<u64> = .None, is_kept: std.sync.Atomic<bool> }
-fn OwnStill.new(move base: StillBase) -> OwnStill { OwnStill { base: move base, parts: map.world.Parts.nothing(), events: content.events.LazyEvents.new(), number: std.perf.now_ns(), is_kept: std.sync.Atomic.new(false) } }
+/// brings those of its first picture (`read_with_own`), and what a camera needs behind that is a step of its own (`HoursStep.Part`). `number`: no other one has it. `portraits`: as `Maps.portraits`. `is_kept`: what was made of its files is written. `is_doubted`: its keeper has read files anew, and somebody has to look whether this map used one of them. `is_outdated`: it did.
+linear struct OwnStill { base: StillBase, parts: map.world.Parts, events: content.events.LazyEvents, number: u64, portraits: Option<u64> = .None, is_kept: std.sync.Atomic<bool>, is_doubted: std.sync.Atomic<bool>, is_outdated: std.sync.Atomic<bool> }
+/// What its reader does for it between the steps of the hours. `Write`: what was made of its files, once nothing is missing.
+@derive(Copy)
+enum OwnWork { Read(map.world.Step), Look, Write }
+fn OwnStill.new(move base: StillBase) -> OwnStill { OwnStill { base: move base, parts: map.world.Parts.nothing(), events: content.events.LazyEvents.new(), number: std.perf.now_ns(), is_kept: std.sync.Atomic.new(false), is_doubted: std.sync.Atomic.new(false), is_outdated: std.sync.Atomic.new(false) } }
 fn OwnStill.close(move own: OwnStill, shaders: shade.Store) needs { wgpu.Gpu } {
     let OwnStill { base, parts, events, .. } = move own
     events.close()
@@ -227,6 +231,12 @@ fn App.other_sample(a: App, role: settings.campaigns.Role, sample: game.time.Sam
 /// What the widgets with maps of other campaigns say: whose map it is, and why there is none where that is so.
 fn App.say_other_maps(a: App, mut said: CutSaid) {
     if !(a.state.page() is .Analytics) { return }
+    // A pinned one still has its hour while the clock stands where the campaign has nothing.
+    if said.widget is .Some(own) {
+        let widget = own.clone()
+        for one in mut widget.beside { if a.state.other_campaign(one.placement) is .None { one.says = .Some(a.own_map_body(one.placement)) } }
+        said.widget = .Some(move widget)
+    }
     for id in a.state.maps_of_others() {
         let .Some(role) = a.state.other_campaign(id) else { continue }
         let own = dash.page.MapBeside { placement: id, says: a.other_says(role), campaign: if a.state.campaigns().shown_in(role) is .Some(_) { .Some(a.name_beside(role, a.state.campaigns().shown_role() ?? role)) } else { .None } }
@@ -274,7 +284,7 @@ priv fn Maps.has_map_of(maps: Maps, key: OtherKey) -> bool {
 }
 fn Maps.is_without_room(maps: Maps, key: OtherKey) -> bool { maps.other_state(key) is .Some(.NoRoom) }
 /// Also where its still map turned out to be unreadable behind its hours.
-fn Maps.is_without_map(maps: Maps, key: OtherKey) -> bool { maps.other_state(key) is .Some(.NoRoom) | .Some(.Refused(_)) }
+fn Maps.is_without_map(maps: Maps, key: OtherKey) -> bool { maps.other_state(key) is .Some(.NoRoom) | .Some(.Refused(_)) | .Some(.Anew) }
 fn Maps.has_own_still(maps: Maps, key: OtherKey) -> bool { maps.others.any({ own => own.has_own_still && own.key == key }) }
 priv const NOT_OPEN: str = "This map\u{2019}s campaign isn\u{2019}t open."
 priv fn App.other_says(a: App, role: settings.campaigns.Role) -> Option<value.body.Body> {
@@ -314,7 +324,7 @@ fn App.has_news_of_others(a: App, still: MapStill, signs: MapSigns) -> bool {
     if signs.other_read.len() != 0 || signs.other_news.len() != 0 || signs.other_newer.len() != 0 || signs.other_parts.len() != 0 { return true }
     let all = still.others
     let wanted = a.wanted_others()
-    for key in wanted { if a.own.maps.other_state(key) is .None || a.own.maps.is_other_due(key, a.clock.now) { return true } }
+    for key in wanted { if a.own.maps.other_state(key) is .None || a.is_other_due(key) { return true } }
     if still.source is .Some(shown) && shown.held.is_put_off() && all is .Some(those) { for own in those[..] { if !own.own.has_let_go { return true } } }
     let .Some(there) = all else { return false }
     if a.own.maps.lacks_room { return true }
@@ -324,7 +334,7 @@ fn App.has_news_of_others(a: App, still: MapStill, signs: MapSigns) -> bool {
             if !a.own.held[at].own.is_empty() && a.own.held[at].edition != own.own.edition { return true }
             if a.clock.now >= own.own.newer_from && own.source.held.may_read_newer() && a.has_newer_other(own.own) { return true }
         }
-        if !a.own.maps.is_other_asked_alike(own.key, own.own.asked) { return true }
+        if own.own.is_outdated() || !a.own.maps.is_other_asked_alike(own.key, own.own.asked) { return true }
     }
     false
 }
@@ -377,10 +387,11 @@ fn App.other_step(mut a: App, still: MapStill, gives_way: bool, wants_steps: boo
             return .Some(HoursDue { whose: .Some(own.key.role), step: .Newer(newer) })
         }
         if !own.own.still.is_empty() && still.signs is .Some(signs) && signs.other_parts.len() == 0 {
-            let part = a.part_of_own_still(own.own)
-            if part is .Some(_) || !own.own.still[0].is_kept.load(.Acquire) && !a.is_hour_moving() {
+            let still_: view OwnStill = own.own.still[0]
+            let work: Option<OwnWork> = if still_.is_doubted.load(.Acquire) { .Some(.Look) } else if a.part_of_own_still(own.own) is .Some(part) { .Some(.Read(part)) } else if !still_.is_kept.load(.Acquire) && !a.is_hour_moving() { .Some(.Write) } else { .None }
+            if work is .Some(due) && !still_.is_outdated.load(.Acquire) {
                 a.own.maps.other_turn += n
-                return .Some(HoursDue { whose: .Some(own.key.role), step: .Part(part) })
+                return .Some(HoursDue { whose: .Some(own.key.role), step: .Part(due) })
             }
         }
         let looks = a.other_looks(own.key, own.source.line)
@@ -405,6 +416,7 @@ priv fn App.part_of_own_still(a: App, own: OtherHours) -> Option<map.world.Step>
     }
     .None
 }
+fn OtherHours.is_outdated(own: OtherHours) -> bool { !own.still.is_empty() && own.still[0].is_outdated.load(.Acquire) }
 fn OtherHours.still_number(own: OtherHours) -> Option<u64> { if own.still.is_empty() { .None } else { .Some(own.still[0].number) } }
 fn OtherHours.world(own: OtherHours, shown: map.world.World) -> map.world.World from { own, shown } { if own.still.is_empty() { shown } else { own.still[0].parts.world(own.still[0].base.basis) } }
 /// What its jobs are done with: where it has a still map of its own, with that one's files and with what the program of its game says.
@@ -449,11 +461,17 @@ fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, in
     signs.is_reading_hours.store(false, .Release)
     inbox.wake()
 }
-/// None: what is made for the next opening lies in memory until it is written, and with it the picture of the provinces as somebody has taken it apart.
-priv fn read_own_part(wanted: Option<map.world.Step>, own: OtherStill, signs: MapSigns) needs { map.world.Loading, std.tasks.Tasks } {
-    let .Some(step) = wanted else {
-        let _ = own.files.load.basis.mount.keep_made()
-        own.own.still[0].is_kept.store(true, .Release)
+priv fn read_own_part(work: OwnWork, own: OtherStill, signs: MapSigns) needs { map.world.Loading, std.tasks.Tasks } {
+    let (still, mount): (view OwnStill, view content.layers.Mount) = (own.own.still[0], own.files.load.basis.mount)
+    let .Read(step) = work else {
+        if work is .Look {
+            still.is_doubted.store(false, .Release)
+            if mount.has_changed() || mount.mod_edited(mount.mod_folders()) { still.is_outdated.store(true, .Release) }
+            return
+        }
+        // It lies in memory until then, and with it the picture of the provinces as somebody has taken it apart.
+        let _ = mount.keep_made()
+        still.is_kept.store(true, .Release)
         return
     }
     let raw = std.sync.Channel.unbounded<map.world.Arrival>()
@@ -530,6 +548,13 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
         }
         a.clock.is_due = true
     }
+    for at in 0..others.len() {
+        if others[at].is_outdated() && a.own.maps.other_state(others[at].key) is .Some(.There) {
+            a.own.maps.note_other(others[at].key, .Anew)
+            a.own.maps.others[a.own.maps.others.len() - 1].again_from = .Some(a.clock.now)
+            a.clock.is_due = true
+        }
+    }
     let before = std.mem.replace(mut others, Vec.new_linear())
     for one in move before {
         let is_without = a.own.maps.is_without_map(one.key)
@@ -563,14 +588,16 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
         others[at].hours.held.ask_own(reads)
     }
     for key in wanted {
-        let is_again = a.own.maps.is_other_due(key, a.clock.now)
+        let is_again = a.is_other_due(key)
         if a.own.maps.other_state(key) is .Some(_) && !is_again { continue }
+        // Its maps leave in the next turn, and what they stand on behind them.
+        if a.own.maps.is_without_map(key) && a.own.maps.has_map_of(key) { continue }
         let .Some(ask) = a.other_ask(key) else { continue }
         if !a.has_room_for_one_more() {
             a.goes_without(key)
             continue
         }
-        begin_asking(mut a.own.maps.others, key)
+        begin_asking(mut a.own.maps.others, key, a.edition_of(key))
         let _ = signs.other_asks.send(OtherAsk { key: key.clone(), ask, base: with_.base.key.clone(), room: a.room_for_own_still() })
     }
 }
@@ -589,7 +616,8 @@ priv fn App.take_own_part(mut a: App, mut others: Vec<OtherHours>, move one: (Ot
     if a.own.screen.is_empty() { return part.discard() }
     others[at].still[0].is_kept.store(false, .Release)
     others[at].still[0].parts.arrive(mut a.own.screen[0].card, move part) catch {
-        content.Failure { why, .. } => a.own.maps.note_other(key, .Refused(why))
+        // A file that was saved since the map was read isn't unreadable.
+        content.Failure { why, .. } => if others[at].still[0].base.basis.mount.has_changed() { others[at].still[0].is_outdated.store(true, .Release) } else { a.own.maps.note_other(key, .Refused(why)) }
         wgpu.CardFault { why, lost } => if lost { a.card_is_lost(why) } else { a.own.maps.note_other(key, .Refused(why)) }
     }
 }
@@ -626,14 +654,15 @@ priv fn App.teach_own_still(mut a: App, mut own: OtherHours, mut left: Vec<map.i
     }
 }
 /// It is out from here on. One whose file didn't answer keeps its words meanwhile.
-fn begin_asking(mut others: Vec<OtherSeen>, key: OtherKey) {
+fn begin_asking(mut others: Vec<OtherSeen>, key: OtherKey, edition: u64) {
     let state: OtherState = .Asked
     for own in others { if own.key == key && own.state is .Refused(_) { state = own.state.clone() } }
     others.retain({ own => own.key != key })
-    others.push(OtherSeen { key: key.clone(), state, is_out: true })
+    others.push(OtherSeen { key: key.clone(), state, is_out: true, edition })
 }
-fn Maps.is_other_due(maps: Maps, key: OtherKey, now: f64) -> bool { maps.others.any({ own => own.key == key && own.is_due(now) }) }
-fn OtherSeen.is_due(own: OtherSeen, now: f64) -> bool { !own.is_out && own.again_from is .Some(from) && now >= from }
+fn App.edition_of(a: App, key: OtherKey) -> u64 { if a.place_of(key.role) is .Some(at) { a.own.held[at].edition } else { 0 } }
+fn App.is_other_due(a: App, key: OtherKey) -> bool { a.own.maps.others.any({ own => own.key == key && own.is_due(a.clock.now, a.edition_of(key)) }) }
+fn OtherSeen.is_due(own: OtherSeen, now: f64, edition: u64) -> bool { !own.is_out && (own.again_from is .Some(from) && now >= from || own.state is .Refused(_) && own.edition != edition) }
 /// How long until one of them is asked again.
 fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
     let out: Option<f64> = .None
@@ -642,8 +671,10 @@ fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
 }
 fn let_go_hours(mut hours: StillHours) -> map.view.HeldBefore { hours.held.let_go(hours.hand.recording) }
 fn Maps.note_other(mut maps: Maps, key: OtherKey, state: OtherState) {
+    let edition: u64 = 0
+    for own in maps.others { if own.key == key { edition = own.edition } }
     maps.others.retain({ own => own.key != key })
-    maps.others.push(OtherSeen { key: key.clone(), state: state.clone() })
+    maps.others.push(OtherSeen { key: key.clone(), state: state.clone(), edition })
 }
 priv fn App.take_newer_other(mut a: App, shown: map.view.Held, mut others: Vec<OtherHours>, move one: (OtherKey, NewerHours)) needs { Drawing } {
     let (key, newer) = move one
@@ -674,6 +705,7 @@ priv fn App.take_other_content(mut a: App, mut own: OtherHours) {
     for one in move before { one.close() }
     own.contents.push_linear(a.own.held[at].own[0].share())
     own.edition = a.own.held[at].edition
+    if !own.still.is_empty() { own.still[0].is_doubted.store(true, .Release) }
 }
 /// With what its hours are read: at the date of the page, for the camera of the first of its maps.
 priv fn App.other_ask(mut a: App, key: OtherKey) -> Option<StillAsk> needs { Drawing } {

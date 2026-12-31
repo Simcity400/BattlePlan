@@ -23,17 +23,30 @@ test "a campaign from before an update shares the still map, and one with anothe
 test "another campaign is never asked for a second time before its answer is there" {
     let key = OtherKey { role: settings.campaigns.Role { number: 2 }, recording: settings.campaigns.RecordingId { text: "one" }, branch: 0 }
     let others: Vec<OtherSeen> = []
-    begin_asking(mut others, key)
+    begin_asking(mut others, key, 1)
     // Memory ran short while a slow drive was read, there is room again, and the time to ask once more has come.
     others[0].state = .NoRoom
     others[0].again_from = .Some(1.0)
-    assert !others[0].is_due(5.0)
+    assert !others[0].is_due(5.0, 1)
     others[0].is_out = false
-    assert !others[0].is_due(0.5) && others[0].is_due(5.0)
-    begin_asking(mut others, key)
-    assert others.len() == 1 && others[0].state == .Asked && others[0].is_out && !others[0].is_due(9.0)
+    assert !others[0].is_due(0.5, 1) && others[0].is_due(5.0, 1)
+    begin_asking(mut others, key, 1)
+    assert others.len() == 1 && others[0].state == .Asked && others[0].is_out && !others[0].is_due(9.0, 1)
     // One whose file didn't answer says so until it does.
     others[0] = OtherSeen { key: key.clone(), state: .Refused("away"), again_from: .Some(1.0) }
-    begin_asking(mut others, key)
-    assert others.len() == 1 && others[0].state == .Refused("away") && !others[0].is_due(9.0)
+    begin_asking(mut others, key, 1)
+    assert others.len() == 1 && others[0].state == .Refused("away") && !others[0].is_due(9.0, 1)
+}
+
+test "a campaign whose map was refused is asked for again when its files were read anew, also when that was while it was read" {
+    let key = OtherKey { role: settings.campaigns.Role { number: 2 }, recording: settings.campaigns.RecordingId { text: "one" }, branch: 0 }
+    let others: Vec<OtherSeen> = []
+    begin_asking(mut others, key, 4)
+    // The mod is mended before the broken one has been read.
+    assert !others[0].is_due(9.0, 5)
+    others[0] = OtherSeen { state: .Refused("broken"), is_out: false, ..others[0].clone() }
+    assert !others[0].is_due(9.0, 4) && others[0].is_due(9.0, 5)
+    begin_asking(mut others, key, 5)
+    others[0].is_out = false
+    assert others[0].state == .Refused("broken") && !others[0].is_due(9.0, 5) && others[0].is_due(9.0, 6)
 }

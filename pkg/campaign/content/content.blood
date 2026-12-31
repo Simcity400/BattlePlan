@@ -519,7 +519,7 @@ pub fn Files.settle(files: Files, stop: content.layers.Stop) -> bool needs { Rea
         .Find => {
             // Before the search in the program, which takes longer: whoever closes the app now doesn't read all of the game once more the next time.
             mount.flush_unsaved()
-            mount.find_words()
+            if mount.has_room_to_keep() { mount.find_words() }
             .Keep
         }
         .Keep => {

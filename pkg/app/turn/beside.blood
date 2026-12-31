@@ -110,7 +110,7 @@ fn App.box_beside(a: App, id: settings.pages.PlacementId, surface: settings.app.
         let there = a.other_sample(role, shown)?
         shift = there.1
         there.0
-    } else { shown }
+    } else if a.outside_in(id) is .Some(_) { return .None } else { shown }
     let box = a.boxed(.Tile, spot.picture, own_sample, is_free && (focus == surface || focus == .Widget(id)), stands is .None)?
     .Some(MapBox { shift, ..box })
 }
@@ -440,9 +440,11 @@ fn Maps.beside_stands(maps: Maps, id: settings.pages.PlacementId) -> Option<map.
 }
 /// Whether one of them in sight still lacks something, or isn't open yet.
 fn App.awaits_maps_beside(a: App) -> bool { a.own.maps.is_wanted() && (a.own.maps.lacks_beside() || a.own.maps.is_opening || a.map_beside_to_open() is .Some(_) || a.awaits_others()) }
+/// The same for whoever waits for all of the screen: beside the shown campaign's map, or where that one has no place, as on a page without it and while the clock stands outside of its campaign.
+fn App.lacks_beside_shown(a: App) -> bool { (a.own.maps.box is .Some(_) || a.own.maps.has_other_picture() || a.state.map_place() is .None || a.state.map_outside() is .Some(_)) && a.awaits_maps_beside() }
 /// The same in words, for whoever waited in vain.
 fn App.lack_beside(a: App) -> Option<str> {
-    if !a.awaits_maps_beside() { return .None }
+    if !a.lacks_beside_shown() { return .None }
     for at in 0..a.own.maps.beside.len() {
         if a.own.maps.beside[at].box is .None { continue }
         let number = a.own.maps.beside[at].id.number

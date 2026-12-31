@@ -353,6 +353,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
         }
         move pending
     }
+    let is_of_save = still.revision_for == .Some(signs.load)
     still.revision_for = .None
     let windows = std.mem.replace(mut still.revision_windows, .None)
     match move read.try_recv() {
@@ -413,15 +414,14 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
                 if !a.exits && a.wants_load(signs.load) {
                     if start.is_some() || ask.source is .Recorded(_, _) { a.own.maps.start_flags = move flags }
                     if start is .Some(info) { let _ = a.act(.Start(.Read(info.clone()))) }
+                    // A save read into the map that stands goes on without a load.
+                    a.own.maps.is_unvouched = !is_of_save && still.base[0].basis.mount.untold() is .Some(_)
                     ran_parts = a.rounds(around, shades, still.base, passes, still.lookups, mut still.parts, mut still.benches, mut still.left, mut still.notes, mut own, signs, still.revisions)
                     if signs.has_revision.load(.Acquire) && a.wants_load(signs.load) {
-                        if a.own.maps.stands() is .Some(now) && !a.own.maps.wanted.is_empty() { a.own.maps.wanted[0].kept.place = now.drawn_from }
-                        a.own.maps.load += 1
+                        a.own.maps.read_again()
                         still.revision_for = .Some(a.own.maps.load)
                         // Before `close_live`.
                         if !a.own.maps.live.is_empty() { still.revision_windows = .Some(a.own.maps.live[0].open_windows()) }
-                        a.own.maps.replacing = still.revision_for
-                        a.own.maps.file_from = .None
                     } else {
                         while move still.revisions.try_recv() is .Ok(old) { old.discard(shades.store) }
                     }
@@ -656,9 +656,9 @@ struct RoundGiven { base: view StillBase, basis: view map.world.Basis, load: map
 /// Whose hours: those of the shown campaign, or of another one.
 struct HoursDue { whose: Option<settings.campaigns.Role> = .None, step: HoursStep }
 /// What of the hours is read in this round.
-/// `Part`: of a still map of its own, for another campaign alone. None: what was made of its files is written down, for nothing is missing.
+/// `Part`: for the still map of its own that another campaign has (others.blood).
 /// `Unpack`: the state of the shown hour is made (`StateShelf.unpack`), so that whatever is clicked or pointed at next finds its rows there.
-enum HoursStep { Newer(NewerAsk), Hold(map.view.HoldStep), Past(PastDue), Unpack(record.file.RunHour), Part(Option<map.world.Step>) }
+enum HoursStep { Newer(NewerAsk), Hold(map.view.HoldStep), Past(PastDue), Unpack(record.file.RunHour), Part(OwnWork) }
 /// Somebody looks at this hour, and through these countries.
 struct PastDue { at: record.file.RunHour, countries: Vec<u32>, moves: map.view.PastMoves, speed: f64, asked_at: Option<record.file.RunHour> = .None }
 fn PastDue.ask(due: PastDue, given: map.view.MapGiven, line: record.hour.Line) -> map.view.PastAsk from { due, given, line } { map.view.PastAsk { world: .Some(given.world), facts: given.facts, countries: due.countries, line: .Some(line), at: .Some(due.at), moves: due.moves, speed: due.speed, state: given.state, asked_at: due.asked_at } }
@@ -1050,10 +1050,19 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     let unpacks: Option<record.file.RunHour> = if hours.held.is_passing() { .None } else { a.unpacks_at(given, source, looks) }
     if unpacks is .Some(at) && !a.own.maps.was_unpacking { return .Some(.Unpack(at)) }
     let due = hours.held.due(source.on, asks, a.own.maps.owes_hours && a.may_hold_hours() && wants_steps)
-    let .Some(due) = due else { return if unpacks is .Some(at) { .Some(.Unpack(at)) } else { .None } }
+    let .Some(due) = due else {
+        if unpacks is .Some(at) { return .Some(.Unpack(at)) }
+        return if keeps_at_rest(source, looks, given, fills is .Some(_)) is .Some(own) { .Some(.Past(own)) } else { .None }
+    }
     if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps || unpacks is .None && fills is .Some(_)) { return if unpacks is .Some(at) { .Some(.Unpack(at)) } else { .None } }
     if due is .Step(_) { hours.held.orders() }
     .Some(match due { .Past(place) => .Past(PastDue { asked_at: .Some(hours.held.hand_hour()), ..looks[place].clone() }), .Step(step) => .Hold(step) })
+}
+/// The last thing that a rest does (`App.fills_to`): what looking at an older recording has worked out is written, so that the next opening has it (`map.view.Held.owes_keeping`). Nothing is worked out for it.
+fn keeps_at_rest(source: map.view.Source, looks: [PastDue], given: map.view.MapGiven, rests: bool) -> Option<PastDue> {
+    if !rests || looks.is_empty() { return .None }
+    let .Some(run) = source.held.owes_keeping(source.on, given.world) else { return .None }
+    .Some(PastDue { at: record.file.RunHour { run, ..looks[0].at }, moves: .Keeps, ..looks[0].clone() })
 }
 /// Whether time plays and the map hasn't taken its first step: somebody makes the hour for it. Whatever is read for other hours, or found out of those before, waits until then, or the user has pressed Play and sees nothing happen for twice as long.
 fn App.is_play_beginning(a: App) -> bool { a.is_playing() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && a.own.maps.live[0].is_at_first_hour() }
@@ -1087,7 +1096,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     if a.is_play_beginning() { return }
     let looks = a.hours_looked_at(source.line)
     let asks: Vec<map.view.PastAsk> = [own.ask(lent.given, source.line) for own in looks]
-    // THE ORDER OF ALL THAT IS DONE AT REST, one step at a time: the state of the hour on the screen, by turns with what else that hour lacks; then the hours that the next seconds of a play need.
+    // THE ORDER OF ALL THAT IS DONE AT REST, one step at a time: the state of the hour on the screen, by turns with what else that hour lacks; then the hours that the next seconds of a play need; and last a file is written with what looking has worked out.
     // Not while something has come that waits for the round to end: it can't end as long as a step is under way, and the next piece would begin each time that it tries.
     let unpacks: Option<record.file.RunHour> = if is_passing || a.has_news_for_still(still, signs) { .None } else { a.unpacks_at(lent.given, source, looks) }
     let was_unpacking = a.own.maps.was_unpacking
@@ -1116,7 +1125,12 @@ priv fn App.begin_due_step(mut a: App, still: MapStill, signs: MapSigns, steps: 
     if !a.own.maps.was_other_step && a.begin_other_step(still, signs, steps, gives_way, wants_steps) { return true }
     a.own.maps.was_other_step = false
     let .Some(due) = source.held.due_now(source.on, asks, gives_way, a.own.maps.owes_hours && wants_steps) else {
-        return a.begin_other_step(still, signs, steps, gives_way, wants_steps)
+        if a.begin_other_step(still, signs, steps, gives_way, wants_steps) { return true }
+        let .Some(lent) = still.lent else { return false }
+        let .Some(own) = keeps_at_rest(source, looks, lent.given, is_filled) else { return false }
+        signs.begin_reading()
+        let _ = steps.send(HoursDue { step: .Past(own) })
+        return true
     }
     if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps || is_filled) { return false }
     a.own.maps.owes_hours = due is .Past(_)
