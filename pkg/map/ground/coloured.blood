@@ -4,6 +4,14 @@ namespace map.ground
 
 /// Texels for each pixel where the picture shows the ground nearest. The more there are, the nearer to its own place a pixel finds a texel, and the less the ground is softer or flickers more than shaded in place.
 priv const FINENESS: f32 = 2.5
+/// The same near the ground, where the layers are two.
+priv const FINENESS_NEAR: f32 = 2.0
+/// Through a camera that looks far ahead the layers reach over much ground that is small in the picture. They have at most so many texels for each pixel of it, all in all: then the nearest ground, which is large there, has fewer.
+priv const MOST_NEAR: f32 = 4.8
+/// A pixel that holds so many times the texels that it would hold in the middle of the picture on flat ground is shaded in place.
+priv const SEEN_FROM_EDGE: f32 = 1.35
+/// What the sun gives to the ground: no pixel shows it, but as much of it as a shadow takes away.
+const SUN_FORMAT: wgpu.TextureFormat = .Rg11B10Ufloat
 /// And never fewer than so many for each pixel of the map: from high above coasts and borders, which the game has by its pixels, would run together.
 priv const FOR_A_PLACE: f32 = 1.0
 /// Texels around what is seen, for the texels beside a place.
@@ -35,8 +43,12 @@ const COLOURED_LAND: [Shown; 16] = [
 
 /// Between two texels the card goes over along the whole way. A pixel shaded in place asks at one point, so borders and coasts would be softer looked up: they go over on the middle part of the way, this many times shorter.
 priv const NARROWER: str = "4.0f"
+/// Near the ground there are more or fewer texels for a pixel, and the step is the same share of a pixel: a texel is so many times as wide where one pixel has one of them. A softer step is softer to see, a harder one flickers.
+priv const NARROWER_NEAR: f32 = 5.2
+/// Where a pixel finds its place in the layers.
+fn finds_place(narrower: str) -> str { "float2 bpTexel = Input.prepos.xz * bpPlace.xy + bpPlace.zw - 0.5f;\nfloat2 bpWhole = floor( bpTexel );\nfloat2 bpAt = ( bpWhole + saturate( ( bpTexel - bpWhole - 0.5f ) * $narrower + 0.5f ) + 0.5f ) * bpSides.zw;\n" }
 /// The pixel stage of land that looks its place up.
-const LOOKS_UP: str = "float4 main( VS_OUTPUT_TERRAIN Input ) : PDX_COLOR\n{\nfloat2 bpTexel = Input.prepos.xz * bpPlace.xy + bpPlace.zw - 0.5f;\nfloat2 bpWhole = floor( bpTexel );\nfloat2 bpAt = ( bpWhole + saturate( ( bpTexel - bpWhole - 0.5f ) * $NARROWER + 0.5f ) + 0.5f ) * bpSides.zw;\nreturn tex2Dlod( TerrainDiffuse, float4( bpAt, 0.0f, 0.0f ) );\n}\n"
+fn looks_up() -> str { "float4 main( VS_OUTPUT_TERRAIN Input ) : PDX_COLOR\n{\n${finds_place(NARROWER)}return tex2Dlod( TerrainDiffuse, float4( bpAt, 0.0f, 0.0f ) );\n}\n" }
 
 /// The shader takes the coarser or finer version of the ground's pictures by how much of the ground a pixel holds, and where two kinds of ground meet these differ in tone. The layers have more texels than the picture has pixels, so by place every look that finds its version by itself is told by how many steps, to take the one that the picture has: those of the ground here, those of mud, snow and borders in the line ahead of the code.
 priv const VERSION: str = "mipmapLevel( vTileRepeat ) - 0.5f"
@@ -46,6 +58,9 @@ const FINER_BLOCK: (u32, str) = (3, "float4 bpFiner;")
 fn colouring_by_place(text: str) -> Option<str> {
     if std.text.contains(text, VERSION) { .Some(std.text.replace(text, VERSION, VERSION_OF_PICTURE)) } else { .None }
 }
+/// Near the ground the sun is kept apart, and what follows on the light is laid over it (`RestedLand`).
+fn apart_by_place(text: str) -> Option<str> { colouring_by_place(apart(text)?) }
+fn near_by_place(text: str) -> Option<str> { together_by_place(text, finds_place("bpSides.y")) }
 /// Where the layers lie: what a place of the map is multiplied with to have its texel, and what is added to that; then how many texels the layer has, and one through that.
 const PLACE_BLOCK: (u32, str) = (3, "float4 bpPlace;\nfloat4 bpSides;")
 
@@ -83,6 +98,8 @@ fn Region.grow(own: Region, wanted: Region, room: i64, mut out: Vec<Region>) -> 
 priv struct Fill { frame: u32, copy: u32, cut: [u32; 4], piece: [f32; 4] }
 
 pub struct ColouredGround {
+    /// It serves where shadows and the fog of war lie on the land, and holds what the sun gives to the ground in a second layer. The other one serves above that and holds finished colours.
+    near: bool
     into: LandShown
     out: LandShown
     /// The same, laid over other land by a share.
@@ -99,6 +116,8 @@ pub struct ColouredGround {
     scale: f32 = 0.0
     /// And for a pixel of the picture where the ground is nearest, as a power of two.
     finer: f32 = 0.0
+    /// How many for a pixel of the picture where the ground is nearest.
+    dense: f32 = 1.0
     has: Region = Region {}
     wanted: Region = Region {}
     fills: Vec<Fill> = []
@@ -122,6 +141,7 @@ pub struct ColouredGround {
     why: str = ""
     /// Goes to the view with it. None where that can't be had.
     rested: Vec<RestedLand> = []
+    others: Vec<ColouredGround> = []
     /// How high it stood when the colours were made.
     made_at: f32 = 0.0
     /// How high the eye stood in the picture before: while that changes the colours of borders and snow do, and nothing is begun.
@@ -131,11 +151,11 @@ pub struct ColouredGround {
 }
 
 /// Opens it for a view of the game's own simple land shader. It fails for any other: the detailed one has a shine that follows the eye, and what another file asks for nobody has looked at.
-priv fn open_coloured(ground: Ground, relief: map.world.Relief, opening: Opening) -> ColouredGround needs { map.world.Loading } fails { shade.ShaderFault } {
+priv fn open_coloured(ground: Ground, relief: map.world.Relief, opening: Opening, near: bool) -> ColouredGround needs { map.world.Loading } fails { shade.ShaderFault } {
     if opening.quality.high_shaders { fail shade.ShaderFault { why: "the detailed land shader has a shine that follows the eye" } }
     if !ground.land.is_checked(land_technique(false)) { fail shade.ShaderFault { why: "this land shader is not the game's own" } }
     let made: Vec<LandShown> = []
-    for which in [LandPass.Colouring, LandPass.LookingUp, LandPass.LookingOver] {
+    for which in if near { [LandPass.ColouringNear, LandPass.LookingUpNear, LandPass.LookingOverNear] } else { [LandPass.Colouring, LandPass.LookingUp, LandPass.LookingOver] } {
         match move (try made_land(relief, opening.making(), ground.land, which)) {
             .Ok(own) => made.push(own.shown)
             .Err(fault) => {
@@ -146,9 +166,7 @@ priv fn open_coloured(ground: Ground, relief: map.world.Relief, opening: Opening
     }
     let (over, out) = (made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } }, made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } })
     let into = made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } }
-    let own = ColouredGround { into, out, over, land: Land.new(ground.map, .None) }
-    if move (try open_rested(ground, relief, opening)) is .Ok(rested) { own.rested.push(rested) }
-    own
+    ColouredGround { near, into, out, over, land: Land.new(ground.map, .None) }
 }
 
 fn ColouredGround.release(mut own: ColouredGround) needs { wgpu.Gpu } {
@@ -161,6 +179,7 @@ fn ColouredGround.release(mut own: ColouredGround) needs { wgpu.Gpu } {
     own.land.release()
     own.drop_layers()
     for rested in mut own.rested { rested.release() }
+    for other in mut own.others { other.release() }
 }
 priv fn ColouredGround.drop_layers(mut own: ColouredGround) needs { wgpu.Gpu } {
     own.out.tied.untie()
@@ -190,7 +209,7 @@ priv fn is_level(height: f32, before: f32) -> bool { (height - before).abs() <= 
 /// The first two rows of `PLACE_BLOCK` for a copy of the map.
 fn ColouredGround.place_in(own: ColouredGround, copy: f32) -> [f32; 8] {
     let (wide, high) = (std.num.max(own.side[0], 1).to_f32(), std.num.max(own.side[1], 1).to_f32())
-    [own.scale, -own.scale, copy * own.scale, 0.0f32, wide, high, 1.0f32 / wide, 1.0f32 / high]
+    [own.scale, -own.scale, copy * own.scale, 0.0f32, if own.near { SEEN_FROM_EDGE * own.finer.exp2() } else { wide }, if own.near { NARROWER_NEAR / own.dense } else { high }, 1.0f32 / wide, 1.0f32 / high]
 }
 
 /// The numbers of the picture that the colours of a place are made with.
@@ -207,7 +226,7 @@ fn put_colour_reads(shown: LandShown, constants: map.base.Constants, mut out: Ve
 }
 
 /// Finds what of the ground has to be shaded for this picture. Whether commands that were finished ahead no longer fit.
-fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f32, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f32, has_rest: bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let was_busy = !own.fills.is_empty()
     own.fills.clear()
     let (seen, first) = (given.seen, constants.frame(0))
@@ -219,7 +238,7 @@ fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f
     if own.stood == 1 { own.has_moved = was_moving && own.is_whole() }
     own.camera = .Some((seen.camera, seen.size))
     own.quiet = std.num.min(own.quiet + 1, 2)
-    if own.pauses || own.stood == STAYS_READY && !own.is_whole() || !stays_level || seen.camera.is_free() || seen.shadows is .Some(_) || constants.number(first, map.base.FOG_FADE) != 0.0f32 {
+    if own.pauses || own.stood == STAYS_READY && !own.is_whole() || !stays_level || seen.camera.is_free() || own.near != (seen.shadows is .Some(_) || constants.number(first, map.base.FOG_FADE) != 0.0f32) {
         own.lose("the camera or the fog")
         own.idle = std.num.min(own.idle + 1, GIVES_BACK)
         if own.idle < GIVES_BACK || own.layers.is_empty() { return was_busy }
@@ -248,8 +267,12 @@ fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f
         own.made_at = height
         std.mem.swap(mut own.now, mut own.held)
         own.has = Region {}
-        own.scale = (FINENESS * seen.size[0].to_f32() / piece.nearest()).max(FOR_A_PLACE)
-        own.finer = (own.scale * piece.nearest() / seen.size[0].to_f32()).log2()
+        own.scale = ((if own.near { FINENESS_NEAR } else { FINENESS }) * seen.size[0].to_f32() / piece.nearest()).max(FOR_A_PLACE)
+        if own.near { own.scale = own.scale.min((MOST_NEAR * seen.size[0].to_f32() * seen.size[1].to_f32() / ((ends[2] - ends[0]) * (ends[3] - ends[1]))).sqrt()) }
+        // Near the ground the far edge shows much more of it than the near one, and a pixel is longer than it is wide there: the version is that of the middle.
+        own.dense = own.scale * piece.nearest() / seen.size[0].to_f32()
+        let wide = own.scale * (if own.near { (piece.nearest() * piece.farthest()).sqrt() } else { piece.nearest() }) / seen.size[0].to_f32()
+        own.finer = (if own.near { (wide * wide.max(own.scale * (ends[3] - ends[1]) / seen.size[1].to_f32())).sqrt() } else { wide }).log2()
     }
     let scale = own.scale
     own.wanted = Region { west: (ends[0] * scale).floor().to_i64() - RIM, north: (-ends[3] * scale).floor().to_i64() - RIM, east: (ends[2] * scale).ceil().to_i64() + RIM, south: (-ends[1] * scale).ceil().to_i64() + RIM }
@@ -259,7 +282,8 @@ fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f
         return was_busy || changed
     }
     own.is_lost = false
-    own.waits = given.plays_fast && scale > PAYS_IN_PLAY
+    // Near the ground the land costs next to nothing only once it lies there by its pixels (`RestedLand`).
+    own.waits = given.plays_fast && scale > PAYS_IN_PLAY || own.near && !has_rest
     let missing = own.wanted.size() - own.has.with(own.wanted).size()
     let strips: Vec<Region> = []
     let .Some(recoloured) = own.recolour(seen.copies, mut strips) else {
@@ -300,7 +324,7 @@ priv fn ColouredGround.texels_of(own: ColouredGround, piece: [f32; 4], offset: f
 priv fn ColouredGround.recolour(mut own: ColouredGround, copies: [f32], mut out: Vec<Region>) -> Option<i64> {
     if own.changed.count().to_u64() > MOST_NOTED { return .None }
     // Whoever looks at them sees all of them right.
-    let is_seen = own.stood <= GOES_OVER_IN
+    let is_seen = own.stood <= (if own.near { GIVES_UP + GOES_OVER_IN } else { GOES_OVER_IN })
     let room = own.room()
     let (there, texels): (Region, i64) = (own.has.with(own.wanted), 0)
     let (count, done) = (own.changed.count().to_u64(), 0u64)
@@ -335,23 +359,24 @@ priv fn ColouredGround.fit_layers(mut own: ColouredGround, card: wgpu.Card) -> b
     if wide + 64 > most || high + 64 > most || own.refused is .Some(texels) && wide * high >= texels { return had_some }
     own.side = [((wide + 64 + 255) / 256 * 256).to_u32(), ((high + 64 + 255) / 256 * 256).to_u32()]
     for at in 0..2u64 { own.side[at] = std.num.min(own.side[at], card.limits.texture_side) }
-    match move (try new_layer(card, own.side)) {
+    for at in 0..(if own.near { 2 } else { 1 }) { match move (try new_layer(card, own.side, if at == 0 { map.base.SCENE_FORMAT } else { SUN_FORMAT })) {
         .Ok(layer) => own.layers.push(layer)
         .Err(fault) => {
             if fault.lost { fail fault.clone() }
+            own.drop_layers()
             own.refused = .Some(wide * high)
             return had_some
         }
-    }
+    } }
     true
 }
 
-priv fn new_layer(card: wgpu.Card, side: [u32; 2]) -> map.base.CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+priv fn new_layer(card: wgpu.Card, side: [u32; 2], format: wgpu.TextureFormat) -> map.base.CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let size = wgpu.Extent { width: side[0], height: side[1] }
-    let texture = card.new_texture(wgpu.TextureAsk { label: "ground colours", size, format: map.base.SCENE_FORMAT, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING })?
+    let texture = card.new_texture(wgpu.TextureAsk { label: "ground colours", size, format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING })?
     errdefer texture.release()
-    let view_ = card.new_view(texture, wgpu.ViewAsk { format: map.base.SCENE_FORMAT })?
-    map.base.CardPicture { texture, view_, size, mips: 1, format: map.base.SCENE_FORMAT }
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format })?
+    map.base.CardPicture { texture, view_, size, mips: 1, format }
 }
 
 /// Cuts a strip where the layers begin again and has a camera look at each piece from straight above, once for each copy of the map.
@@ -388,8 +413,8 @@ fn ColouredGround.bind(mut own: ColouredGround, land: Land, relief: map.world.Re
         }
     }
     let layers = no_own(relief)
-    layers.pictures[0] = own.layers[0].view_
-    let views = views_of(COLOURED_LAND, relief, pictures, layers)
+    for at in 0..own.layers.len() { layers.pictures[at] = own.layers[at].view_ }
+    let views = views_of(if own.near { LOOKED_UP_LAND } else { COLOURED_LAND }, relief, pictures, layers)
     if own.out.bind(land, constants, views, no_cube, card)? { changed = true }
     if own.over.bind(land, constants, views, no_cube, card)? { changed = true }
     changed
@@ -398,7 +423,8 @@ fn ColouredGround.bind(mut own: ColouredGround, land: Land, relief: map.world.Re
 /// Shades what this picture needs of the ground, before anything of the picture is drawn.
 fn ColouredGround.fill(own: ColouredGround, ground: Ground, constants: map.base.Constants, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
     if own.fills.is_empty() || own.layers.is_empty() { return }
-    let pass = encoder.render("ground colours", [wgpu.ColorAttachment { view: own.layers[0].view_, load: .Load }], .None)
+    let onto: Vec<wgpu.ColorAttachment> = [wgpu.ColorAttachment { view: layer.view_, load: .Load } for layer in own.layers]
+    let pass = encoder.render("ground colours", onto, .None)
     for one in own.fills {
         pass.set_scissor(one.cut[0], one.cut[1], one.cut[2], one.cut[3])
         own.into.draw_under(ground, constants, one.copy, one.piece, one.frame, mut pass)
@@ -409,14 +435,21 @@ fn ColouredGround.fill(own: ColouredGround, ground: Ground, constants: map.base.
 // ---- What a view does with it.
 
 /// Makes the passes for them, beside the pictures. It fails where the land's shader or its quality doesn't allow them: then the land is drawn as ever.
-pub fn ColouredGround.open(ground: Ground, relief: map.world.Relief, opening: Opening) -> ColouredGround needs { map.world.Loading } fails { shade.ShaderFault } { open_coloured(ground, relief, opening)? }
+pub fn ColouredGround.open(ground: Ground, relief: map.world.Relief, opening: Opening) -> ColouredGround needs { map.world.Loading } fails { shade.ShaderFault } {
+    let own = open_coloured(ground, relief, opening, false)?
+    if move (try open_coloured(ground, relief, opening, true)) is .Ok(near) { own.others.push(near) }
+    if move (try open_rested(ground, relief, opening)) is .Ok(rested) { own.rested.push(rested) }
+    own
+}
 /// Takes them in the place of those it had.
 pub fn GroundView.take_colours(mut view_: GroundView, move own: ColouredGround) needs { wgpu.Gpu } {
     for old in mut view_.coloured { old.release() }
     for old in mut view_.rested { old.release() }
     view_.coloured.clear()
     view_.rested = std.mem.replace(mut own.rested, [])
+    let near = std.mem.replace(mut own.others, [])
     view_.coloured.push(own)
+    for other in move near { view_.coloured.push(other) }
 }
 /// The colours of the ground are others now, or were never sent to the card.
 pub fn GroundView.lose_colours(mut view_: GroundView) {
@@ -434,30 +467,39 @@ pub fn GroundView.recolour(mut view_: GroundView, changes: Changes) {
 /// Whether any colours lie there, by place or by pixel, so that it has to hear what changes.
 pub fn GroundView.holds_colours(view_: GroundView) -> bool { !view_.rested.is_empty() || view_.coloured.any({ own => !own.is_lost }) }
 /// Whether all land of this picture lies there.
+/// The one that this picture may use.
+priv fn GroundView.serves(view_: GroundView) -> u64 { if view_.coloured.len() > 1 && view_.coloured[0].is_lost { 1 } else { 0 } }
 pub fn GroundView.has_colours(view_: GroundView) -> bool { view_.coloured.any({ own => own.is_whole() }) }
 /// Lets the land be drawn as ever for a while, or no longer: for measures by turns.
 pub fn GroundView.pause_colours(mut view_: GroundView, pauses: bool) { for own in mut view_.coloured { own.pauses = pauses } }
 /// What lies there, for measures: the texels seen and those shaded, the layers' size, the pieces of this picture and the squares under them.
 pub fn GroundView.colours_told(view_: GroundView) -> str {
     if view_.coloured.is_empty() { return "none" }
-    let own: view ColouredGround = view_.coloured[0]
+    let own: view ColouredGround = view_.coloured[view_.serves()]
     let waiting = 0i64
     for at in 0..own.changed.count().to_u64() { waiting += own.has.with(own.wanted).with(own.texels_of(own.changed.piece(at), 0.0f32)).size() }
     "${own.wanted.east - own.wanted.west} x ${own.wanted.south - own.wanted.north} seen, ${own.has.east - own.has.west} x ${own.has.south - own.has.north} shaded, ${own.side[0]} x ${own.side[1]} in ${own.layers.len()} layers, ${own.fills.len()} pieces, ${own.land.drawn.len()} squares, ${own.scale} fine, eye ${own.height}, ${own.changed.count()} noted of $waiting texels, lost last by ${own.why}${if own.is_lost { ", lost" } else { "" }}"
 }
 /// How many pieces have to be shaded for that.
-pub fn GroundView.colour_pieces(view_: GroundView) -> u32 { if view_.coloured.is_empty() { 0 } else { view_.coloured[0].fills.len().to_u32() } }
+pub fn GroundView.colour_pieces(view_: GroundView) -> u32 {
+    let count: u32 = 0
+    for own in view_.coloured { count += own.fills.len().to_u32() }
+    count
+}
 pub fn GroundView.fill_colours(view_: GroundView, ground: Ground, constants: map.base.Constants, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { for own in view_.coloured { own.fill(ground, constants, mut encoder) } }
 /// How much of the looked-up land still lies over the land of this picture: the camera has just stopped, and the one goes over into the other. Nothing where it doesn't.
 pub fn GroundView.lies_over(view_: GroundView) -> f32 {
-    if view_.coloured.is_empty() || !view_.coloured[0].is_whole() { return 0.0f32 }
-    let stood = view_.coloured[0].stood
-    if stood == 0 || stood > GOES_OVER_IN || !view_.coloured[0].has_moved { 0.0f32 } else { 1.0f32 - stood.to_f32() / (GOES_OVER_IN + 1).to_f32() }
+    if view_.coloured.is_empty() { return 0.0f32 }
+    let own: view ColouredGround = view_.coloured[view_.serves()]
+    if !own.is_whole() { return 0.0f32 }
+    // Near the ground the land at rest has to be made first.
+    let stood = if own.near && !view_.rested.is_empty() { view_.rested[0].gone } else { own.stood }
+    if stood == 0 || stood > GOES_OVER_IN || !own.has_moved { 0.0f32 } else { 1.0f32 - stood.to_f32() / (GOES_OVER_IN + 1).to_f32() }
 }
 /// Lays it over the land of a copy that is drawn already.
-pub fn GroundView.lay_over(view_: GroundView, ground: Ground, constants: map.base.Constants, copy: u32, share: f32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { for own in view_.coloured { own.over.draw(ground, constants, .Some(copy), mut pass, .None, share) } }
+pub fn GroundView.lay_over(view_: GroundView, ground: Ground, constants: map.base.Constants, copy: u32, share: f32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { for own in view_.coloured { if own.is_whole() { own.over.draw(ground, constants, .Some(copy), mut pass, .None, share) } } }
 /// Draws the land of a copy as `draw_land` does, looked up.
 pub fn GroundView.draw_coloured(view_: GroundView, ground: Ground, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
-    for own in view_.coloured { own.out.draw(ground, constants, .Some(copy), mut pass) }
+    for own in view_.coloured { if own.is_whole() { own.out.draw(ground, constants, .Some(copy), mut pass) } }
     if view_.hides { for shown in view_.hidden { shown.draw(ground, constants, .Some(copy), mut pass) } }
 }
