@@ -46,9 +46,15 @@ fn put_hunks(held: [u8], new: [u8], width: u64, mut hunks: Vec<record.columnar.s
     let pair = Pair { held, new, width }
     let (held_len, new_len) = (held.len() / width, new.len() / width)
     let shorter = std.num.min(held_len, new_len)
-    let prefix: u64 = 0
-    while prefix < shorter && pair.alike(prefix, prefix) { prefix += 1 }
+    let prefix = std.bytes.common_prefix_len(held, new) / width
     let suffix: u64 = 0
+    let step = 8 / width
+    while shorter - prefix - suffix >= step {
+        let old_at = (held_len - suffix) * width - 8
+        let new_at = (new_len - suffix) * width - 8
+        if std.bytes.load_u64_le(held, old_at) != std.bytes.load_u64_le(new, new_at) { break }
+        suffix += step
+    }
     while suffix < shorter - prefix && pair.alike(held_len - 1 - suffix, new_len - 1 - suffix) { suffix += 1 }
     let start = hunks.len()
     let (bytes, added) = (0u64, 0u64)
@@ -62,10 +68,6 @@ fn put_hunks(held: [u8], new: [u8], width: u64, mut hunks: Vec<record.columnar.s
         let end = held_len - suffix
         let (at, kept) = (prefix, 0u64)
         while at < end {
-            if pair.alike(at, at) {
-                at += 1
-                continue
-            }
             let (stop, probe, equal) = (at + 1, at + 1, 0u64)
             while probe < end && equal < gap {
                 if pair.alike(probe, probe) { equal += 1 } else {
@@ -78,12 +80,13 @@ fn put_hunks(held: [u8], new: [u8], width: u64, mut hunks: Vec<record.columnar.s
             bytes += pair.cost(at, stop)
             added += stop - at
             kept = stop
-            at = stop
+            // The probe already passed the gap. Skip the rest of the unchanged stretch together.
+            at = probe + pair.run(probe, end, probe, end)
         }
     }
     let cost = cost_of(hunks.view_of()[start..]) + bytes
     let whole = record.columnar.leaf.varint_len(new_len) + pair.cost(0, new_len)
-    if added > SEARCH_FROM {
+    if added > SEARCH_FROM && held_len - prefix - suffix >= step {
         let moved: Vec<record.columnar.section.Hunk> = []
         let found = pair.search(prefix, held_len - suffix, new_len - suffix, mut moved)
         if found < cost && found * 2 <= whole {
@@ -97,10 +100,7 @@ fn put_hunks(held: [u8], new: [u8], width: u64, mut hunks: Vec<record.columnar.s
 
 /// How many items from these places on are alike.
 priv fn Pair.run(pair: Pair, held: u64, held_end: u64, new: u64, new_end: u64) -> u64 {
-    let most = std.num.min(held_end - held, new_end - new)
-    let length: u64 = 0
-    while length < most && pair.alike(held + length, new + length) { length += 1 }
-    length
+    std.bytes.common_prefix_len(pair.held[held * pair.width..held_end * pair.width], pair.new[new * pair.width..new_end * pair.width]) / pair.width
 }
 
 /// Looks for pieces of `held`, from the front on, that stand somewhere in `new`. Both begin to differ at `start`. Returns the
@@ -134,6 +134,7 @@ priv fn Pair.search(pair: Pair, start: u64, held_end: u64, new_end: u64, mut hun
             if run > length {
                 from = candidate
                 length = run
+                if length == new_end - at || length == held_end - candidate { break }
             }
             position = next[candidate - start]
         }

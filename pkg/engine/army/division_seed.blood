@@ -125,7 +125,20 @@ pub fn DivisionSeed.capture_still(mut seed: DivisionSeed) needs { engine.memory.
 /// The same for what runs on alone.
 pub fn DivisionSeed.capture_running(mut seeds: [DivisionSeed]) needs { engine.memory.Game } {
     let rows = engine.memory.gather([seed.pointer for seed in seeds], DivisionSeed.RUNNING)
-    for i in 0..seeds.len() { read_running(rows, i, mut seeds[i]) }
+    let (strength, organisation, movement_numerator, counter_attrition, entrenchment) = (rows.placed(Army.STRENGTH), rows.placed(Army.ORGANISATION), rows.placed(Army.MOVEMENT_NUMERATOR), rows.placed(Army.COUNTER_ATTRITION), rows.placed(Army.ENTRENCHMENT))
+    let (counter_supply_status, supply_grace_remaining, fuel, air_supply, experience) = (rows.placed(Army.COUNTER_SUPPLY_STATUS), rows.placed(Army.REMAINING_SUPPLY_GRACE), rows.placed(Army.FUEL), rows.placed(Army.AIR_SUPPLY), rows.placed(Army.EXPERIENCE))
+    for i in 0..seeds.len() {
+        seeds[i].strength = rows.at(i, strength)
+        seeds[i].organisation = rows.at(i, organisation)
+        seeds[i].movement_numerator = rows.at(i, movement_numerator)
+        seeds[i].counter_attrition = rows.at(i, counter_attrition)
+        seeds[i].entrenchment = rows.at(i, entrenchment)
+        seeds[i].counter_supply_status = rows.at(i, counter_supply_status)
+        seeds[i].supply_grace_remaining = rows.at(i, supply_grace_remaining)
+        seeds[i].fuel = rows.at(i, fuel)
+        seeds[i].air_supply = rows.at(i, air_supply)
+        seeds[i].experience = rows.at(i, experience)
+    }
 }
 priv fn read_still(rows: engine.memory.GatheredRows<Army>, row: u64, mut seed: DivisionSeed) needs { engine.memory.Game } {
     seed.primary_vtable = rows.read(row, Army.VTABLE_FIELD)
@@ -167,18 +180,6 @@ priv fn read_still(rows: engine.memory.GatheredRows<Army>, row: u64, mut seed: D
     seed.out_of_supply_days = rows.read(row, Army.OUT_OF_SUPPLY_DAYS)
     seed.theatre = rows.read(row, unit_field(Unit.THEATRE))
     seed.queued_actions = rows.read(row, unit_field(Unit.QUEUED_ACTION_COUNT))
-}
-priv fn read_running(rows: engine.memory.Gathered<Army>, row: u64, mut seed: DivisionSeed) needs { engine.memory.Game } {
-    seed.strength = rows.read(row, Army.STRENGTH)
-    seed.organisation = rows.read(row, Army.ORGANISATION)
-    seed.movement_numerator = rows.read(row, Army.MOVEMENT_NUMERATOR)
-    seed.counter_attrition = rows.read(row, Army.COUNTER_ATTRITION)
-    seed.entrenchment = rows.read(row, Army.ENTRENCHMENT)
-    seed.counter_supply_status = rows.read(row, Army.COUNTER_SUPPLY_STATUS)
-    seed.supply_grace_remaining = rows.read(row, Army.REMAINING_SUPPLY_GRACE)
-    seed.fuel = rows.read(row, Army.FUEL)
-    seed.air_supply = rows.read(row, Army.AIR_SUPPLY)
-    seed.experience = rows.read(row, Army.EXPERIENCE)
 }
 /// Bytes from the copy, or from the memory where the copy does not have them.
 priv fn copy_part(rows: engine.memory.GatheredRows<Army>, row: u64, from: u64, mut to: [u8]) -> bool needs { engine.memory.Game } {

@@ -43,6 +43,8 @@ pub struct Trade {
     priv goods: GoodsMap
     /// What the map had counted when its six tables were told: as long as it is that, all six stand, and nobody's routes are read.
     priv still_at: Option<(u64, u64)>
+    /// The count of changes (`GoodsMap.part_changes`) at which origins, rights and oil were told last. Whichever still has it is told as it was, also while clients and routes are others.
+    priv parts_told: [u64; 3]
     priv found: Option<Goods>
     pub withheld: collector.memory.Withheld
 }
@@ -57,7 +59,7 @@ pub fn Trade.new() -> Trade {
     Trade {
         origins: collector.projection.Rows.new(), rights: collector.projection.Rows.new(), oil: collector.projection.Rows.new(), temporary: collector.projection.Rows.new(), clients: collector.projection.Rows.new()
         efficiency: collector.projection.Rows.new(), weights: collector.projection.Rows.new(), routes: collector.sorties.Part.new(), selection: collector.workers.owners.Selection.hooked(0, false), prints: collector.workers.owners.Prints.new()
-        resources: [], resources_of: .None, timed: [], timed_since: .None, stands: .None, told: .None, goods: GoodsMap.new(), still_at: .None, found: .None, withheld: collector.memory.Withheld.nothing()
+        resources: [], resources_of: .None, timed: [], timed_since: .None, stands: .None, told: .None, goods: GoodsMap.new(), still_at: .None, parts_told: [NO_CHANGE; 3], found: .None, withheld: collector.memory.Withheld.nothing()
     }
 }
 pub fn Trade.each_picture(mut trade: Trade, visit: (mut collector.raw.Picture) -> ()) { trade.goods.each_picture(visit) }
@@ -163,6 +165,8 @@ pub fn Trade.tell(mut trade: Trade, at: collector.projection.At, stretch: collec
         weights: move weight_told
     }
 }
+/// No count ever comes this far.
+priv const NO_CHANGE: u64 = std.u64.MAX
 /// The six tables that lie in the map.
 priv struct MapTables {
     origins: collector.projection.Told<record.tables.domains.economy.ResourceOriginRow>
@@ -184,9 +188,9 @@ priv fn Trade.tell_still(mut trade: Trade, at: collector.projection.At, stretch:
     let covers = trade.routes.covers<record.tables.domains.economy.TradeRouteRow>(trade.selection)
     let changes = trade.goods.changes
     MapTables {
-        origins: collector.projects.carried(mut trade.origins, changes, .ResourceOrigins, at, stretch)
-        rights: collector.projects.carried(mut trade.rights, changes, .ResourceRights, at, stretch)
-        oil: collector.projects.carried(mut trade.oil, changes, .CountryOilFactors, at, stretch)
+        origins: collector.projects.carried(mut trade.origins, trade.goods.part_changes[ORIGINS], .ResourceOrigins, at, stretch)
+        rights: collector.projects.carried(mut trade.rights, trade.goods.part_changes[RIGHTS], .ResourceRights, at, stretch)
+        oil: collector.projects.carried(mut trade.oil, trade.goods.part_changes[OIL], .CountryOilFactors, at, stretch)
         clients: collector.projects.carried(mut trade.clients, changes, .ConvoyClients, at, stretch)
         routes: trade.routes.tell(.TradeRoutes, at, stretch, covers, [])
         efficiency: collector.projects.carried(mut trade.efficiency, trade.goods.fare_changes, .RegionalConvoyEfficiency, at, stretch)
@@ -195,7 +199,12 @@ priv fn Trade.tell_still(mut trade: Trade, at: collector.projection.At, stretch:
 priv fn Trade.tell_map(mut trade: Trade, at: collector.projection.At, stretch: collector.projection.Stretch) -> MapTables {
     let map = engine.production.ResourceMapOutputs.new()
     let ends = trade.goods.rows(mut map)
-    ends.origins = in_order(mut map.origins, ends.origins, { row => row.state.to_u64() << 32 | row.country.to_u64() })
+    let parts = trade.goods.part_changes
+    let was = if at.is_forced { [NO_CHANGE; 3] } else { trade.parts_told }
+    let has_origins = was[ORIGINS] == parts[ORIGINS] && ends.origins is .Rows(_) && trade.origins.stands(stretch.at(.ResourceOrigins, at.hour))
+    let has_rights = was[RIGHTS] == parts[RIGHTS] && ends.rights is .Rows(_) && trade.rights.stands(stretch.at(.ResourceRights, at.hour))
+    let has_oil = was[OIL] == parts[OIL] && ends.oil is .Rows(_) && trade.oil.stands(stretch.at(.CountryOilFactors, at.hour))
+    if !has_origins { ends.origins = in_order(mut map.origins, ends.origins, { row => row.state.to_u64() << 32 | row.country.to_u64() }) }
     ends.clients = in_order(mut map.clients, ends.clients, { row => row.handle.to_u64() })
     let has_names = ends.origins is .Rows(_) && ends.clients is .Rows(_)
     let census: Result<Vec<Way>, engine.memory.Refused> = .Err(engine.memory.Refused { why: "trade route census needs complete origins and convoy clients" })
@@ -207,8 +216,9 @@ priv fn Trade.tell_map(mut trade: Trade, at: collector.projection.At, stretch: c
     trade.choose(at, census)
     let routes = trade.tell_routes(at, stretch, census)
     let engine.production.ResourceMapOutputs { origins, rights, oil, clients } = move map
-    let rights_end = in_order(mut rights, ends.rights, { row => row.state.to_u64() << 32 | row.resource.to_u64() })
-    let oil_end = in_order(mut oil, ends.oil, { row => row.country.to_u64() })
+    let rights_end = if has_rights { ends.rights } else { in_order(mut rights, ends.rights, { row => row.state.to_u64() << 32 | row.resource.to_u64() }) }
+    let oil_end = if has_oil { ends.oil } else { in_order(mut oil, ends.oil, { row => row.country.to_u64() }) }
+    trade.parts_told = [if ends.origins is .Rows(_) { parts[ORIGINS] } else { NO_CHANGE }, if rights_end is .Rows(_) { parts[RIGHTS] } else { NO_CHANGE }, if oil_end is .Rows(_) { parts[OIL] } else { NO_CHANGE }]
     let (fare_rows, fares_end): (Vec<engine.production.RegionalRow>, engine.memory.Outcome) = match move fares {
         .Ok(rows) => {
             let count = rows.len()
@@ -219,9 +229,9 @@ priv fn Trade.tell_map(mut trade: Trade, at: collector.projection.At, stretch: c
     let is_whole = census.is_ok() && ends.origins is .Rows(_) && rights_end is .Rows(_) && oil_end is .Rows(_) && ends.clients is .Rows(_) && fares_end is .Rows(_)
     trade.still_at = if is_whole { .Some((trade.goods.changes, trade.goods.fare_changes)) } else { .None }
     MapTables {
-        origins: collector.projects.tell_kept(mut trade.origins, trade.goods.changes, .ResourceOrigins, at, stretch, ends.origins, origins) { one => origin_row(one) }
-        rights: collector.projects.tell_kept(mut trade.rights, trade.goods.changes, .ResourceRights, at, stretch, rights_end, rights) { one => record.tables.domains.economy.ResourceRightRow { state: one.state, resource: one.resource, holder: one.holder, ordinal: one.ordinal } }
-        oil: collector.projects.tell_kept(mut trade.oil, trade.goods.changes, .CountryOilFactors, at, stretch, oil_end, oil) { one => record.tables.domains.economy.CountryOilFactorRow { country: one.country, factor: one.factor } }
+        origins: if has_origins { collector.projects.carried(mut trade.origins, parts[ORIGINS], .ResourceOrigins, at, stretch) } else { collector.projects.tell_kept(mut trade.origins, parts[ORIGINS], .ResourceOrigins, at, stretch, ends.origins, origins) { one => origin_row(one) } }
+        rights: if has_rights { collector.projects.carried(mut trade.rights, parts[RIGHTS], .ResourceRights, at, stretch) } else { collector.projects.tell_kept(mut trade.rights, parts[RIGHTS], .ResourceRights, at, stretch, rights_end, rights) { one => record.tables.domains.economy.ResourceRightRow { state: one.state, resource: one.resource, holder: one.holder, ordinal: one.ordinal } } }
+        oil: if has_oil { collector.projects.carried(mut trade.oil, parts[OIL], .CountryOilFactors, at, stretch) } else { collector.projects.tell_kept(mut trade.oil, parts[OIL], .CountryOilFactors, at, stretch, oil_end, oil) { one => record.tables.domains.economy.CountryOilFactorRow { country: one.country, factor: one.factor } } }
         clients: collector.projects.tell_kept(mut trade.clients, trade.goods.changes, .ConvoyClients, at, stretch, ends.clients, clients) { one => client_row(one) }
         routes: move routes
         efficiency: collector.projects.tell_kept(mut trade.efficiency, trade.goods.fare_changes, .RegionalConvoyEfficiency, at, stretch, fares_end, fare_rows) { one => record.tables.domains.economy.RegionalConvoyEfficiencyRow { country: one.country, area: one.area, efficiency: one.efficiency } }
@@ -255,6 +265,7 @@ pub fn Trade.forget(mut trade: Trade) {
     trade.prints.forget()
     trade.goods.forget()
     trade.still_at = .None
+    trade.parts_told = [NO_CHANGE; 3]
     trade.resources_of = .None
     trade.timed_since = .None
     trade.stands = .None

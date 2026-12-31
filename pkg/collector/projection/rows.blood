@@ -69,6 +69,33 @@ pub fn Rows.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kep
     .Changed { on, rows: move changed, gone, kept: [] }
 }
 
+/// Tells a table of whose rows the reader knows which may be others: those with a mark. All are given, for they stay with him; each stands where it stood when the table was told last, and one without a mark says what it said. Without a mark for each, or when nothing stands, all are told as by `tell`.
+///
+/// **Cost:** a look at each mark, and each marked row is rounded and compared. No other is copied or looked at.
+pub fn Rows.tell_marked<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: Rows<R>, at: Moment, outcome: engine.memory.Outcome, rows: [R], marks: [bool]) -> Told<R> {
+    let is_known = outcome is .Rows(count) && count == rows.len() && marks.len() == rows.len() && kept.rows.len() == rows.len() && kept.stands(at)
+    if !is_known { return kept.tell(at, outcome, rows.to_vec()) }
+    let marked: Vec<R> = [rows[i].clone() for i in 0..rows.len() if marks[i]]
+    record.rows.round_rows(mut marked)
+    let places: Vec<u64> = [i for i in 0..rows.len() if marks[i]]
+    // Another key there is another row than the one that was told, and then all are held against what was told: before any of it is written over.
+    for next in 0..places.len() { if record.rows.Row.key(marked[next]) != record.rows.Row.key(kept.rows[places[next]]) { return kept.tell(at, outcome, rows.to_vec()) } }
+    // What vouched for the rows vouched for those of the last time.
+    let .Some(on) = kept.last.take(at) else { return kept.tell(at, outcome, rows.to_vec()) }
+    let changed: Vec<R> = []
+    for next in 0..places.len() {
+        let i = places[next]
+        if marked[next] != kept.rows[i] {
+            kept.rows[i] = marked[next].clone()
+            changed.push(marked[next].clone())
+        }
+    }
+    kept.last.is_told(at)
+    if changed.is_empty() { return .Same { on } }
+    let _ = by_key(mut changed)
+    .Changed { on, rows: move changed, gone: [], kept: [] }
+}
+
 /// Tells a part of a table whose rows are given by their keys, hour after hour: `rows` are all there are now with a key in one of `covers`, and every other row is as it was. Both rise, and no two of `covers` touch the same key.
 ///
 /// It is for a table of which the reader knows whose rows may be others and not which: these are compared with those of the last hour.

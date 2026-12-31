@@ -125,7 +125,7 @@ priv fn read_equipment(mut equipment: collector.production.equipment.Equipment, 
     equipment.read(at, divisions.sources(), divisions.outcome())
 }
 priv fn read_icons(mut icons: collector.world.map.Icons, divisions: collector.divisions.Divisions, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
-    let _ = collector.divisions.CENSUS.look { census => icons.read(at, divisions.sources(), divisions.outcome(), census.seeds, mut times) }
+    let _ = collector.divisions.CENSUS.look { census => icons.read(at, divisions.sources(), divisions.outcome(), census.seeds, census.standing(icons.look(), 0, divisions.sources().len()), mut times) }
 }
 
 /// The orders, the plans by them, then what a country lives on, and what its hooks have told. Answers how the divisions of an invasion or a paradrop get there, for the panels. A map recording has that too: it draws those orders by it.

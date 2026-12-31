@@ -39,15 +39,18 @@ test "the displayed division alone gets the current state's age, clip position a
         world.u64(states, 58)
         world.u64(states + 0x278, 61)
         world.u64(states + 2 * 0x278, 61)
-        let (_, first) = compared(mut census, mut divisions, world, [], 10, false)
+        let (at_10, first) = compared(mut census, mut divisions, world, [], 10, false)
+        census.takes_back(move at_10)
         let clock = record.tables.domains.land.FigureClock { name: 61, variation: 1, age: 0x4022_0000_0000_0000, position: 0x3fe0_0000_0000_0000 }
         assert first.divisions is .Whole(rows) && rows[2].figure_clock == .Value(.Some(clock)) && rows[0].figure_clock == .Value(.None)
         world.u64(figure + 0x70, 0x4024_0000_0000_0000)
-        let (_, next) = compared(mut census, mut divisions, world, [], 11, false)
+        let (at_11, next) = compared(mut census, mut divisions, world, [], 11, false)
+        census.takes_back(move at_11)
         clock.age = 0x4024_0000_0000_0000
         assert next.divisions is .Changed { rows: fresh, .. } && fresh.len() == 1 && fresh[0].figure_clock == .Value(.Some(clock))
         world.u64(figure + 0x48, states + 3 * 0x278)
-        let (_, gone) = compared(mut census, mut divisions, world, [], 12, false)
+        let (at_12, gone) = compared(mut census, mut divisions, world, [], 12, false)
+        census.takes_back(move at_12)
         assert gone.divisions is .Changed { rows: missing, .. } && missing[0].figure_clock == .Value(.None)
     }
 }
@@ -60,17 +63,21 @@ test "a standing division turns without changing its orders and loses its angle 
         world.u64(FREE, A1)
         world.u32(FREE + 0x50, std.u32.MAX)
         world.u32(FREE + 0x3c, 0x3f80_0000)
-        let (_, first) = compared(mut census, mut divisions, world, [], 10, false)
+        let (at_10, first) = compared(mut census, mut divisions, world, [], 10, false)
+        census.takes_back(move at_10)
         assert first.divisions is .Whole(rows) && rows[2].standing_turn == .Value(.Some(0x3f80_0000))
         world.u32(FREE + 0x3c, 0xbf00_0000)
-        let (_, next) = compared(mut census, mut divisions, world, [], 11, false)
+        let (at_11, next) = compared(mut census, mut divisions, world, [], 11, false)
+        census.takes_back(move at_11)
         assert next.divisions is .Changed { rows: moved, .. } && moved.len() == 1 && moved[0].standing_turn == .Value(.Some(0xbf00_0000))
         world.u64(FREE, A2)
-        let (_, lost) = compared(mut census, mut divisions, world, [], 12, false)
+        let (at_12, lost) = compared(mut census, mut divisions, world, [], 12, false)
+        census.takes_back(move at_12)
         assert lost.divisions is .Changed { rows: missing, .. } && missing[0].standing_turn == .Value(.None)
         world.u64(FREE, A1)
         world.u32(FREE + 0x14, 1)
-        let (_, moving) = compared(mut census, mut divisions, world, [], 13, false)
+        let (at_13, moving) = compared(mut census, mut divisions, world, [], 13, false)
+        census.takes_back(move at_13)
         assert moving.divisions is .Same { .. }
     }
 }
@@ -178,7 +185,7 @@ priv fn Dice.below(mut dice: Dice, most: u64) -> u64 {
 /// Something happens in the made-up game.
 priv fn happens(mut world: World, mut dice: Dice) {
     let division = [A1, A2, A3][dice.below(3)]
-    match dice.below(14) {
+    match dice.below(15) {
         0 => world.i64(division + engine.army.Army.REMAINING_SUPPLY_GRACE.offset, dice.below(1000).to_i64())
         1 => world.i64(division + engine.army.Army.ORGANISATION.offset, dice.below(1000).to_i64())
         2 => world.i64(division + engine.army.Army.MOVEMENT_NUMERATOR.offset, dice.below(1000).to_i64())
@@ -195,8 +202,26 @@ priv fn happens(mut world: World, mut dice: Dice) {
         10 => world.u64(G1 + engine.army.OrdersGroup.HANDLE.offset, reference([57u32, 58][dice.below(2)], game.values.native.orders_group.REFERENCE_TYPE))
         11 => world.u32(FREE, dice.below(3).to_u32())
         12 => world.i64(division + engine.army.Army.STRENGTH.offset, dice.below(1000).to_i64())
+        13 => world.u64(A2 + engine.army.Unit.HANDLE.offset, reference([8u32, 77][dice.below(2)], 51))
         _ => world.u8(division + engine.army.Unit.WITHDRAWAL.offset, dice.below(2).to_u8())
     }
+}
+
+/// What a recording has of a table after another hour of it. Nothing after an hour without it.
+priv fn follows<R: record.rows.Row + std.Eq + std.Clone>(mut has: Vec<R>, told: collector.projection.Told<R>) {
+    match told {
+        .Same { .. } | .NotRead => {}
+        .Whole(rows) => has = rows.clone()
+        .Changed { rows, gone, .. } => {
+            for row in rows {
+                let key = record.rows.Row.key(row)
+                if has.find_index({ one => record.rows.Row.key(one) == key }) is .Some(at) { has[at] = row.clone() } else { has.push(row.clone()) }
+            }
+            has.retain({ one => !gone.contains(record.rows.Row.key(one)) })
+        }
+        _ => has.clear()
+    }
+    has.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
 }
 
 test "what is kept of the divisions says in every hour what a reader finds who sees them for the first time" {
@@ -205,7 +230,9 @@ test "what is kept of the divisions says in every hour what a reader finds who s
         let dice = Dice { seed: 7 }
         let (census, divisions) = (CensusReader.new(), Divisions.new())
         let before: Vec<engine.army.DivisionSeed> = []
-        let (quiet, told_quiet): (u64, u64) = (0, 0)
+        let (quiet, told_quiet, counts_quiet): (u64, u64, u64) = (0, 0, 0)
+        let has: Vec<record.tables.domains.land.DivisionRow> = []
+        let has_counts: Vec<record.tables.domains.land.DivisionCensusRow> = []
         for hour in 10i32..310 {
             for _ in 0..dice.below(4) { happens(mut world, mut dice) }
             // Now and then a place can't be read, or the frame of an hour is lost.
@@ -220,6 +247,12 @@ test "what is kept of the divisions says in every hour what a reader finds who s
             // The counts follow from these and the rows.
             assert divisions.countries == own.countries && (divisions.rows.is_empty() || divisions.links == own.links)
             if whole.counts is .Unavailable(why) { assert told.counts == .Unavailable(why.clone()) } else { assert !(told.counts is .Unavailable(_)) }
+            // And what was told hour after hour comes to the same as all of it at once.
+            follows(mut has, told.divisions)
+            follows(mut has_counts, told.counts)
+            assert if whole.divisions is .Whole(rows) { has == rows } else { has.is_empty() }
+            assert if whole.counts is .Whole(rows) { has_counts == rows } else { has_counts.is_empty() }
+            if told.counts is .Same { .. } { counts_quiet += 1 }
             // Whoever is no other one says what he said, but for what runs on.
             if kept.others is .Some(others) {
                 assert before.len() == kept.seeds.len()
@@ -232,7 +265,7 @@ test "what is kept of the divisions says in every hour what a reader finds who s
             if dice.below(20) != 0 { census.takes_back(move kept) }
         }
         // Most hours don't look at every division.
-        assert quiet > 20 && told_quiet > 20
+        assert quiet > 20 && told_quiet > 20 && counts_quiet > 20
     }
 }
 

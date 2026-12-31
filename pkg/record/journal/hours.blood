@@ -67,6 +67,8 @@ pub struct RunWriter {
 /// What becomes of a table in an hour.
 priv enum Staged {
     Same
+    /// Admission compared the rows and found no change. This still counts as use of the table.
+    Compared
     /// The batch of the run holds the rows.
     Rows { coverage: record.columnar.writer.Coverage, status: record.columnar.section.Status }
     /// The same, and the hour itself holds them.
@@ -81,6 +83,7 @@ priv struct Ready {
     was_read: bool
     /// Whether anybody told the table this hour.
     is_told: bool
+    quiet: bool
     sample: record.columnar.writer.Sample
 }
 
@@ -369,9 +372,9 @@ priv fn left_behind(told: record.frame.TableGiven) -> Vec<record.frame.TableGive
 
 /// Compares what was staged with the table, and says how the table was read.
 priv fn RunWriter.settle(mut writer: RunWriter, id: u64, move staged: Staged, told: record.frame.TableGiven, facts: HourFacts, was_read: bool) -> Ready needs { codec.zstd.Library } fails { record.Invalid } {
-    let ready = Ready { prepared: .None, status: .Complete, was_read, is_told: true, sample: .AsRead }
+    let ready = Ready { prepared: .None, status: .Complete, was_read, is_told: true, quiet: staged is .Same, sample: .AsRead }
     match move staged {
-        .Same => ()
+        .Same | .Compared => ()
         .Unavailable { reason } => ready.status = .Unavailable { reason: writer.texts.intern(std.bytes.of_str(reason))? }
         .NotRecorded => ready.status = .NotRecorded
         .Rows { coverage, status } => {
@@ -440,9 +443,11 @@ priv fn RunWriter.stage(mut writer: RunWriter, facts: HourFacts, table: record.t
     match made.given.tables[id] {
         .Same { .. } => if fill is .Some(own) { writer.stage_fill(id, own)? } else { .Same }
         .NotRead => .Same
-        .Whole(rows) => writer.stage_found(id, rows, true, is_compared)?
-        .Changed { rows, gone, kept, .. } => {
-            if rows.len() == 0 && gone.is_empty() { return if fill is .Some(own) { writer.stage_fill(id, own)? } else { .Same } }
+        .Whole(rows) => if writer.lanes[id].found.is_empty() { .Compared } else { writer.stage_found(id, rows, true, is_compared)? }
+        .Changed { rows, kept, .. } => {
+            if writer.lanes[id].found.is_empty() {
+                return if fill is .Some(own) { writer.stage_fill(id, own)? } else if rows.len() == 0 { .Same } else { .Compared }
+            }
             let staged = writer.stage_found(id, rows, false, is_compared || !kept.is_empty())?
             if fill is .Some(own) { writer.batch.fill(own.column, own.value)? }
             staged
@@ -501,7 +506,7 @@ priv fn Lane.commit(mut lane: Lane, table: record.tables.Table, ready: Ready, ho
     lane.writer.commit(ready.prepared, ready.status, ready.was_read, ready.sample, hour)?
     let carried = std.mem.replace(mut lane.carried, .None)
     if ready.status != .Complete { lane.told = .None } else if ready.is_told { lane.told = .Some(if carried is .Some(before) { before.told } else { hour }) }
-    if ready.prepared.is_some() || ready.status != .Complete {
+    if !ready.quiet {
         if was_packed || lane.is_tried { lane.unpacked = lane.unpacked.saturating_add(1) }
         lane.quiet = 0
         lane.is_tried = false

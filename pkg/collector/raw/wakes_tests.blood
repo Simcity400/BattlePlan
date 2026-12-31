@@ -1,0 +1,131 @@
+namespace collector.raw
+
+/// Objects of eight numbers each, at made-up addresses. A row is the sum of its own object and of the one that its first number names, which may not be there.
+priv struct Made { words: Map<u64, Vec<u64>>, keys: Vec<u64>, seed: u64 }
+priv fn Made.image(made: Made) -> engine.memory.Image {
+    let all: Vec<engine.memory.Stretch> = []
+    for (address, words) in made.words.entries() {
+        let bytes = Vec.zeroed_u8(64)
+        for i in 0u64..64 { bytes[i] = ((words[i / 8] >> (i % 8 * 8)) & 0xff).to_u8() }
+        all.push(engine.memory.Stretch { address, bytes: move bytes })
+    }
+    engine.memory.Image.new(move all)
+}
+priv fn Made.below(mut made: Made, most: u64) -> u64 {
+    made.seed = made.seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+    (made.seed >> 33) % most
+}
+priv fn walk(mut log: Log, key: u64) needs { engine.memory.Memory } { let _ = log.take(key, 64, 1) }
+priv fn word(bytes: [u8], at: u64) -> u64 { std.bytes.load_u64_le(bytes, at * 8) }
+
+/// Hours of a made-up game in which pieces change, come and go, rows change places, and the table misses hours or can't read. After each hour that was read every row has to be what it would be if it were made now.
+test "rows woken are the rows made anew" {
+    let made = Made { words: Map.new(), keys: [], seed: 7 }
+    for i in 0u64..40 {
+        made.keys.push(0x10000 + i * 64)
+        made.words.insert(0x10000 + i * 64, Vec.from_fn(8) { k => if k == 0 { 0x10000 + (i * 7 % 50) * 64 } else { i + k } })
+    }
+    let (picture, wakes) = (Picture.new("Made"), Wakes.new(1))
+    let (rows, count, read, missed): (Vec<u64>, u64, u64, u64) = (Vec.filled(40, 0u64), 0, 0, 0)
+    for hour in 0u64..600 {
+        for _ in 0..made.below(4) {
+            let key = made.keys[made.below(made.keys.len())]
+            let (at, value) = (made.below(8), made.below(1000))
+            let words = (made.words.lookup(key) ?? []).to_vec()
+            words[at] = if at == 0 { 0x10000 + made.below(50) * 64 } else { value }
+            made.words.insert(key, words)
+        }
+        // One that rows have looked for in vain comes, and later it goes again.
+        let extra: u64 = 0x10000 + (40 + made.below(10)) * 64
+        if made.below(8) == 0 { made.words.insert(extra, Vec.filled(8, hour)) } else if made.below(8) == 0 { let _ = made.words.remove(extra) }
+        // Two rows change places, or the last goes and comes back.
+        if made.below(10) == 0 {
+            let (one, other) = (made.below(30), made.below(30))
+            let key = made.keys[one]
+            made.keys[one] = made.keys[other]
+            made.keys[other] = key
+        }
+        if made.below(12) == 0 { if made.keys.len() == 40 { made.keys.truncate(39) } else { made.keys.push([0x10000 + i * 64 for i in 0u64..40 if !made.keys.contains(0x10000 + i * 64)][0]) } }
+        let named = made.keys.clone()
+        for i in 40u64..50 { if made.words.lookup(0x10000 + i * 64).is_some() { named.push(0x10000 + i * 64) } }
+        let is_missed = made.below(9) == 0
+        provide { engine.memory.Memory.Recorded(made.image()) } {
+            picture.compare_by_reading()
+            for key in named { let _ = picture.piece(key, { mut log => walk(mut log, key) }) }
+            if is_missed { missed += 1 } else {
+                // Behind hour 400 lies a load.
+                let _ = wakes.follow(made.keys, if hour < 400 { hour.to_i32() } else { hour.to_i32() - 300 }, .Some(hour / 250))
+                wakes.hears(0, picture)
+                rows.truncate(made.keys.len())
+                while rows.len() < made.keys.len() { rows.push(0u64) }
+                for due in wakes.due() {
+                    let row = due.to_u64()
+                    wakes.begin(row)
+                    let _ = wakes.hangs_on(row, 0, picture, made.keys[row])
+                    let own = picture.bytes(made.keys[row])?.to_vec()
+                    let sum = word(own, 1) + word(own, 7)
+                    let other = word(own, 0)
+                    if wakes.hangs_on(row, 0, picture, other) { sum += word(picture.bytes(other)?, 2) * 1000 }
+                    rows[row] = sum
+                    wakes.made(row)
+                    count += 1
+                }
+                read += made.keys.len()
+                for row in 0..made.keys.len() {
+                    let own = made.words.lookup(made.keys[row]) ?? []
+                    let other = made.words.lookup(own[0])
+                    // One of the forty that no row has any more isn't asked for, so for a row it isn't there.
+                    let is_there = named.contains(own[0])
+                    assert !wakes.is_due(row) && rows[row] == own[1] + own[7] + (if is_there && other is .Some(words) { words[2] * 1000 } else { 0 })
+                }
+                wakes.settled()
+            }
+        }
+        picture.settled()
+    }
+    // An hour behind a missed one makes all anew, and so does the load; the others hardly any.
+    assert missed > 30 && read > 18000 && count < (missed + 5) * 40 + 600 * 8
+}
+
+test "a row that is not made is due again" {
+    let wakes = Wakes.new(1)
+    assert !wakes.follow([7, 8, 9], 1, .Some(1))
+    for row in wakes.due() { if row != 1 { wakes.made(row.to_u64()) } }
+    wakes.settled()
+    assert wakes.follow([7, 8, 9], 2, .Some(1)) && wakes.due() == [1u32]
+    wakes.made(1)
+    wakes.settled()
+    wakes.mark(2)
+    assert wakes.due() == [2u32]
+    // Nobody can say whether something that all go by is another one.
+    assert !wakes.follow([7, 8, 9], 3, .None) && wakes.due().len() == 3
+    assert !wakes.follow([7, 8, 9], 4, .None)
+}
+
+test "another key in a row is another row, at the same count too" {
+    let wakes = Wakes.new(1)
+    let _ = wakes.follow([7, 8, 9], 1, .Some(1))
+    for row in wakes.due() { wakes.made(row.to_u64()) }
+    wakes.settled()
+    assert wakes.follow([7, 9, 9], 2, .Some(1)) && wakes.due() == [1u32]
+}
+
+test "a value that runs out wakes its row in that hour, and a load wakes all" {
+    let wakes = Wakes.new(1)
+    let _ = wakes.follow([7, 8, 9], 1, .Some(1))
+    for row in 0u64..3 {
+        wakes.begin(row)
+        if row != 2 { wakes.until(row, 100 + row.to_i32() * 10) }
+        wakes.until(row, 500)
+        wakes.made(row)
+    }
+    wakes.settled()
+    assert wakes.follow([7, 8, 9], 99, .Some(1)) && wakes.due().is_empty()
+    assert wakes.follow([7, 8, 9], 100, .Some(1)) && wakes.due() == [0u32]
+    wakes.begin(0)
+    wakes.made(0)
+    wakes.settled()
+    // Hours may be left out.
+    assert wakes.follow([7, 8, 9], 600, .Some(1)) && wakes.due() == [1u32, 2]
+    assert !wakes.follow([7, 8, 9], 50, .Some(1)) && wakes.due().len() == 3
+}

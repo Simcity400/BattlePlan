@@ -73,8 +73,23 @@ priv fn play(mut unit: Ships, hour: i32, count: u64, made: collector.designs.Mad
         let told = unit.tell(at, collector.projection.Stretch.from_hour(1, 20), mut times)
         unit.settled()
         unit.picture.settled()
+        assert finds_each(unit)
         told
     }
+}
+/// Whether each ship is found by all that it goes by, and its guard is among those that are asked for.
+priv fn finds_each(unit: Ships) -> bool {
+    for i in 0..unit.vessels.len() {
+        let own = unit.vessels[i]
+        if own.place.is_none() { return false }
+        for key in [own.pointer, own.medals, own.base, own.designs[0], own.designs[1], own.designs[2], own.designs[3]] {
+            let found: Vec<u32> = []
+            unit.push_named(key, mut found)
+            if key != 0 && !found.contains(i.to_u32()) { return false }
+        }
+        if !unit.guards.contains(own.guard) { return false }
+    }
+    true
 }
 /// Which ships are told as changed since that hour, with their model and their organisation. Empty when it isn't so.
 priv fn changed(told: collector.projection.Told<record.tables.domains.presentation.ShipModelRow>, since: i32) -> Vec<(u64, i32, i64)> {
@@ -178,6 +193,16 @@ fn scenario() needs { collector.slots.Native, collector.timing.Marking, collecto
     // Touching the country without changing its naval organisation modifiers leaves the task force standing.
     collector.observe.changes.leaders.MODIFIER_TREES.touch_also(collector.designs.country(1))
     assert play(mut unit, 38, 2, made) == .Same { on: 37 }
+
+    // Too many names of ships that go by them no more, and each is named anew.
+    for _ in 0..3000 { unit.named.push(Named { vessel: 0, next: 0 }) }
+    assert play(mut unit, 39, 2, made) == .Same { on: 38 } && unit.named.len() < 100
+    // One goes, comes back, and is found when somebody touches it.
+    assert play(mut unit, 40, 1, made) is .Changed { gone, .. } && gone.len() == 1
+    assert play(mut unit, 41, 2, made) is .Changed { .. }
+    made.put_32(ship(1) + engine.ship.Ship.MODEL_NUMBER.original, 9)
+    SHIP_PARTS.touch_also(ship(1))
+    assert changed(play(mut unit, 42, 2, made), 41) == [(handle(1), 9, 20_100_000)]
 
     let look = collector.timing.Marking.look()
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {

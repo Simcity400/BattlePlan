@@ -30,7 +30,6 @@ priv fn no_row() -> engine.ship.ModelRow { engine.ship.ModelRow { ship: 0, fallb
 fn Body.nothing() -> Body { Body { ship: engine.ship.ShipFields.new().held(), row: no_row(), own: .None } }
 
 fn Vessel.of(pointer: u64, row: engine.ship.ShipRow) -> Vessel { Vessel { pointer, id: row.id, force: row.task_force, ordinal: row.roster_ordinal } }
-fn Vessel.is_of(vessel: Vessel, pointer: u64, row: engine.ship.ShipRow) -> bool { vessel.pointer == pointer && vessel.id == row.id && vessel.force == row.task_force }
 /// Notes whom to ask about a ship that was just read.
 fn Vessel.learn(mut vessel: Vessel, body: Body) {
     vessel.medals = body.ship.medal_store()
@@ -46,6 +45,8 @@ fn Vessel.learn(mut vessel: Vessel, body: Body) {
     vessel.guard = if body.own is .Some(own) { own.modifier_guard() } else { 0 }
     vessel.is_whole = body.own.is_some() && is_complete(body.row) && body.ship.revalidation_complete() && body.ship.variants_complete()
 }
+/// Whether whoever looks for the one by what may be touched finds the other as well.
+fn Vessel.goes_by_same(vessel: Vessel, other: Vessel) -> bool { vessel.pointer == other.pointer && vessel.medals == other.medals && vessel.base == other.base && vessel.designs == other.designs && vessel.has_more_designs == other.has_more_designs }
 /// Whether somebody touched it.
 fn Vessel.is_touched(vessel: Vessel, touched: Touched) -> bool { touched.has(vessel.pointer) || touched.has(vessel.medals) || touched.has(vessel.base) }
 /// Whether one of its designs is another one now.

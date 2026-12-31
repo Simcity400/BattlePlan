@@ -24,10 +24,8 @@ pub struct Fuel {
     priv about: collector.observe.changes.HourOfEvents
     priv days: Days
     priv pages: Vec<u64>
-    priv stocks: collector.economy.Found<engine.fuel.CountryFuelStatusRow>
-    priv consumers: collector.economy.Found<engine.fuel.ConsumerRow>
+    priv stocks: Stocks
     priv grounds: collector.governance.Grounds
-    priv picture: collector.raw.Picture
     priv demand: Demand
     priv held: FuelHeld
     pub withheld: collector.memory.Withheld
@@ -41,99 +39,65 @@ priv struct FuelHeld {
 priv fn FuelHeld.new() -> FuelHeld { FuelHeld { countries: collector.projection.Rows.new(), consumers: collector.projection.Rows.new(), demand: collector.projection.Rows.new(), recipients: collector.projection.Rows.new() } }
 pub fn Fuel.new() -> Fuel {
     Fuel {
-        events: [], about: collector.observe.changes.HourOfEvents { world: 0, is_unbroken: false, is_hooked: false }, days: Days.new(), pages: [], stocks: collector.economy.Found.nothing(), consumers: collector.economy.Found.nothing()
-        grounds: collector.governance.Grounds.new(), picture: collector.raw.Picture.new("CountryFuel"), demand: Demand.new(), held: FuelHeld.new(), withheld: collector.memory.Withheld.nothing()
+        events: [], about: collector.observe.changes.HourOfEvents { world: 0, is_unbroken: false, is_hooked: false }, days: Days.new(), pages: [], stocks: Stocks.new()
+        grounds: collector.governance.Grounds.new(), demand: Demand.new(), held: FuelHeld.new(), withheld: collector.memory.Withheld.nothing()
     }
 }
 
 pub fn Fuel.each_picture(mut fuel: Fuel, visit: (mut collector.raw.Picture) -> ()) {
-    visit(mut fuel.picture)
-    for picture in mut fuel.demand.pictures { visit(mut picture) }
+    visit(mut fuel.stocks.picture)
+    visit(mut fuel.demand.picture)
 }
 
-/// The awards are added to the days of their countries in `tell`, even when every input stands.
+/// The awards are added to the days of their countries in `tell`, even when every input stands. `stocks.blood` has the stocks, `told.blood` whose demand is told.
 pub fn Fuel.read(mut fuel: Fuel, at: collector.projection.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     fuel.events.clear()
     for event in events { if event.is_of(HEARS) { fuel.events.push(event) } }
     fuel.about = hour
     times.timed(.CountryFuel) { mut _inner =>
         if fuel.grounds.look(at.game) || at.is_forced {
-            fuel.picture.forget()
+            fuel.stocks.forget()
             fuel.demand.forget()
         }
         let withheld = collector.memory.Withheld.nothing()
-        withheld.reading(.CountryFuel, { => read_stocks(mut fuel.picture, mut fuel.stocks, mut fuel.consumers, at.game) })
+        withheld.reading(.CountryFuel, { => fuel.stocks.look(at.game) })
         fuel.demand.capture(at.game, mut withheld)
         fuel.withheld.add(withheld)
     }
 }
-priv fn read_stocks(mut picture: collector.raw.Picture, mut stocks: collector.economy.Found<engine.fuel.CountryFuelStatusRow>, mut consumers: collector.economy.Found<engine.fuel.ConsumerRow>, game: u64) needs { engine.memory.Game } {
-    let _ = picture.piece(0) { mut log =>
-        stocks.rows.clear()
-        consumers.rows.clear()
-        provide { engine.memory.Memory.Noting() } {
-            let ends = engine.fuel.CountryFuelStatus.walk(game, mut stocks.rows, mut consumers.rows)
-            log.add(collector.raw.Noted.taken())
-            if !(ends.fuel is .Rows(_)) || !(ends.consumers is .Rows(_)) { log.fail_tables(1) }
-            stocks.end = ends.fuel.clone()
-            consumers.end = ends.consumers.clone()
-        }
-    }
-}
-
 pub fn Fuel.tell(mut fuel: Fuel, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> FuelTables needs { collector.core.Afterwards } {
     // What stands here still belongs to events that a lost frame has had, and that are here again.
     fuel.pages.clear()
     let tables = fuel.withheld.reading(.FuelAwardRecipients, { => Tables.here() })
     fuel.days.play(at.hour, fuel.events, fuel.about, tables, mut fuel.pages)
-    let index = fuel.demand.asked.index()
-    let rows = Joined { countries: [], demand: [], recipients: [] }
-    for one in fuel.stocks.rows { rows.add(one, fuel.demand.asked.read_of(index, one.country, one.country_instance), fuel.days.day_of(one.country, at.hour), at.hour) }
     // Neither is anybody's without his country.
-    let end = if fuel.stocks.end is .Unavailable(why) { engine.memory.Outcome.Unavailable(why.clone()) } else { engine.memory.Outcome.Rows(0) }
+    let end = if fuel.stocks.rows.end is .Unavailable(why) { engine.memory.Outcome.Unavailable(why.clone()) } else { engine.memory.Outcome.Rows(0) }
     let is_known = end is .Rows(_)
-    let Joined { countries, demand, recipients } = move rows
-    let parts_end = if is_known { engine.memory.Outcome.Rows(demand.len()) } else { end.clone() }
+    let moment = stretch.at(.FuelDemandParts, at.hour)
+    let LaidDemand { rows: parts, covers, is_whole } = fuel.demand.lay(fuel.stocks.rows.rows, !is_known || !fuel.held.demand.stands(moment))
+    let parts_end = if is_known { engine.memory.Outcome.Rows(parts.len()) } else { end.clone() }
+    let demand = if is_whole { fuel.held.demand.tell(moment, parts_end, move parts) } else if covers.is_empty() && fuel.held.demand.goes_on(moment) is .Some(told) { told } else { fuel.held.demand.tell_part(moment, covers, move parts) }
+    let countries: Vec<record.tables.domains.economy.CountryFuelRow> = []
+    let recipients: Vec<record.tables.domains.economy.FuelAwardRecipientRow> = []
+    for one in fuel.stocks.rows.rows { countries.push(row_of(one, fuel.demand.rest_of(one.country), take_recipients(fuel.days.day_of(one.country, at.hour), one.country, at.hour, mut recipients))) }
     let recipients_end = if is_known { engine.memory.Outcome.Rows(recipients.len()) } else { end.clone() }
     FuelTables {
-        countries: fuel.held.countries.tell(stretch.at(.CountryFuel, at.hour), fuel.stocks.end, move countries)
-        consumers: collector.economy.tell_found(mut fuel.held.consumers, stretch.at(.CountryFuelConsumers, at.hour), fuel.consumers) { one =>
+        countries: fuel.held.countries.tell(stretch.at(.CountryFuel, at.hour), fuel.stocks.rows.end, move countries)
+        consumers: collector.economy.tell_found(mut fuel.held.consumers, stretch.at(.CountryFuelConsumers, at.hour), fuel.stocks.consumers) { one =>
             record.tables.domains.economy.CountryFuelConsumerRow { country: one.country, index: one.index, priority: one.priority, requested_raw: one.requested_raw, received_raw: one.received_raw }
         }
-        demand: fuel.held.demand.tell(stretch.at(.FuelDemandParts, at.hour), parts_end, move demand)
+        demand
         recipients: fuel.held.recipients.tell(stretch.at(.FuelAwardRecipients, at.hour), recipients_end, move recipients)
     }
 }
 
-/// The rows of the countries, and those that were taken out of them.
-struct Joined {
-    countries: Vec<record.tables.domains.economy.CountryFuelRow>
-    demand: Vec<record.tables.domains.economy.FuelDemandPartRow>
-    recipients: Vec<record.tables.domains.economy.FuelAwardRecipientRow>
-}
-/// Lists that don't fit the keys of their tables stay in the row of the country.
-priv fn Joined.take_parts(mut joined: Joined, move read: record.tables.domains.economy.FuelDemandRead, country: u32) -> record.tables.domains.economy.FuelDemandRead {
-    if !read.splittable() { return read }
-    match move (try record.tables.domains.economy.FuelDemandRead.split(move read, country)) {
-        .Ok(both) => {
-            let (rest, parts) = move both
-            joined.demand.append_move(move parts)
-            move rest
-        }
-        // What can be split was just found to fit.
-        .Err(invalid) => {
-            let nothing: record.tables.domains.economy.FuelDemandRead = record.rows.Value.zero()
-            nothing.reason = std.bytes.of_str(invalid.why)
-            nothing
-        }
-    }
-}
-priv fn Joined.take_recipients(mut joined: Joined, move day: record.tables.domains.economy.FuelAwardDay, country: u32, hour: i32) -> record.tables.domains.economy.FuelAwardDay {
+/// A list that doesn't fit the keys of its table stays in the row of the country.
+priv fn take_recipients(move day: record.tables.domains.economy.FuelAwardDay, country: u32, hour: i32, mut rows: Vec<record.tables.domains.economy.FuelAwardRecipientRow>) -> record.tables.domains.economy.FuelAwardDay {
     if !day.splittable(hour) { return day }
     match move (try record.tables.domains.economy.FuelAwardDay.split(move day, country, hour)) {
         .Ok(both) => {
             let (rest, parts) = move both
-            joined.recipients.append_move(move parts)
+            rows.append_move(move parts)
             move rest
         }
         .Err(invalid) => {
@@ -143,17 +107,15 @@ priv fn Joined.take_recipients(mut joined: Joined, move day: record.tables.domai
         }
     }
 }
-fn Joined.add(mut joined: Joined, one: engine.fuel.CountryFuelStatusRow, move read: record.tables.domains.economy.FuelDemandRead, move day: record.tables.domains.economy.FuelAwardDay, hour: i32) {
-    let demand = joined.take_parts(move read, one.country)
-    let award_day = joined.take_recipients(move day, one.country, hour)
+priv fn row_of(one: engine.fuel.CountryFuelStatusRow, move demand: record.tables.domains.economy.FuelDemandRead, move award_day: record.tables.domains.economy.FuelAwardDay) -> record.tables.domains.economy.CountryFuelRow {
     let none = record.rows.Retired { value: 0i64 }
     let no_count = record.rows.Retired { value: 0i32 }
-    joined.countries.push(record.tables.domains.economy.CountryFuelRow {
+    record.tables.domains.economy.CountryFuelRow {
         country: one.country, current_raw: one.current_raw, maximum_raw: one.maximum_raw, gain_raw: none, cost_raw: none, gain_from_states_raw: none, lend_lease_gain_raw: one.lend_lease_gain_raw, lend_lease_consumption_raw: none
         gain_per_oil_raw: none, history_index: no_count, remaining_hours: no_count, ring_gain_raw: one.ring_gain_raw, ring_consumed_raw: one.ring_consumed_raw, ring_other_raw: one.ring_other_raw, ring_requested_0_raw: none
         ring_requested_1_raw: none, ring_requested_2_raw: none, ring_received_0_raw: one.ring_received_raw[0], ring_received_1_raw: one.ring_received_raw[1], ring_received_2_raw: one.ring_received_raw[2]
         country_instance: .Value(one.country_instance), awards: .Value(record.rows.Nothing {}), demand: .Value(move demand), award_day: .Value(move award_day)
-    })
+    }
 }
 
 /// Also lets go of the names that came with the events.
@@ -163,7 +125,7 @@ pub fn Fuel.settled(mut fuel: Fuel) needs { collector.memory.Keeping } {
 }
 /// The days begin anew, so the next 23 hours have none that is whole.
 pub fn Fuel.forget(mut fuel: Fuel) {
-    fuel.picture.forget()
+    fuel.stocks.forget()
     fuel.demand.forget()
     fuel.days.clear()
     fuel.held = FuelHeld.new()

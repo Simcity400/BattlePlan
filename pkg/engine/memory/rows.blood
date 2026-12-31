@@ -6,8 +6,8 @@ namespace engine.memory
 pub struct Shape<Of> {
     priv parts: Vec<Part>
     priv stride: u64
-    /// For each byte of the object up to the last part, where a row keeps it, counted from 1. 0 is nowhere.
-    priv places: Vec<u16>
+    /// For each byte of the object up to the last part, how many bytes from it on a row keeps side by side, and above these 16 bits where it keeps the first. 0 is nowhere.
+    priv places: Vec<u32>
 }
 
 /// When one of the parts leads nowhere, no row is ever whole, and `Gathered.read` reads each field by itself.
@@ -16,29 +16,36 @@ pub fn Shape.new<Of>(parts: [Part]) -> Shape<Of> {
         if part.from >= OUT_OF_REACH || part.length >= OUT_OF_REACH { return Shape { parts: [Part { from: OUT_OF_REACH, length: 1 }], stride: 1, places: [] } }
     }
     let kept: Vec<Part> = []
-    let places: Vec<u16> = []
-    let stride: u64 = 0
+    let places: Vec<u32> = []
+    let row: Vec<u64> = []
     for part in parts {
         assert part.length > 0
         places.reserve(part.from + part.length)
         while places.len() < part.from + part.length { places.push(0) }
-        for i in 0..part.length { places[part.from + i] = (stride + i + 1).to_u16() }
+        for i in 0..part.length { row.push(part.from + i) }
         kept.push(part)
-        stride += part.length
     }
+    let stride = row.len()
     assert stride < 0xffff
+    // From the end: how far the object goes on side by side from here. Of a byte that two parts name, the place counts from which it goes on the furthest.
+    let run: u64 = 0
+    for left in 0..stride {
+        let at = stride - 1 - left
+        run = if left > 0 && row[at + 1] == row[at] + 1 { run + 1 } else { 1 }
+        if run >= (places[row[at]] & 0xffff).to_u64() { places[row[at]] = at.to_u32() << 16 | run.to_u32() }
+    }
     Shape { parts: move kept, stride, places: move places }
 }
 pub fn Shape.stride<Of>(shape: Shape<Of>) -> u64 { shape.stride }
 /// The parts in the order in which a row keeps them.
 pub fn Shape.parts<Of>(shape: Shape<Of>) -> [Part] from { shape } { shape.parts.view_of() }
 
-/// Where a row keeps a field, when one part holds all of it.
-priv fn Shape.place<Of>(shape: Shape<Of>, offset: u64, width: u64) -> Option<u64> {
-    if offset + width > shape.places.len() { return .None }
-    let first = shape.places[offset].to_u64()
-    if first == 0 || shape.places[offset + width - 1].to_u64() != first + width - 1 { return .None }
-    .Some(first - 1)
+/// Where a row keeps a field, when it keeps all of it side by side.
+@inline
+fn Shape.place<Of>(shape: Shape<Of>, offset: u64, width: u64) -> Option<u64> {
+    if offset >= shape.places.len() { return .None }
+    let place = shape.places[offset].to_u64()
+    if place == 0 || place & 0xffff < width { .None } else { .Some(place >> 16) }
 }
 
 /// The fields to copy from a class that Postern 1.20.2 changed, for that build and for those before it. Make it a `const`
@@ -137,6 +144,16 @@ pub fn Gathered.get<Of, T: Raw>(rows: Gathered<Of>, row: u64, field: Field<Of, T
 pub fn Gathered.read<Of, T: Raw>(rows: Gathered<Of>, row: u64, field: Field<Of, T>) -> Option<T> needs { Memory } {
     let copied = rows.get(row, field)
     if copied.is_some() { copied } else { rows.object(row).read(field) }
+}
+/// Where the rows of a gathering keep a field. It is the same place in each, so whoever asks many rows for it looks for it once (`Gathered.placed`).
+@derive(Copy)
+pub struct Placed<Of, T> { priv field: Field<Of, T>, priv at: Option<u64> }
+pub fn Gathered.placed<Of, T: Raw>(rows: Gathered<Of>, field: Field<Of, T>) -> Placed<Of, T> { Placed { field, at: rows.shape.place(field.offset, Raw.width<T>()) } }
+/// The same as `read`.
+@inline
+pub fn Gathered.at<Of, T: Raw>(rows: Gathered<Of>, row: u64, place: Placed<Of, T>) -> Option<T> needs { Memory } {
+    if place.at is .Some(at) && rows.is_whole(row) { return .Some(Raw.from_word(load(rows.bytes, row * rows.shape.stride + at, Raw.width<T>()))) }
+    rows.object(row).read(place.field)
 }
 /// The bytes of a part, when the row is whole and one part holds them.
 pub fn Gathered.bytes<Of>(rows: Gathered<Of>, row: u64, from: u64, length: u64) -> Option<[u8]> from { rows } {

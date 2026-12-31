@@ -1,0 +1,57 @@
+/// Whose demand is laid out and told in an hour: only that of the countries that ask otherwise than they did.
+namespace collector.economy.fuel
+
+/// What was told last of each country's demand but for the parts that are rows of their own, rising by country, and which of its lives its stock was read of.
+struct ToldDemand { countries: Vec<ToldCountry> }
+priv struct ToldCountry { country: u32, instance: Option<u32>, rest: record.tables.domains.economy.FuelDemandRead }
+fn ToldDemand.new() -> ToldDemand { ToldDemand { countries: [] } }
+
+/// The rows of the parts, and of which countries these are all there are. `is_whole`: they are those of everybody.
+struct LaidDemand { rows: Vec<record.tables.domains.economy.FuelDemandPartRow>, covers: Vec<collector.projection.Range>, is_whole: bool }
+
+/// Lays the demand of those out who ask otherwise, or of everybody when `is_anew` or when the stocks are those of other countries. **Cost:** a look at each stock, and for one that asks otherwise its divisions, wings, fleets and armies.
+fn Demand.lay(mut demand: Demand, stocks: [engine.fuel.CountryFuelStatusRow], is_anew: bool) -> LaidDemand {
+    let order: Vec<(u32, u64)> = [(stocks[i].country, i) for i in 0..stocks.len()]
+    order.sort()
+    let had = std.mem.take(mut demand.told.countries)
+    let is_whole = is_anew || demand.others.is_all || demand.asked.why.is_some() || had.len() != order.len()
+    for i in 0..order.len() { if !is_whole && had[i].country != order[i].0 { is_whole = true } }
+    let laid = LaidDemand { rows: [], covers: [], is_whole }
+    if is_whole { had.clear() }
+    for i in 0..order.len() {
+        let (country, place) = order[i]
+        let instance = stocks[place].country_instance
+        if !is_whole && !demand.others.countries.contains(country) && had[i].instance == instance { continue }
+        let rest = take_parts(demand.asked.read_of(demand.index, country, instance), country, mut laid.rows)
+        let told = ToldCountry { country, instance, rest: move rest }
+        if is_whole { had.push(move told) } else {
+            had[i] = move told
+            laid.covers.push(collector.projection.Range.from_owner<record.tables.domains.economy.FuelDemandPartRow>(country))
+        }
+    }
+    demand.told.countries = move had
+    demand.others = Others { is_all: false, countries: Set.new() }
+    laid
+}
+/// What a country asks for but for the parts, behind `lay` with the same stocks.
+fn Demand.rest_of(demand: Demand, country: u32) -> record.tables.domains.economy.FuelDemandRead {
+    let place = demand.told.countries.partition_point { one => one.country < country }
+    demand.told.countries[place].rest.clone()
+}
+/// Lists that don't fit the keys of their tables stay in the row of the country.
+priv fn take_parts(move read: record.tables.domains.economy.FuelDemandRead, country: u32, mut rows: Vec<record.tables.domains.economy.FuelDemandPartRow>) -> record.tables.domains.economy.FuelDemandRead {
+    if !read.splittable() { return read }
+    match move (try record.tables.domains.economy.FuelDemandRead.split(move read, country)) {
+        .Ok(both) => {
+            let (rest, parts) = move both
+            rows.append_move(move parts)
+            move rest
+        }
+        // What can be split was just found to fit.
+        .Err(invalid) => {
+            let nothing: record.tables.domains.economy.FuelDemandRead = record.rows.Value.zero()
+            nothing.reason = std.bytes.of_str(invalid.why)
+            nothing
+        }
+    }
+}

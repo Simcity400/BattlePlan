@@ -83,6 +83,8 @@ pub fn Batch.clear(mut batch: Batch) {
 }
 
 pub fn Batch.len(batch: Batch) -> u64 { batch.keys.len() }
+/// Before the first sparse row, every column is still dense.
+pub fn Batch.column_mask(batch: Batch) -> u64 { record.rows.full_mask(batch.columns.len()) }
 /// The keys of its rows, in their order.
 pub fn Batch.keys(batch: Batch) -> [uint.U128] from { batch } { batch.keys.view_of() }
 /// Whether a row gives every column.
@@ -105,6 +107,12 @@ pub fn Batch.fill(mut batch: Batch, column: u64, value: Option<i32>) fails { rec
 /// Adds a row whose slot is known, `record.rows.NEW_ROW` for one that is new.
 pub fn Batch.push_at(mut batch: Batch, slot: u32, key: uint.U128, cells: record.rows.Cells) fails { record.Invalid } {
     batch.push(key, cells)?
+    batch.slots.push(slot)
+}
+
+/// The slot is known and only the cells that changed are here, as for `push_asked`.
+pub fn Batch.push_asked_at(mut batch: Batch, slot: u32, key: uint.U128, asked: u64, cells: record.rows.Cells, mut dense: u64) fails { record.Invalid } {
+    batch.push_asked(key, asked, cells, mut dense)?
     batch.slots.push(slot)
 }
 

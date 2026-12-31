@@ -170,7 +170,7 @@ pub fn FuelDemandCountries.capture_range(state: u64, first: u32, end: u32) -> Fu
 
 priv fn capture_slots(state: u64, count: u64, slot_at: (u64) -> u32) -> FuelDemandCountries needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(state)?
-    let registry = engine.equipment.HeaderResolver.new()
+    let registry = engine.equipment.HeaderResolver.of_pass()
     let out = FuelDemandCountries {}
     for i in 0..count {
         let slot = slot_at(i)

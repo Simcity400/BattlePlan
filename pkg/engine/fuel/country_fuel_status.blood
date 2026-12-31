@@ -54,45 +54,62 @@ priv struct StatusHead { row: CountryFuelStatusRow, consumers: Result<engine.mem
 
 /// Why a table has no rows. The first reason stays.
 priv struct FuelReasons { fuel: Option<str> = .None, consumers: Option<str> = .None }
-priv fn note(mut reason: Option<str>, result: Result<(), engine.memory.Refused>) {
-    if reason.is_some() { return }
-    if result is .Err(refusal) { reason = .Some(refusal.why.clone()) }
-}
 
-pub fn CountryFuelStatus.walk(game_state: u64, mut rows: Vec<CountryFuelStatusRow>, mut consumers: Vec<ConsumerRow>) -> CountryFuelStatusOutcomes needs { engine.memory.Game } {
+/// A country's fuel. Either of the two may be wrong alone.
+pub struct CountryFuel { pub stock: Result<CountryFuelStatusRow, engine.memory.Refused>, pub consumers: Result<Vec<ConsumerRow>, engine.memory.Refused> }
+
+/// The fuel of the country at a place of the game's list, `.None` where there is no country.
+pub fn CountryFuelStatus.read_at(countries: engine.country.CountryReader, slot: u32) -> Option<CountryFuel> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = some(exe.sites.at(CountryFuelStatus.VTABLE_RVA), "fuel module address overflow")?
+    let .Some(country) = countries.at(slot)? else { return .None }
+    let head = read_head(table, country)?
+    .Some(CountryFuel { stock: try stock_of(head), consumers: try consumers_of(country.id, head) })
+}
+/// The tables that these make, in the order of the game's list. Nothing behind one that couldn't be read counts.
+pub fn CountryFuelStatus.join(read: [Result<Option<CountryFuel>, engine.memory.Refused>], mut rows: Vec<CountryFuelStatusRow>, mut consumers: Vec<ConsumerRow>) -> CountryFuelStatusOutcomes {
     let (first_row, first_consumer) = (rows.len(), consumers.len())
     let reasons = FuelReasons {}
-    let walked = try walk_countries(game_state, mut rows, mut consumers, mut reasons)
-    note(mut reasons.fuel, walked)
-    note(mut reasons.consumers, walked)
+    let found = false
+    for one in read {
+        match one {
+            .Ok(.None) => {}
+            .Ok(.Some(fuel)) => {
+                found = true
+                if reasons.fuel.is_none() { match fuel.stock { .Ok(row) => rows.push(row.clone()), .Err(refusal) => reasons.fuel = .Some(refusal.why.clone()) } }
+                if reasons.consumers.is_none() { match fuel.consumers { .Ok(own) => consumers.append_copy(own), .Err(refusal) => reasons.consumers = .Some(refusal.why.clone()) } }
+            }
+            .Err(refusal) => {
+                found = true
+                reasons.takes_both(refusal.why)
+                break
+            }
+        }
+    }
+    if !found { reasons.takes_both("fuel country table has no countries") }
     let fuel = ended(mut rows, first_row, reasons.fuel)
     let of_consumers = ended(mut consumers, first_consumer, reasons.consumers)
     CountryFuelStatusOutcomes { fuel: move fuel, consumers: move of_consumers }
+}
+priv fn FuelReasons.takes_both(mut reasons: FuelReasons, why: str) {
+    if reasons.fuel.is_none() { reasons.fuel = .Some(why.clone()) }
+    if reasons.consumers.is_none() { reasons.consumers = .Some(why.clone()) }
+}
+
+pub fn CountryFuelStatus.walk(game_state: u64, mut rows: Vec<CountryFuelStatusRow>, mut consumers: Vec<ConsumerRow>) -> CountryFuelStatusOutcomes needs { engine.memory.Game } {
+    let read: Vec<Result<Option<CountryFuel>, engine.memory.Refused>> = []
+    match (try engine.country.CountryReader.new(game_state)) {
+        .Ok(countries) => for slot in 1..countries.count() {
+            read.push(try CountryFuelStatus.read_at(countries, slot))
+            if read[read.len() - 1].is_err() { break }
+        }
+        .Err(refusal) => read.push(.Err(engine.memory.Refused { why: refusal.why.clone() }))
+    }
+    CountryFuelStatus.join(read, mut rows, mut consumers)
 }
 priv fn ended<T>(mut rows: Vec<T>, before: u64, reason: Option<str>) -> engine.memory.Outcome {
     let .Some(why) = reason else { return .Rows(rows.len() - before) }
     rows.truncate(before)
     .Unavailable(why.clone())
-}
-
-priv fn walk_countries(game_state: u64, mut rows: Vec<CountryFuelStatusRow>, mut consumers: Vec<ConsumerRow>, mut reasons: FuelReasons) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let countries = engine.country.CountryReader.new(game_state)?
-    let table = some(exe.sites.at(CountryFuelStatus.VTABLE_RVA), "fuel module address overflow")?
-    let found = false
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
-        found = true
-        let head = read_head(table, country)?
-        if reasons.fuel.is_none() {
-            let pushed = try push_fuel(head, mut rows)
-            note(mut reasons.fuel, pushed)
-        }
-        if reasons.consumers.is_none() {
-            let pushed = try push_consumers(country.id, head, mut consumers)
-            note(mut reasons.consumers, pushed)
-        }
-    }
-    if !found { return refused("fuel country table has no countries")? }
 }
 
 /// From the start of the status up to the end of the list of consumers.
@@ -137,7 +154,7 @@ priv fn settled(result: Result<engine.memory.List, engine.memory.Refused>) -> en
     }
 }
 
-priv fn push_fuel(head: StatusHead, mut rows: Vec<CountryFuelStatusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn stock_of(head: StatusHead) -> CountryFuelStatusRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let hours = settled(head.hours)?
     let bytes = Vec.zeroed_u8(HOURS.to_u64() * HOUR_STRIDE)
     if !engine.memory.read_bytes(hours.data, mut bytes) { return refused("fuel history ring unreadable")? }
@@ -154,10 +171,11 @@ priv fn push_fuel(head: StatusHead, mut rows: Vec<CountryFuelStatusRow>) needs {
     row.ring_consumed_raw = sums[1]
     row.ring_other_raw = sums[2]
     row.ring_received_raw = [sums[3], sums[4], sums[5]]
-    rows.push(move row)
+    move row
 }
 
-priv fn push_consumers(country: u32, head: StatusHead, mut consumers: Vec<ConsumerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn consumers_of(country: u32, head: StatusHead) -> Vec<ConsumerRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let consumers: Vec<ConsumerRow> = []
     let list = settled(head.consumers)?
     let bytes = Vec.zeroed_u8(list.count.to_u64() * FuelConsumer.STRIDE)
     if !engine.memory.read_bytes(list.data, mut bytes) { return refused("fuel consumer entries unreadable")? }
@@ -170,4 +188,5 @@ priv fn push_consumers(country: u32, head: StatusHead, mut consumers: Vec<Consum
             received_raw: i64_in(bytes, at + FuelConsumer.RECEIVED.offset)
         })
     }
+    move consumers
 }

@@ -66,12 +66,19 @@ pub struct SpeedCache {
     priv definitions: engine.world.DefinitionMemo
     /// By where a navy's numbers lie. No bytes are kept of a navy whose numbers cannot be read together.
     priv navies: Map<u64, Vec<u8>>
+    /// What the countries of the hour say of themselves, each read when it is first met: many are at war with the same ones. By their addresses.
+    priv parties: Map<u64, Party>
+    priv foes: Map<u64, Foe>
 }
+/// `intel`: whether it has one. `slot`: where the intel of others on it stands in theirs, `.None` for nowhere. `rows`: its own on others. Each is refused by itself, so that whoever asks hears the first reason that he meets.
+priv struct Party { intel: Option<engine.memory.Refused>, slot: Result<Option<u32>, engine.memory.Refused>, rows: Option<engine.memory.List> }
+/// Of a country that is somebody's enemy besides, whether it fights no more, and its numbers at sea.
+priv struct Foe { is_out: Result<bool, engine.memory.Refused>, numbers: Result<engine.memory.List, engine.memory.Refused> }
 @derive(Copy)
 priv struct AreaTerms { id: Option<u32>, weather: Option<i64> }
 priv const NO_AREA: AreaTerms = AreaTerms { id: .None, weather: .None }
 
-pub fn SpeedCache.new() -> SpeedCache { SpeedCache { areas: [], listed: .None, weather: .None, definitions: engine.world.DefinitionMemo.try_with_capacity(1), navies: Map.new() } }
+pub fn SpeedCache.new() -> SpeedCache { SpeedCache { areas: [], listed: .None, weather: .None, definitions: engine.world.DefinitionMemo.try_with_capacity(1), navies: Map.new(), parties: Map.new(), foes: Map.new() } }
 /// Forgets the last hour, and makes room for so many regions.
 pub fn SpeedCache.begin(mut cache: SpeedCache, regions: u64) {
     cache.finish()
@@ -82,6 +89,8 @@ pub fn SpeedCache.finish(mut cache: SpeedCache) {
     cache.listed = .None
     cache.weather = .None
     cache.navies.clear()
+    cache.parties.clear()
+    cache.foes.clear()
     cache.definitions.clear()
 }
 
@@ -189,7 +198,7 @@ priv fn area_weather(state: u64, id: u32, mut cache: SpeedCache) -> i64 needs { 
 priv fn threat_in(countries: engine.country.CountryReader, area: u32, mut owner: TransportOwner, mut cache: SpeedCache) -> Option<Threat> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if owner.modifier.is_none() { owner.modifier = .Some(threat_modifier(owner.state, owner.country)?) }
     let .Some(modifier) = owner.modifier ?? .None else { return .None }
-    if owner.enemies.is_none() { owner.enemies = .Some(read_enemies(countries, owner.state, owner.country)?) }
+    if owner.enemies.is_none() { owner.enemies = .Some(read_enemies(countries, owner.state, owner.country, mut cache)?) }
     let (total, mean) = enemy_strength(owner.enemies, area, mut cache)?
     let maximum = transport_global(MAXIMUM_THREAT, FIRST_WORD)?.to_i64()
     let share = transport_fraction(if total < 0 { 0 } else if total > maximum { maximum } else { total }, maximum)?
@@ -241,13 +250,14 @@ priv fn threat_effect(modifier: u64) -> Option<(i64, game.values.modifiers.Opera
 }
 
 /// Every enemy that still fights and has a navy, up to the first that is refused.
-priv fn read_enemies(countries: engine.country.CountryReader, state: u64, owner: engine.memory.Country) -> Enemies needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let own_intel = navy_intel(owner)?
+priv fn read_enemies(countries: engine.country.CountryReader, state: u64, owner: engine.memory.Country, mut cache: SpeedCache) -> Enemies needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = cache.party(countries, owner)
+    if own.intel is .Some(refused) { fail refused.clone() }
     let diplomacy = transport_diplomacy(owner)?
     let .Some(listed) = the<engine.parts.DiplomacyStatus>(diplomacy).list(engine.parts.DiplomacyStatus.ENEMY_COUNTRIES, 4) else { fail engine.memory.Refused { why: "transport enemy roster invalid" } }
     let enemies = Enemies { navies: [], why: .None }
     for index in 0..listed.count {
-        let read = try read_enemy(countries, state, owner, own_intel, element_or(listed, index, 4, "transport enemy index overflow")?)
+        let read = try read_enemy(countries, state, own, element_or(listed, index, 4, "transport enemy index overflow")?, mut cache)
         match read {
             .Ok(enemy) => if enemy is .Some(navy) { enemies.navies.push(navy) }
             .Err(refused) => {
@@ -258,17 +268,51 @@ priv fn read_enemies(countries: engine.country.CountryReader, state: u64, owner:
     }
     enemies
 }
-priv fn read_enemy(countries: engine.country.CountryReader, state: u64, owner: engine.memory.Country, own_intel: u64, entry: u64) -> Option<EnemyNavy> needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_enemy(countries: engine.country.CountryReader, state: u64, own: Party, entry: u64, mut cache: SpeedCache) -> Option<EnemyNavy> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(raw) = engine.memory.read<u32>(entry) else { fail engine.memory.Refused { why: "transport enemy reference unreadable" } }
     let country = countries.resolve(raw)?
-    if the<engine.country.Country>(country.pointer).expect(engine.country.Country.FOG_NETWORK_TABLE_COUNT, NO_INPUT)? <= 0 { return .None }
+    let foe = cache.foe(state, country)
+    if settled_in(foe.is_out)? { return .None }
+    let their = cache.party(countries, country)
+    if their.intel is .Some(refused) { fail refused.clone() }
+    let known = known_navy(own, their)?
+    let weight = known.wrapping_sub(known_navy(their, own)?)
+    .Some(EnemyNavy { weight, numbers: settled_in(foe.numbers)? })
+}
+priv fn settled_in<T: std.Copy>(read: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
+    match read {
+        .Ok(value) => value
+        .Err(refused) => fail refused.clone()
+    }
+}
+priv fn SpeedCache.foe(mut cache: SpeedCache, state: u64, country: engine.memory.Country) -> Foe needs { engine.memory.Game } {
+    if !cache.foes.contains(country.pointer) { cache.foes.insert(country.pointer, Foe { is_out: try fights_no_more(country), numbers: try numbers_at_sea(state, country) }) }
+    cache.foes.lookup(country.pointer) ?? Foe { is_out: .Ok(true), numbers: .Ok(engine.memory.List {}) }
+}
+priv fn fights_no_more(country: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if the<engine.country.Country>(country.pointer).expect(engine.country.Country.FOG_NETWORK_TABLE_COUNT, NO_INPUT)? <= 0 { return true }
     let diplomacy = transport_diplomacy(country)?
-    if the<engine.country.DiplomacyStatus>(diplomacy).expect(engine.country.DiplomacyStatus.CAPITULATED, NO_INPUT)? != 0 { return .None }
-    let their_intel = navy_intel(country)?
-    let known = known_navy(countries, own_intel, their_intel, country)?
-    let weight = known.wrapping_sub(known_navy(countries, their_intel, own_intel, owner)?)
-    let navy = StrategicNavyManager.navy(state, country)?
-    .Some(EnemyNavy { weight, numbers: regional_numbers(navy)? })
+    the<engine.country.DiplomacyStatus>(diplomacy).expect(engine.country.DiplomacyStatus.CAPITULATED, NO_INPUT)? != 0
+}
+priv fn numbers_at_sea(state: u64, country: engine.memory.Country) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { regional_numbers(StrategicNavyManager.navy(state, country)?)? }
+priv fn SpeedCache.party(mut cache: SpeedCache, countries: engine.country.CountryReader, country: engine.memory.Country) -> Party needs { engine.memory.Game } {
+    if !cache.parties.contains(country.pointer) { cache.parties.insert(country.pointer, read_party(countries, country)) }
+    cache.parties.lookup(country.pointer) ?? Party { intel: .Some(engine.memory.Refused { why: NO_POINTER }), slot: .Ok(.None), rows: .None }
+}
+priv fn read_party(countries: engine.country.CountryReader, country: engine.memory.Country) -> Party needs { engine.memory.Game } {
+    let read = try navy_intel(country)
+    match read {
+        .Ok(intel) => Party { intel: .None, slot: try slot_of(countries, intel, country), rows: engine.memory.List.read(intel.wrapping_add(engine.country.CountryIntel.DATA.offset), engine.country.CountryIntelRow.STRIDE) }
+        .Err(refused) => Party { intel: .Some(refused.clone()), slot: .Ok(.None), rows: .None }
+    }
+}
+/// Where others keep what they know of a country, whose own intel lies there.
+priv fn slot_of(countries: engine.country.CountryReader, intel: u64, country: engine.memory.Country) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = the<engine.country.CountryIntel>(intel).expect(engine.country.CountryIntel.OWNER, NO_INPUT)?
+    if raw <= 0 { return .None }
+    let resolved = countries.resolve(raw.to_u32())?
+    if resolved.pointer != country.pointer { fail engine.memory.Refused { why: "transport intel owner mismatch" } }
+    .Some(resolved.canonical_slot)
 }
 priv fn transport_diplomacy(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pointer = transport_pointer(the<engine.country.Country>(country.pointer), engine.country.Country.DIPLOMACY_STATUS)?
@@ -281,14 +325,11 @@ priv fn navy_intel(country: engine.memory.Country) -> u64 needs { engine.memory.
     check_transport(pointer, engine.country.CountryIntel.VTABLE_RVA, "transport intel identity mismatch")?
     pointer
 }
-/// How much the holder of `source` knows of the navy of `country`, whose own intel lies at `target`.
-priv fn known_navy(countries: engine.country.CountryReader, source: u64, target: u64, country: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let raw = the<engine.country.CountryIntel>(target).expect(engine.country.CountryIntel.OWNER, NO_INPUT)?
-    if raw <= 0 { return 0 }
-    let resolved = countries.resolve(raw.to_u32())?
-    if resolved.pointer != country.pointer { fail engine.memory.Refused { why: "transport intel owner mismatch" } }
-    let .Some(rows) = engine.memory.List.read(source.wrapping_add(engine.country.CountryIntel.DATA.offset), engine.country.CountryIntelRow.STRIDE) else { fail engine.memory.Refused { why: "transport intel array invalid" } }
-    let .Some(row) = rows.element(resolved.canonical_slot, engine.country.CountryIntelRow.STRIDE) else { return 0 }
+/// How much one country knows of the navy of another.
+priv fn known_navy(mine: Party, other: Party) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(slot) = settled_in(other.slot)? else { return 0 }
+    let .Some(rows) = mine.rows else { fail engine.memory.Refused { why: "transport intel array invalid" } }
+    let .Some(row) = rows.element(slot, engine.country.CountryIntelRow.STRIDE) else { return 0 }
     the<engine.country.CountryIntelRow>(row).expect(engine.country.CountryIntelRow.NAVY, NO_INPUT)?
 }
 

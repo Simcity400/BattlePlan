@@ -1,0 +1,64 @@
+/// The stock of each country's fuel and what its three kinds of consumers got, a piece of the picture for each country.
+namespace collector.economy.fuel
+
+struct Stocks {
+    picture: collector.raw.Picture
+    /// How long the game's list of countries was, 0 when nothing stands.
+    priv count: u32
+    /// By the places of that list, from the first one on.
+    priv read: Vec<Result<Option<engine.fuel.CountryFuel>, engine.memory.Refused>>
+    rows: collector.economy.Found<engine.fuel.CountryFuelStatusRow>
+    consumers: collector.economy.Found<engine.fuel.ConsumerRow>
+}
+fn Stocks.new() -> Stocks { Stocks { picture: collector.raw.Picture.new("CountryFuel"), count: 0, read: [], rows: collector.economy.Found.nothing(), consumers: collector.economy.Found.nothing() } }
+fn Stocks.forget(mut stocks: Stocks) {
+    stocks.count = 0
+    stocks.read.clear()
+    stocks.picture.forget()
+}
+
+/// **Cost:** a read of each country whose fuel differs, and the lists of both tables are put together anew when any does.
+fn Stocks.look(mut stocks: Stocks, game: u64) needs { engine.memory.Game } {
+    let countries = try engine.country.CountryReader.new(game)
+    let .Ok(reader) = countries else {
+        stocks.forget()
+        if countries is .Err(refused) {
+            stocks.rows.refuse(refused.why)
+            stocks.consumers.refuse(refused.why)
+        }
+        return
+    }
+    let count = reader.count()
+    if stocks.count != count { stocks.forget() }
+    let read = std.mem.take(mut stocks.read)
+    let differing: Option<Vec<(u64, collector.raw.Seen)>> = if stocks.count == 0 { .None } else { stocks.picture.again({ slot, mut log => read[slot - 1] = read_stock(reader, slot.to_u32(), mut log) }) }
+    let is_other = !(differing is .Some(all) && all.is_empty())
+    if differing.is_none() {
+        stocks.picture.forget()
+        read.clear()
+        for slot in 1..count {
+            let _ = stocks.picture.piece(slot.to_u64()) { mut log => read.push(read_stock(reader, slot, mut log)) }
+            // How long the list says it is means nothing then.
+            if read[read.len() - 1].is_err() { break }
+        }
+    }
+    // Behind one that can't be read nobody is known, so all are read in the next hour.
+    stocks.count = if read.any({ one => one.is_err() }) { 0 } else { count }
+    if is_other {
+        stocks.rows.rows.clear()
+        stocks.consumers.rows.clear()
+        let ends = engine.fuel.CountryFuelStatus.join(read, mut stocks.rows.rows, mut stocks.consumers.rows)
+        stocks.rows.end = ends.fuel.clone()
+        stocks.consumers.end = ends.consumers.clone()
+    }
+    stocks.read = move read
+}
+priv fn read_stock(countries: engine.country.CountryReader, slot: u32, mut log: collector.raw.Log) -> Result<Option<engine.fuel.CountryFuel>, engine.memory.Refused> needs { engine.memory.Game } {
+    let (read, reads) = provide { engine.memory.Memory.Noting() } {
+        let read = try engine.fuel.CountryFuelStatus.read_at(countries, slot)
+        (move read, collector.raw.Noted.taken())
+    }
+    log.add(reads)
+    if read is .Err(_) || (read is .Ok(.Some(fuel)) && (fuel.stock.is_err() || fuel.consumers.is_err())) { log.fail_tables(1) }
+    move read
+}

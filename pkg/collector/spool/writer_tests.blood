@@ -113,6 +113,58 @@ test "hours that follow each other are one segment of the spool and one run of t
     }
 }
 
+/// In the collector the spool goes first. A cut in between may leave the two readers at different hours,
+/// but each whole record they can still see must be the same one as on an uninterrupted disk.
+priv fn write_pair() needs { Desk } fails { std.sys.IoError } {
+    let writer = a_writer() catch { _ => fail std.sys.io(.Invalid, "can't begin") }
+    defer writer.close()
+    for step in 0..3i32 {
+        let ok = hand_campaign(mut writer, a_head(FIRST + step, 1), .None) catch { _ => fail std.sys.io(.Invalid, "can't make the hour") }
+        if !ok { fail std.sys.io(.Invalid, "cut") }
+    }
+    if !writer.finish([], [], [], 0, 1) { fail std.sys.io(.Invalid, "cut at stop") }
+}
+
+priv fn readable_hours() -> Vec<(u64, Vec<u8>, Vec<u8>)> needs { std.sys.Fs } {
+    let journal = record.journal.Journal.open(std.path.join(ROOT, CAMPAIGN), 0, true)
+    defer journal.close()
+    let hours: Vec<(u64, Vec<u8>, Vec<u8>)> = []
+    while (try journal.record()) is .Ok(.Some(next)) {
+        if next is .Hour { witness, manifest } {
+            let length = journal.sections_left()
+            let .Ok(sections) = try journal.section(length) else { break }
+            hours.push((if witness is .Some(seen) { seen.qpc } else { 0 }, manifest.clone(), sections.to_vec()))
+        }
+        journal.advance()
+    }
+    hours
+}
+
+priv layer PairCut(spool: Vec<u8>, hours: Vec<(u64, Vec<u8>, Vec<u8>)>): std.sim.CutSweepTarget needs { Desk } {
+    fn setup() fails { std.sys.IoError } { () }
+    fn run() fails { std.sys.IoError } { write_pair()? }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let path = std.path.join(std.path.join(ROOT, CAMPAIGN), record.spool.segment_name(0))
+        let bytes = (try std.sys.Fs.read(path)).ok() ?? []
+        let good = record.spool.recover(bytes).valid_bytes
+        let kept = readable_hours()
+        good <= spool.len() && bytes.view_of()[..good] == spool.view_of()[..good] && kept.len() <= hours.len() && kept.view_of() == hours.view_of()[..kept.len()]
+    }
+}
+
+test "a cut between the spool and journal leaves two prefixes of the same recording" {
+    provide { std.sim.SimDisk, std.sys.SimFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        write_pair()?
+        let spool = std.sys.Fs.read(std.path.join(std.path.join(ROOT, CAMPAIGN), record.spool.segment_name(0)))?
+        let hours = readable_hours()
+        assert hours.len() == 3 && record.spool.recover(spool).valid_bytes == spool.len()
+        provide { PairCut(spool, hours) } {
+            let swept = std.sim.sim_fs_cut_sweep()?
+            assert swept.baseline() && swept.edges() > 15 && swept.passed()
+        }
+    }
+}
+
 /// Tells how long each file was that somebody had brought to the disk.
 priv layer Synced(lengths: std.sync.Channel<u64>): std.sys.Fs needs { std.sys.Fs } {
     fn sync(file: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
