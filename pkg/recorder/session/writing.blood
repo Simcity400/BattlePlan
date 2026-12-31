@@ -160,9 +160,9 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         if held_up >= HELD_UP && lent.pace.manner() != .Foreground {
             say("The writer was held up for ${game.text.fixed(held_up.to_f64() / 1e9, 1)} s by a commit or a compaction; ${hours_waiting(journal_hours(writing.places.session), lent.pace)} hours wait in the journal.")
         }
-        // Only what is committed can be seen, so whoever watches has each second's hours at once.
+        // Only what is committed can be seen, so whoever watches has each second's hours at once, and whoever comes while the game stands still has those that were written before.
         // At Stop answer Rest first: the last commit can take these hours with it.
-        if grew && (!has_written || writing.now.hours_shown) && lent.pace.manner() != .Foreground {
+        if (writing.now.hours_shown || (grew && !has_written)) && lent.pace.manner() != .Foreground {
             live.work_ahead(writing.places, saves, lent, { => !inbox.is_rest_asked() })
         }
         has_written = has_written || grew
