@@ -822,6 +822,22 @@ test "whoever gets an order or loses it says so in that hour, though nobody list
     }
 }
 
+test "an army that comes under a group that nobody has asked for says in that hour what the group orders" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+        let world = whole_world()
+        put_orders(mut world)
+        world.u64(ORDERED + 0x40, collector.divisions.A1 + engine.army.OrdersGroupMember.HOST_OFFSET.offset)
+        world.u64(collector.divisions.G1 + engine.army.OrdersGroup.PARENT.offset, 0)
+        let beside = Beside.new()
+        for _ in 0..4 { assert beside.reads(world) }
+        assert beside.panels.parts[0].status[0].rows[0].has_order == 0
+        world.u64(collector.divisions.G1 + engine.army.OrdersGroup.PARENT.offset, ABOVE)
+        assert beside.reads(world) && beside.panels.looked().0 == 0 && beside.panels.parts[0].status[0].rows[0].has_order == 1
+        for watch in watches() { watch.close() }
+    }
+}
+
 test "a missing template with an all-ones reference stays readable" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         for watch in watches() { assert collector.timing.Marking.open(watch.number(), 64) != 0 }

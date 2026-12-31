@@ -433,6 +433,21 @@ test "of the supply only the digits count that are recorded" {
     assert !first.shows_same(Supply { inputs: .Some(inputs), origins: .None }) && !first.shows_same(Supply { inputs: .Some(inputs), origins: .Some([]) }) && !first.shows_same(Supply { inputs: .None, origins: .None })
 }
 
+test "what changed alone brings the lists of what is shared where a look at all of it would" {
+    let (country, other, state) = (Asked { kind: 0, owner: 3, at: 0x5000, list: 0x55b8 }, Asked { kind: 0, owner: 9, at: 0x5800, list: 0x5db8 }, Asked { kind: 4, owner: 7 << 32 | 3, at: 0x7000, list: 0 })
+    let (held, gone): (Vec<Common>, Vec<collector.projection.Range>) = ([], [])
+    for one in [state, country, other] { goes_by(mut held, (one.kind, one.owner), .Some(one), mut gone) }
+    assert [one.asked for one in held] == [country, other, state] && gone.is_empty()
+    for one in mut held { one.content = .Some(.Numbers([5])) }
+    // Another object has the state's number now, and nobody goes by the first country any more. Of whom nobody ever went by nothing is gone.
+    let moved = Asked { at: 0x8000, ..state }
+    goes_by(mut held, (4, state.owner), .Some(moved), mut gone)
+    goes_by(mut held, (0, other.owner), .Some(other), mut gone)
+    goes_by(mut held, (0, country.owner), .None, mut gone)
+    goes_by(mut held, (0, 4), .None, mut gone)
+    assert [(one.asked, one.content.is_some()) for one in held] == [(other, true), (moved, false)] && gone == [owner_range(0, 3)]
+}
+
 test "what a division needs to be carried is found by its place, or by its number" {
     let inputs = engine.equipment.DivisionOrderTransportInputs { naval_weight: .Some(6), paradrop_eligible: .Some(1), paradrop_modifiers: .Some(engine.equipment.ParadropTransportModifiers { country_term: 5, commander_term: .None }) }
     let plans = [engine.land.UnitRow { division: 3, inputs: .Some(inputs) }, engine.land.UnitRow { division: 8, inputs: .None }]
