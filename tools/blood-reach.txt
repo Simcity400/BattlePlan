@@ -72,7 +72,9 @@ app.turn.Maps
 app.turn.Old
 app.turn.Order
 app.turn.Ordered
+app.turn.OtherHours
 app.turn.OtherStill
+app.turn.OthersGiven
 app.turn.Owned
 app.turn.Piece
 app.turn.PieceOf

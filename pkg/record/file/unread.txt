@@ -325,6 +325,8 @@ pkg/app/turn/live.blood App.do_map App.finish_map_ahead App.follow_grab App.foll
 pkg/app/turn/beside.blood App.choose_leader App.drop_maps_beside App.hear_maps_beside App.map_beside_first App.maps_beside_first App.maps_beside_second App.tell_changes_beside Maps.take_beside_answer draw_beside hide_beside: the map job reports MapDone.unread or a table unreadable at the shown hour
 pkg/app/turn/others.blood read_other: asks the file behind the first hour; OtherRead.Not has the words, and the widget says them
 pkg/app/turn/others.blood read_others: passes OtherRead on
+pkg/app/turn/others.blood read_with_own: read_still asks the file behind the first hour; OtherRead.Not has its words, and the widget says them
+pkg/app/turn/others.blood first_parts App.take_own_part: parts of the game's files and no recording; a part that can't be read becomes the widget's words
 pkg/app/turn/still.blood files_of: content.Refused has the words, and read_other hands them on in OtherRead.Not
 pkg/app/turn/others.blood read_other_step: HeldNews.unread, with which Held.take changes nothing, or NewerHours.Not; the step is read again a second later
 pkg/app/turn/others.blood App.close_other_maps App.other_ask App.settle_others App.take_newer_other: take in what read_other and read_other_step have found, or give it back
