@@ -586,6 +586,7 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         return
     }
     if next.known is .Some(_) { lane.known = std.mem.replace(mut next.known, .None) }
+    if next.is_given_up { lane.gives_back(next) }
     if next.is_near {
         lane.is_near_away = false
         if next.is_made { lane.near.push(move next) } else { lane.idle.push(move next) }
@@ -609,12 +610,23 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         }
     }
     lane.empty_with = if next.is_made || !next.fills || next.is_given_up { .None } else { next.asked_with }
-    lane.lacks = !next.is_made || next.is_read
+    if !next.is_given_up { lane.lacks = !next.is_made || next.is_read }
     if next.is_sought {
         lane.sought = 0
         if next.is_made { lane.wait.comes(next.made_ns.saturating_sub(next.asked_ns)) }
     }
     if next.is_made { lane.come.push(move next) } else { lane.idle.push(move next) }
+}
+
+/// What was left for a click counts as never asked for: a start of a play, more of the shown hour, and an hour that was thought to be on its way. Behind the click each is asked for again.
+priv fn NextLane.gives_back(mut lane: NextLane, next: NextHour) {
+    if next.is_near {
+        lane.near_for = .None
+        return
+    }
+    // They are asked for one at a time, so this was the last.
+    if next.is_start { lane.starts = lane.starts.saturating_sub(1) }
+    if lane.asked == .Some(next.at) { lane.asked = if lane.come.is_empty() { .None } else { .Some(lane.come[lane.come.len() - 1].at) } }
 }
 
 /// Read the time from the built layer. A prepared hour can still be waiting for raid data.
