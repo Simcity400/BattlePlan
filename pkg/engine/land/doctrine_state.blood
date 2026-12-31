@@ -150,6 +150,24 @@ pub fn DoctrineState.track(pointer: u64, owner: u64, folder: u64) -> DoctrineSta
     DoctrineStateTrack { sub, rewards, mastery, bank, daily, effective_daily: DoctrineState.field(pointer, EFFECTIVE_DAILY)? }
 }
 
+/// What of a track the game works out anew every day: what it gains, how much of that takes effect, and where its leaders are listed.
+@derive(Copy, Eq)
+pub struct DoctrineStateGains { pub daily: i64, pub effective_daily: i64, pub leaders: engine.memory.List }
+/// The same of all tracks of a folder. They lie one behind the other, so it is one read. `tracks` is a checked list of `TRACK_STRIDE`.
+pub fn DoctrineState.gains(tracks: engine.memory.List) -> Vec<DoctrineStateGains> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes = Vec.zeroed_u8(tracks.count.to_u64() * DoctrineState.TRACK_STRIDE)
+    if !bytes.is_empty() && !engine.memory.read_bytes(tracks.data, mut bytes) { return refuse("doctrine field unreadable")? }
+    let gains: Vec<DoctrineStateGains> = Vec.with_capacity(tracks.count.to_u64())
+    for at in 0..tracks.count.to_u64() {
+        let own = bytes[at * DoctrineState.TRACK_STRIDE..(at + 1) * DoctrineState.TRACK_STRIDE]
+        gains.push(DoctrineStateGains {
+            daily: std.bytes.load_i64_le(own, DoctrineState.DAILY.offset), effective_daily: std.bytes.load_i64_le(own, EFFECTIVE_DAILY.offset)
+            leaders: need(engine.memory.List.from_header(own[DoctrineState.LEADERS.offset..], DoctrineState.LEADER_STRIDE), "doctrine array invalid")?
+        })
+    }
+    gains
+}
+
 /// A leader and what he adds.
 pub fn DoctrineState.leader(pointer: u64) -> (u64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     DoctrineState.authenticate(pointer, DoctrineState.LEADER_VTABLE)?

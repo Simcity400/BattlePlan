@@ -75,7 +75,7 @@ pub fn Doctrines.new() -> Doctrines {
 /// Behind the closed gate. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again. `is_hooked`: the family `doctrine_changes` stands (`collector.core.is_refused` with `.DoctrineChanges`).
 /// Without it the seven tables of doctrines are unavailable, as in Rust, and only the tactics are told.
 ///
-/// **Cost, counted and not measured:** the tactics are a list for each country. Of the doctrines an ordinary hour reads what was touched and nothing else: after the daily update every track that gains, with its leaders.
+/// **Cost, counted and not measured:** the tactics are a list for each country. Of the doctrines an ordinary hour reads what was touched and nothing else: after the daily update the tracks of each folder at once, and those whole that gain something else or have leaders.
 /// The first hour, one that is forced and one after a gap read everything.
 pub fn Doctrines.read(mut doctrines: Doctrines, at: collector.projection.At, events: [collector.core.Event], is_hooked: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     doctrines.hour = at.hour

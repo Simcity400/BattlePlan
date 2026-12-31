@@ -33,7 +33,6 @@ pub fn doctrine_add_grant_before(mut call: collector.core.Call) -> bool needs { 
 pub fn doctrine_daily_grants_before(mut call: collector.core.Call) -> bool needs { collector.core.NotedReadingTelling } {
     let status: engine.memory.Object<engine.land.DoctrineState> = engine.memory.Object { address: call.arguments[0] }
     DOCTRINES.touch_also(part(.GrantExpiry, status.address))
-    DOCTRINES.touch_also(part(.StatusFolders, status.address))
     if status.list(engine.land.DoctrineState.FOLDERS, engine.land.DoctrineState.FOLDER_STRIDE) is .Some(folders) {
         for i in 0..folders.count {
             let folder = folders.element(i, engine.land.DoctrineState.FOLDER_STRIDE) ?? 0

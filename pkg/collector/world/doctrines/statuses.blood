@@ -27,7 +27,9 @@ priv struct Status {
 @derive(Copy)
 priv struct Folder { slot: u32, ordinal: u32, owner: u64, tracks: engine.memory.List, read_in: u64 }
 @derive(Copy)
-priv struct Track { slot: u32, folder: u32, ordinal: u32, owner: u64, parent: u64, read_in: u64 }
+/// `gains` is what its rows were made from.
+priv struct Track { slot: u32, folder: u32, ordinal: u32, owner: u64, parent: u64, read_in: u64, gains: engine.land.DoctrineStateGains }
+priv const NO_GAINS: engine.land.DoctrineStateGains = engine.land.DoctrineStateGains { daily: 0, effective_daily: 0, leaders: NO_LIST }
 
 /// Rows of a table, and the keys that they stand for: a key in `covers` without a row is gone.
 struct Part<R> { rows: Vec<R>, covers: Vec<collector.projection.Range> }
@@ -124,9 +126,16 @@ fn Statuses.read_touched(mut held: Statuses, keys: [u64], days: [u64]) -> bool n
     }
     for pointer in folders { if !held.read_named_folder(pointer)? { return false } }
     for pointer in gains {
-        // The sources of a folder are worked out anew, which changes what each of its tracks gains, and whose leaders help.
+        // The sources of a folder are worked out anew, which changes what each of its tracks gains, and whose leaders help. The game does that for all folders every day, and mostly it comes to the same: so only a track that says
+        // something else is read, and one with leaders, for each of them has a number of his own.
         if held.folders.lookup(pointer) is .Some(folder) {
-            for at in 0..folder.tracks.count { tracks.push((element(folder.tracks, at, engine.land.DoctrineState.TRACK_STRIDE)?, true)) }
+            let gains = engine.land.DoctrineState.gains(folder.tracks)?
+            for at in 0..folder.tracks.count {
+                let track = element(folder.tracks, at, engine.land.DoctrineState.TRACK_STRIDE)?
+                let now = gains[at.to_u64()]
+                let stands = if held.tracks.lookup(track) is .Some(known) { now.leaders.count == 0 && known.gains == now } else { false }
+                if !stands { tracks.push((track, true)) }
+            }
         } else {
             tracks.push((pointer, false))
         }
@@ -213,7 +222,7 @@ priv fn Statuses.read_folder(mut held: Statuses, pointer: u64) -> bool needs { e
         held.forget_tracks(known.tracks)
         for ordinal in 0..folder.tracks.count {
             let track = element(folder.tracks, ordinal, engine.land.DoctrineState.TRACK_STRIDE)?
-            held.tracks.insert(track, Track { slot: known.slot, folder: known.ordinal, ordinal, owner: known.owner, parent: pointer, read_in: 0 })
+            held.tracks.insert(track, Track { slot: known.slot, folder: known.ordinal, ordinal, owner: known.owner, parent: pointer, read_in: 0, gains: NO_GAINS })
             held.read_track(track, true)?
         }
     }
@@ -237,9 +246,9 @@ priv fn Statuses.read_track(mut held: Statuses, pointer: u64, with_leaders: bool
         slot: known.slot, folder: known.folder, ordinal: known.ordinal
         sub_doctrine: track.sub, rewards: track.rewards, mastery: track.mastery, mastery_bank: track.bank, daily_mastery: track.daily, effective_daily_mastery: track.effective_daily
     })
-    held.tracks.insert(pointer, Track { read_in: held.hour, ..known })
+    let leaders = if with_leaders { engine.land.DoctrineState.array(pointer, engine.land.DoctrineState.LEADERS, engine.land.DoctrineState.LEADER_STRIDE)? } else { known.gains.leaders }
+    held.tracks.insert(pointer, Track { read_in: held.hour, gains: engine.land.DoctrineStateGains { daily: track.daily, effective_daily: track.effective_daily, leaders }, ..known })
     if !with_leaders { return }
-    let leaders = engine.land.DoctrineState.array(pointer, engine.land.DoctrineState.LEADERS, engine.land.DoctrineState.LEADER_STRIDE)?
     for ordinal in 0..leaders.count {
         let (leader, mastery) = engine.land.DoctrineState.leader(element(leaders, ordinal, engine.land.DoctrineState.LEADER_STRIDE)?)?
         held.found.leaders.rows.push(record.tables.domains.wars.DoctrineLeaderMasteryRow { slot: known.slot, folder: known.folder, track: known.ordinal, ordinal, leader, mastery })

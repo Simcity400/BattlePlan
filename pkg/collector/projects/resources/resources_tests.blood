@@ -34,19 +34,74 @@ test "a state's recruits are missing together, and its places come as pairs" {
 }
 
 test "only a state whose row is new or another one counts as moved, wherever it stands" {
-    let state = engine.raids.InputRow { state: 7, gate: 1, global_factor: -5, origin: 1, infrastructure_level: .Some(3), infrastructure_modifier: 9, supply_route: 0, recruitment: .None }
-    let (second, third) = (engine.raids.InputRow { state: 8, ..state.clone() }, engine.raids.InputRow { state: 9, ..state.clone() })
+    let state = engine.raids.OriginRow { state: 7, infrastructure_level: .Some(3), supply_route: 0 }
+    let (second, third) = (engine.raids.OriginRow { state: 8, ..state }, engine.raids.OriginRow { state: 9, ..state })
     let moved: Set<u32> = Set.new()
-    let before: Result<Vec<engine.raids.InputRow>, engine.memory.Refused> = .Ok([state.clone(), second.clone(), third.clone()])
-    note_moved(before, [state.clone(), second.clone(), third.clone()], mut moved)
+    let before: Result<Vec<engine.raids.OriginRow>, engine.memory.Refused> = .Ok([state, second, third])
+    note_moved(before, [state, second, third], mut moved)
     // The first is gone, and the others change places.
-    note_moved(before, [third.clone(), second.clone()], mut moved)
+    note_moved(before, [third, second], mut moved)
     assert moved.is_empty()
-    note_moved(before, [engine.raids.InputRow { global_factor: 1, ..state.clone() }, second.clone(), engine.raids.InputRow { state: 10, ..state.clone() }], mut moved)
+    note_moved(before, [engine.raids.OriginRow { supply_route: 1, ..state }, second, engine.raids.OriginRow { state: 10, ..state }], mut moved)
     assert moved.len() == 2 && moved.contains(7) && moved.contains(10)
     let everybody: Set<u32> = Set.new()
-    note_moved(.Err(engine.memory.Refused { why: "torn" }), [state.clone(), second.clone()], mut everybody)
+    note_moved(.Err(engine.memory.Refused { why: "torn" }), [state, second], mut everybody)
     assert everybody.len() == 2
+}
+
+priv struct Hour { inputs: collector.projection.Told<record.tables.domains.economy.StateResourceInputRow>, is_same: bool }
+/// What the hour tells, which must bring `known` to what a reading of all states has.
+priv fn hour_of(mut states: States, number: i32, made: engine.naval.Made, mut known: Map<u32, record.tables.domains.economy.StateResourceInputRow>) -> Hour needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+        let at = collector.projection.At { game: engine.raids.MADE_STATES, look: collector.timing.Marking.look(), ..collector.sorties.hour_of(number) }
+        states.sources.picture.compare_by_reading()
+        states.read(at)
+        let is_same = states.sources.is_same
+        let told = states.tell(at, collector.sorties.since(5))
+        states.settled()
+        states.sources.picture.settled()
+        for row in collector.sorties.rows_of(told.inputs) { known.insert(row.state, row) }
+        let all = engine.raids.RaidStateInputsBuffers.new()
+        engine.raids.RaidStateInputs.walk(at.game, engine.raids.RaidStateInputsScope { everything: true, countries: true }, mut all, { _ => .Everything }, { _ => true })?
+        for row in all.inputs { assert known.lookup(row.state) == .Some(input_row(row)) }
+        Hour { inputs: told.inputs, is_same }
+    }
+}
+test "a state that sends resources has its modifiers from the hook and its road from the picture, each in its own hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watches = [collector.observe.changes.raids.RAID_STATES, collector.observe.changes.raids.RESOURCE_COUNTRIES]
+        let _ = collector.observe.changes.begin(watches)
+        let made = engine.raids.made_states()
+        engine.raids.lay_modifiers(mut made, 0x490_1000, -300)
+        let states = States.new()
+        let known: Map<u32, record.tables.domains.economy.StateResourceInputRow> = Map.new()
+        assert hour_of(mut states, 5, made, mut known)?.inputs is .Whole(rows) && rows.len() == 2 && rows[0].infrastructure_modifier == 70
+        let quiet = hour_of(mut states, 6, made, mut known)?
+        assert quiet.is_same && collector.sorties.rows_of(quiet.inputs).is_empty()
+        // Midnight: the game works the modifiers out anew. They say what they said and lie elsewhere, and the picture has nothing to do with it.
+        engine.raids.lay_modifiers(mut made, 0x490_2000, -300)
+        watches[0].touch_also(1)
+        assert hour_of(mut states, 7, made, mut known)?.is_same
+        // The same, and they say something else.
+        engine.raids.lay_modifiers(mut made, 0x490_3000, -500)
+        watches[0].touch_also(1)
+        assert hour_of(mut states, 8, made, mut known)?.is_same && known.lookup(1) is .Some(row) && row.global_factor == -500
+        // Nobody tells of the road. No infrastructure, then some again: only with it the state is asked for that modifier.
+        for (number, level, is_supplied, modifier) in [(9i32, Option<u16>.Some(3), false, 70i64), (10, .None, true, 0), (11, .Some(4), true, 70), (12, .Some(5), true, 70)] {
+            engine.raids.build_road(mut made, level, is_supplied)
+            let seen = hour_of(mut states, number, made, mut known)?
+            let rows = collector.sorties.rows_of(seen.inputs)
+            assert !seen.is_same && rows.len() == 1 && rows[0].global_factor == -500 && rows[0].infrastructure_modifier == modifier && rows[0].supply_route == (if is_supplied { 1 } else { 0 })
+        }
+        // The hook tells of new modifiers in the hour in which the infrastructure goes.
+        engine.raids.lay_modifiers(mut made, 0x490_4000, 250)
+        engine.raids.build_road(mut made, .None, false)
+        watches[0].touch_also(1)
+        let both = collector.sorties.rows_of(hour_of(mut states, 13, made, mut known)?.inputs)
+        assert both.len() == 1 && both[0].global_factor == 250 && both[0].infrastructure_level.is_none()
+        assert collector.sorties.rows_of(hour_of(mut states, 14, made, mut known)?.inputs).is_empty()
+        collector.observe.changes.end(watches)
+    }
 }
 
 priv fn origin(country: u32, state: u32, route: u64) -> engine.production.OriginRow {

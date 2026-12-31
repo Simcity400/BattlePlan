@@ -124,18 +124,32 @@ test "a state has its resources, its modifiers and its road" {
     assert found.modifiers.len() == 1 && found.modifiers[0].state == 1 && found.modifiers[0].scope_country == 0 && found.modifiers[0].scope_state == 0 && found.tokens == std.bytes.of_str("refinery") && found.modifiers[0].token_len == 8
     assert found.overrides == [OverrideRow { country: 1, ordinal: 0, entry: 0, building: 555, count: 1, resource: 102, amount: 50_000 }, OverrideRow { country: 1, ordinal: 1, entry: 1, building: 556, count: 0 }]
 }
-priv fn origins(made: engine.naval.Made) -> Vec<InputRow> fails { engine.memory.Refused } {
+/// The same world for the unit that keeps these rows (`collector.projects.resources`), and what changes in its first state: the modifiers, which the game lays elsewhere each time, and its infrastructure and its road.
+pub fn made_states() -> engine.naval.Made { world() }
+pub const MADE_STATES: u64 = GAME
+pub fn lay_modifiers(mut made: engine.naval.Made, at: u64, factor: i64) { made.modifiers(STATE_A + engine.world.State.BASE_MODIFIERS.offset, at, [(0x10, 1_000), (0x13, 200), (STATE_FACTOR, factor), (PER_INFRASTRUCTURE, 70)]) }
+pub fn build_road(mut made: engine.naval.Made, level: Option<u16>, is_supplied: bool) {
+    made.numbers(STATE_A + STATE_INDICES, 0x463_1000, [if level.is_some() { 0u32 } else { engine.world.ProvinceBuildings.NO_BUILDING_INDEX.to_u32() }])
+    made.u16(0x480_0000 + engine.world.Building.LEVEL.offset, level ?? 0)
+    made.u64(0x440_6000 + engine.parts.SupplyNode.STRIDE + engine.parts.SupplyNode.ROUTE_VALUE.offset, if is_supplied { 5 } else { 0 })
+}
+priv fn origin_of(row: InputRow) -> OriginRow { OriginRow { state: row.state, infrastructure_level: row.infrastructure_level, supply_route: row.supply_route } }
+priv fn origins(made: engine.naval.Made) -> Vec<OriginRow> fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
         RaidStateInputs.read_origins(GAME, engine.memory.Country { pointer: OWNER, canonical_slot: 1, id: 1 })?
     }
 }
 test "the states that send resources come out of their country alone as out of the walk over all" {
     let made = world()
-    assert origins(made)? == [everything(made)?.inputs[0].clone()]
+    assert origins(made)? == [origin_of(everything(made)?.inputs[0])]
+    // Their modifiers aren't looked at.
+    let bare_of = world()
+    bare_of.header(STATE_A + engine.world.State.BASE_MODIFIERS.offset, 0x499_0000, 3)
+    assert origins(bare_of)? == origins(made)? && (try everything(bare_of)) is .Err(_)
     made.u64(0x440_6000 + engine.parts.SupplyNode.STRIDE + engine.parts.SupplyNode.ROUTE_VALUE.offset, 0)
     made.u16(0x480_0000 + engine.world.Building.LEVEL.offset, 1)
     let own = origins(made)?
-    assert own == [everything(made)?.inputs[0].clone()] && own[0].supply_route == 0 && own[0].infrastructure_level == .Some(1)
+    assert own == [origin_of(everything(made)?.inputs[0])] && own[0].supply_route == 0 && own[0].infrastructure_level == .Some(1)
     // Of another's state it gets nothing, and one that isn't in the list is left to the walk, which refuses it.
     made.u64(0x430_2000 + engine.parts.ResourceOrigin.STATE.offset, STATE_B)
     assert origins(made)?.is_empty()
