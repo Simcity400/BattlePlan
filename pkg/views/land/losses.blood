@@ -108,18 +108,25 @@ fn loss_periods(months: [i32], parts: [views.shared.MonthPart], is_monthly: bool
 }
 /// Encounters of one battle are consecutive. Rejoining it or loading a save never adds a second battle.
 /// Use the hour shown since a page with an open battle can be kept for several hours.
-fn record_opponents(mut periods: Vec<LossPeriod>, encounters: [facts.kit.Encounter], gaps: [facts.kit.LogGap], hour: i32) {
+fn record_opponents(mut periods: Vec<LossPeriod>, months: [i32], encounters: [facts.kit.Encounter], gaps: [facts.kit.LogGap], hour: i32) {
     for own in encounters {
         let end = std.num.min(hour, own.last)
         let month = game.time.month_index(own.first)
+        // A year can include months missing from its drill-down.
+        if own.from_log {
+            let at = months.partition_point({ recorded => recorded < month })
+            if at == months.len() || months[at] != month { continue }
+        }
         let from = periods.view_of().partition_point({ period => period.last < month })
         for at in from..periods.len() {
             let met = std.num.max(own.first, game.time.month_first_hour(periods[at].first))
             if met > end { break }
             let last = std.num.min(end, game.time.month_last_hour(periods[at].last))
-            for gap in gaps {
-                if gap.first > met { break }
-                if gap.last >= met { met = gap.last.saturating_add(1) }
+            if !own.from_log {
+                for gap in gaps {
+                    if gap.first > met { break }
+                    if gap.last >= met { met = gap.last.saturating_add(1) }
+                }
             }
             if met > last { continue }
             let entry = periods[at].opponents.get_cloned(own.opponent)
@@ -210,7 +217,7 @@ fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut w
     if has_battles {
         first = std.num.max(first, on.began)
         let page = work.page(0)?
-        record_opponents(mut periods, page.encounters, page.gaps, on.hour())
+        record_opponents(mut periods, months, page.encounters, page.gaps, on.hour())
     }
     let totals: Vec<value.Value<value.number.Fixed>> = []
     for cause in 0..CAUSES.len() {

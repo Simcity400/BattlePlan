@@ -16,14 +16,38 @@ test "opponents count once per battle in just the months and years fought togeth
     ]
     let gaps = [facts.kit.LogGap { first: march, last: april - 1, light: .Gap(0), loaded: false }]
     let monthly = loss_periods(months, [], true)
-    record_opponents(mut monthly, fought, gaps, april)
+    record_opponents(mut monthly, months, fought, gaps, april)
     assert monthly[0].is_quiet() && monthly[2].is_quiet() && monthly[4].is_quiet()
     assert monthly[1].opponents.get_cloned(6) == .Some(Meetings { count: 2, hour: february + 8, row: 1 })
     assert monthly[1].opponents.len() == 2 && monthly[3].opponents.len() == 1
     assert monthly[3].opponents.get_cloned(7) == .Some(Meetings { count: 1, hour: april, row: 0 })
     let annual = loss_periods(months, [], false)
-    record_opponents(mut annual, fought, gaps, april)
+    record_opponents(mut annual, months, fought, gaps, april)
     assert annual.len() == 1 && annual[0].opponents.entries_cloned() == monthly[1].opponents.entries_cloned()
+}
+
+test "only a dated result counts inside a gap, in its own month and year when recorded" {
+    let january = game.time.year_months(1939).0
+    let saved = game.time.month_first_hour(january)
+    let ended = saved - 1
+    let gaps = [facts.kit.LogGap { first: game.time.month_first_hour(january - 1), last: ended, light: .Gap(0), loaded: true }]
+    let fought = [
+        facts.kit.Encounter { row: 0, opponent: 6, first: ended, last: ended, from_log: true }
+        facts.kit.Encounter { row: 1, opponent: 7, first: gaps[0].first - 1, last: std.i32.MAX }
+    ]
+    let months = [january - 1, january]
+    for monthly in [true, false] {
+        let periods = loss_periods(months, [], monthly)
+        record_opponents(mut periods, months, fought, gaps, saved)
+        assert periods[0].opponents.len() == 1 && periods[0].opponents.get_cloned(6) == .Some(Meetings { count: 1, hour: ended, row: 0 })
+        assert periods[1].opponents.len() == 1 && periods[1].opponents.get_cloned(7) == .Some(Meetings { count: 1, hour: saved, row: 1 })
+    }
+    let sparse = [january, january + 2]
+    let february = game.time.month_first_hour(january + 1)
+    let annual = loss_periods(sparse, [], false)
+    let retained = [fought[0], facts.kit.Encounter { row: 2, opponent: 8, first: february, last: february, from_log: true }]
+    record_opponents(mut annual, sparse, retained, gaps, game.time.month_first_hour(january + 2))
+    assert annual[0].is_quiet()
 }
 
 /// An answer with these rows, each with its key and all of its figures.

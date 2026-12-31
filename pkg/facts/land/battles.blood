@@ -612,8 +612,14 @@ fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogR
     let own: view facts.all.Found = found[places[at.run]]
     let (.Some(battles), .Some(join)) = (facts.all.lent(own.land_battles), facts.all.lent(own.battle_join)) else { return }
     let .Some(held) = battles.held_at(join.rows[at.row.to_u64()]) else { return }
-    let said = battles.battles[held].said
+    let battle = battles.battles[held]
+    let said = battle.said
     let sides = battles.sides_of(said, ["", ""])
+    // A save may first show a result months after the game dated it.
+    if battle.from_log && battle.result_hour is .Some(hour) {
+        met_during(sides, slot, row.first, hour, hour, mut out, true)
+        return
+    }
     let first = row.born
     let run = at.run
     for change in at.changes {
@@ -634,12 +640,12 @@ fn battle_encounters(found: [facts.all.Found], places: [u64], at: facts.kit.LogR
         met_during(sides, slot, row.first, first, last, mut out)
     }
 }
-priv fn met_during(sides: [str; 2], slot: u32, row: u32, first: i32, last: i32, mut out: Vec<facts.kit.Encounter>) {
+priv fn met_during(sides: [str; 2], slot: u32, row: u32, first: i32, last: i32, mut out: Vec<facts.kit.Encounter>, from_log: bool = false) {
     let (attackers, defenders) = (slots_in(sides[0]), slots_in(sides[1]))
     let (attacks, defends) = (attackers.contains(slot), defenders.contains(slot))
     if attacks == defends { return }
     for opponent in if attacks { defenders } else { attackers } {
-        out.push(facts.kit.Encounter { row, opponent, first, last })
+        out.push(facts.kit.Encounter { row, opponent, first, last, from_log })
     }
 }
 /// Puts a battle into an answer as it is after some changes. `places`: where the runs of the line stand among the findings.
