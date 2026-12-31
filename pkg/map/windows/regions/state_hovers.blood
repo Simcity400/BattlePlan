@@ -269,27 +269,32 @@ priv fn Facts.custom_hover(facts: Facts, name: str, days: i32) -> Option<Told> f
 
 /// The weather of the strategic region, with what it and the sea's own modifiers do together.
 priv fn Facts.region_hover(facts: Facts) -> Option<Told> fails { content.Refused } {
-    let (desk, area) = (facts.desk, facts.area()?)
-    let .Some(row) = map.cards.told(try facts.frame().find_by<record.tables.domains.weather.WeatherRegionRow>(area.to_u64()))? else { return .None }
+    let .Some(sky) = region_sky(facts.desk, facts.area()?)? else { return .None }
+    .Some(Told { main: if sky.name.is_empty() { "" } else { facts.heading(sky.name)? }, later: facts.lines(sky.sum)? })
+}
+/// The weather of a strategic region: its names, and what it and the sea's own modifiers do together.
+struct RegionSky { name: str, sum: map.windows.land_combat.texts.Block }
+/// Nothing where the hour has no weather for the region.
+fn region_sky(desk: map.windows.land_combat.host.Desk, area: u32) -> Option<RegionSky> fails { content.Refused } {
+    let .Some(row) = map.cards.told(try desk.frame.find_by<record.tables.domains.weather.WeatherRegionRow>(area.to_u64()))? else { return .None }
     let flags: [u8; 6] = [row.light_rain, row.heavy_rain, row.snow, row.blizzard, row.sandstorm, row.arctic_water]
     let names: Vec<str> = []
-    for at in 0..6u64 { if flags[at] != 0 { names.push(facts.say(map.windows.naval_combat.WEATHERS[at], [])?) } }
-    let name = if names.is_empty() { facts.say("weather_none", [])? } else { std.text.join(names, ", ") }
-    let main = if name.is_empty() { "" } else { facts.heading(name)? }
-    facts.check_definitions()?
+    for at in 0..6u64 { if flags[at] != 0 { names.push(said(desk, "", map.windows.naval_combat.WEATHERS[at], [])?) } }
+    let name = if names.is_empty() { said(desk, "", "weather_none", [])? } else { std.text.join(names, ", ") }
+    if desk.definitions.gap() is .Some(why) { fail map.cards.refused(why) }
     let own = part_of(desk.world)?
     let sum = map.windows.land_combat.texts.Block.default()
-    for at in 0..6u64 { if flags[at] != 0 { facts.add_modifiers(mut sum, own.weather_modifiers[at], map.windows.naval_combat.WEATHERS[at])? } }
+    for at in 0..6u64 { if flags[at] != 0 { add_modifiers(desk, mut sum, own.weather_modifiers[at], map.windows.naval_combat.WEATHERS[at])? } }
     let .Some(region_) = desk.world.basis().regions.get_view(area) else { fail map.cards.refused("strategic region $area has no content template") }
     if region_.may_have_modifiers() {
         for name in region_.switched_on(map.windows.naval_combat.region_custom_sea(desk, area, row)?)? {
             let .Some(read) = own.sea_modifiers.get_view(name) else { fail map.cards.refused("static modifier $name has no block") }
-            facts.add_modifiers(mut sum, read, name)?
+            add_modifiers(desk, mut sum, read, name)?
         }
     }
-    .Some(Told { main, later: facts.lines(sum)? })
+    .Some(RegionSky { name, sum })
 }
-priv fn Facts.add_modifiers(facts: Facts, mut sum: map.windows.land_combat.texts.Block, read: Result<content.script.modifiers.Modifiers, str>, name: str) fails { content.Refused } {
-    let (block, _) = map.windows.land_combat.texts.Block.build(facts.desk.definitions, map.cards.lent(read)?)?
+priv fn add_modifiers(desk: map.windows.land_combat.host.Desk, mut sum: map.windows.land_combat.texts.Block, read: Result<content.script.modifiers.Modifiers, str>, name: str) fails { content.Refused } {
+    let (block, _) = map.windows.land_combat.texts.Block.build(desk.definitions, map.cards.lent(read)?)?
     sum.add(block, name)?
 }

@@ -146,7 +146,24 @@ priv fn Sky.show_weather(sky: Sky, mut out: map.windows.land_combat.host.Binding
         let is_hidden = path != shown
         out.values.change(path, { mut own => own.hidden = is_hidden })
     } }
-    if weather is .Err(refusal) { out.refuse(refusal.why) }
+    match weather {
+        .Ok(own) => {
+            let text = try sky.weather_hover()
+            out.bind_hover(own, text, .Ok(""))
+        }
+        .Err(refusal) => out.refuse(refusal.why)
+    }
+}
+priv fn Sky.weather_hover(sky: Sky) -> str fails { content.Refused } {
+    let own = map.cards.present(region_sky(sky.desk, sky.area)?, "air region weather record is absent")?
+    air_weather_text(sky.desk.words, own, sky.desk.definitions)?
+}
+/// The category of the modifiers that planes have.
+priv const OF_PLANES: u32 = 2
+/// The weather by its names, then what it does to planes.
+fn air_weather_text(words: map.windows.land_combat.texts.Wording, weather: RegionSky, definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } {
+    let heading = words.say("WEATHER_MODIFIERS", [("WEA", .Text(weather.name.clone()))])?
+    "$heading\n${map.windows.naval_combat.listed_block(words, weather.sum, definitions, OF_PLANES)?}"
 }
 priv fn Sky.weather(sky: Sky) -> str fails { content.Refused } {
     let row = map.cards.present(map.cards.told(try sky.desk.frame.find_by<record.tables.domains.weather.WeatherRegionRow>(sky.area.to_u64()))?, "air region weather record is absent")?
