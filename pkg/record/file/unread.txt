@@ -329,6 +329,7 @@ pkg/app/turn/others.blood read_others: passes OtherRead on
 pkg/app/turn/still.blood files_of: content.Refused has the words, and read_other hands them on in OtherRead.Not
 pkg/app/turn/others.blood read_other_step: HeldNews.unread, with which Held.take changes nothing, or NewerHours.Not; the step is read again a second later
 pkg/app/turn/others.blood App.close_other_maps App.other_ask App.settle_others App.take_newer_other: take in what read_other and read_other_step have found, or give it back
+pkg/app/turn/opening.blood prepare: its words have the refusal, and NotStarted says them
 pkg/app/turn/opening.blood check_parts fill_alone go_on_making hand_on keep_campaign keep_round make_campaign make_started name_line tell_groups tend_campaign tend_campaign_with: opening reports the missing content or the refusal for each widget
 pkg/app/turn/opening.blood report_mods: only reports mod checks on a mounted stack and reads no recording
 pkg/app/turn/over.blood App.write_over_map: delegates to the respective jobs, whose replies hold the refusals
@@ -395,6 +396,7 @@ pkg/past/map.blood basis_of sections_of: NotTold, or no section for the run (map
 # What an upgrade left beside a recording. Nothing is taken away that could not be read.
 pkg/publish/live/upgrade.blood clear_upgrades clear_upgrade clear_beside: whose says Unknown, and the file stays
 pkg/publish/live/upgrade.blood whose: Unknown says it, and so the file stays
+pkg/record/november/file.blood Source.is_newest_of: false, so the old file keeps its name and the upgrade says Changed
 pkg/record/write/tighten.blood was_made_from: false, so whose gives the file a name of its own and takes nothing away
 pkg/record/file/standing.blood standing: none, as for a file that is no recording. Whoever takes files away asks standing_or_why
 

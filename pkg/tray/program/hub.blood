@@ -289,7 +289,7 @@ shareable service Hub {
     fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault }
     fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings
     fn waiting() -> Vec<tray.state.Waited>
-    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault }
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> tray.state.Finished fails { tray.state.Fault }
     fn open(what: tray.state.Opens) fails { tray.state.Fault }
     // What only the recorder of the native Linux game does (unseen.blood).
     fn place() -> tray.answers.Place
@@ -395,7 +395,7 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.choose(which, folder)? } }
     fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.recordings(visit, is_open) } }
     fn waiting() -> Vec<tray.state.Waited> { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.waiting() } }
-    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.finish_waiting(session, campaign, discard)? } }
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> tray.state.Finished fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.finish_waiting(session, campaign, discard)? } }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.open(what)? } }
     fn place() -> tray.answers.Place { tray.answers.Place { profile: held.places.folders.config() ?? "", data: held.places.folders.data() ?? "", generation: held.generation.clone() } }
     fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.launch(wish)? } }
@@ -501,7 +501,7 @@ layer OfProgram: tray.state.Recorder needs { Hub, update.Updates } {
     fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { Hub.choose(which, folder)? }
     fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { Hub.recordings(visit, is_open) }
     fn waiting() -> Vec<tray.state.Waited> { Hub.waiting() }
-    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { Hub.finish_waiting(session, campaign, discard)? }
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> tray.state.Finished fails { tray.state.Fault } { Hub.finish_waiting(session, campaign, discard)? }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { Hub.open(what)? }
     fn launch(wish: tray.state.Launch) fails { tray.state.Fault } { Hub.launch(wish)? }
     fn renew(action: update.Action) -> Option<update.State> fails { tray.state.Fault } {

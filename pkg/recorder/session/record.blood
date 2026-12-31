@@ -127,8 +127,9 @@ pub struct Waiting {
 /// What became of one that waited.
 @derive(Eq)
 pub enum SetAside {
-    Saved { campaign: str, recording: Option<str> }
-    Discarded { campaign: str }
+    /// `original`: how the old file of November 2026 is called that stayed, where there was one.
+    Saved { campaign: str, recording: Option<str>, original: Option<str> }
+    Discarded { campaign: str, original: Option<str> }
     Failed { campaign: str, failed: Failed }
 }
 
@@ -727,7 +728,7 @@ priv fn tell_set_aside(told: SetAsideNews) needs { Owner } {
 }
 priv fn became(one: SettledNews) -> SetAside {
     if one.failed is .Some(why) { return .Failed { campaign: one.campaign.clone(), failed: Failed { trouble: trouble(why, true), why: why.clone() } } }
-    if one.discarded { .Discarded { campaign: one.campaign.clone() } } else { .Saved { campaign: one.campaign.clone(), recording: one.recording.clone() } }
+    if one.discarded { .Discarded { campaign: one.campaign.clone(), original: one.original.clone() } } else { .Saved { campaign: one.campaign.clone(), recording: one.recording.clone(), original: one.original.clone() } }
 }
 
 /// The game has this load now. The one before, when that is of another campaign.

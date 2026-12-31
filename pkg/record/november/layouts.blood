@@ -1,0 +1,56 @@
+/// How the tables were laid out that the releases of November 2026 wrote. Later releases only added tables behind the last one and columns behind a table's last.
+/// Made by upgrade-fast-3's layouts.py from `replay_recording::schema::columns_at` of the release 20261128.5145.
+namespace record.november
+
+/// How many columns each table had in the last two of them.
+const COLUMNS: [u8; 527] = [
+    18, 1, 10, 1, 13, 15, 10, 8, 7, 2, 5, 1, 7, 4, 8, 11, 6, 3, 29, 6, 6, 1, 7, 6, 5, 9, 7, 1, 6, 8, 6, 2,
+    1, 2, 2, 6, 7, 1, 2, 13, 2, 4, 16, 3, 13, 2, 2, 4, 5, 3, 23, 3, 9, 14, 11, 5, 3, 1, 10, 9, 7, 7, 2, 15,
+    15, 6, 1, 6, 3, 2, 9, 1, 12, 2, 6, 25, 3, 3, 12, 15, 5, 7, 7, 15, 5, 12, 3, 2, 21, 2, 2, 6, 2, 1, 1, 12,
+    26, 2, 5, 1, 3, 4, 1, 3, 3, 1, 11, 3, 1, 1, 8, 15, 12, 1, 2, 3, 21, 3, 16, 17, 1, 1, 7, 3, 3, 2, 1, 2,
+    6, 1, 10, 16, 2, 2, 3, 7, 1, 7, 10, 1, 1, 9, 5, 3, 1, 6, 4, 1, 8, 4, 23, 41, 3, 23, 7, 3, 22, 2, 12, 10,
+    6, 11, 15, 2, 7, 37, 1, 2, 1, 4, 13, 7, 35, 10, 3, 18, 11, 6, 16, 7, 7, 7, 1, 2, 2, 1, 21, 8, 32, 1, 1, 4,
+    9, 3, 43, 6, 3, 1, 11, 11, 2, 5, 1, 3, 12, 10, 4, 3, 5, 4, 1, 1, 1, 5, 2, 4, 15, 7, 13, 1, 3, 1, 1, 1,
+    6, 2, 1, 6, 1, 20, 4, 1, 5, 3, 2, 2, 5, 5, 7, 5, 3, 10, 2, 1, 1, 2, 8, 2, 1, 1, 3, 1, 40, 45, 4, 14,
+    9, 6, 1, 3, 4, 6, 2, 12, 23, 2, 2, 2, 2, 3, 2, 2, 3, 2, 3, 2, 23, 1, 9, 16, 4, 10, 6, 12, 6, 10, 11, 12,
+    9, 13, 5, 5, 9, 5, 2, 9, 9, 4, 5, 15, 10, 5, 6, 9, 10, 1, 11, 12, 2, 1, 5, 1, 8, 1, 4, 5, 5, 3, 2, 1,
+    5, 3, 13, 2, 2, 7, 1, 2, 6, 22, 6, 5, 9, 2, 1, 1, 14, 6, 1, 6, 1, 10, 22, 2, 9, 1, 2, 4, 1, 1, 17, 2,
+    25, 3, 6, 2, 4, 6, 3, 2, 4, 32, 3, 2, 1, 11, 2, 1, 6, 1, 1, 2, 2, 3, 8, 1, 3, 5, 4, 2, 4, 2, 4, 2,
+    2, 1, 11, 5, 3, 1, 8, 4, 2, 1, 1, 1, 1, 7, 20, 14, 15, 7, 4, 5, 13, 10, 1, 1, 1, 1, 1, 12, 1, 4, 6, 4,
+    1, 8, 45, 23, 5, 3, 1, 8, 1, 3, 12, 1, 1, 1, 3, 1, 1, 1, 2, 4, 1, 1, 1, 6, 2, 5, 1, 3, 6, 12, 1, 11,
+    6, 3, 2, 4, 16, 2, 8, 6, 1, 12, 19, 12, 5, 38, 2, 7, 6, 4, 4, 9, 29, 7, 15, 5, 26, 9, 2, 32, 24, 7, 15, 7,
+    12, 1, 4, 11, 9, 4, 4, 5, 19, 1, 44, 7, 3, 5, 2, 7, 2, 27, 12, 1, 3, 4, 4, 6, 1, 33, 5, 1, 3, 5, 10, 10,
+    5, 3, 2, 1, 1, 12, 11, 1, 9, 9, 1, 1, 11, 5, 2,
+]
+
+/// The tables that were logs: rows are appended and forgotten there, and never change.
+const LOGS: [u16; 17] = [285, 295, 299, 300, 302, 303, 304, 322, 344, 384, 400, 472, 473, 474, 503, 518, 524]
+
+/// The tables that had fewer columns in the two earlier layouts.
+const FEWER_OF_525: [(u16, u8); 3] = [(75, 23), (79, 7), (520, 8)]
+const FEWER_OF_520: [(u16, u8); 8] = [(75, 23), (79, 7), (116, 18), (287, 11), (306, 10), (414, 2), (490, 42), (497, 24)]
+
+pub struct Layout { pub kinds: Vec<Vec<record.rows.Kind>>, pub logs: Vec<bool> }
+
+/// The layout that a recording names by its digest.
+pub fn layout_of(root: Root) -> Layout fails { record.file.Refused } {
+    let kinds: Vec<Vec<record.rows.Kind>> = []
+    for id in 0..COLUMNS.len() {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        let own: Vec<record.rows.Kind> = [column.kind for column in table.columns()]
+        own.truncate(COLUMNS[id].to_u64())
+        kinds.push(move own)
+    }
+    // These histories got an optional number in each column later, as journals say too (`record.journal.capture_columns`).
+    kinds[record.tables.Table.WarLendLeaseHistories.id().to_u64()] = [.I64, .I64, .I64, .I64]
+    let is_found = record.columnar.section.schema_digest(kinds) == root.schema
+    for (tables, fewer) in [(525u64, FEWER_OF_525.to_vec()), (520u64, FEWER_OF_520.to_vec())] {
+        if is_found { break }
+        kinds.truncate(tables)
+        for (table, columns) in fewer { if table.to_u64() < kinds.len() { kinds[table.to_u64()].truncate(columns.to_u64()) } }
+        is_found = record.columnar.section.schema_digest(kinds) == root.schema
+    }
+    if !is_found { fail bad("its tables are laid out in a way that no release wrote") }
+    let logs: Vec<bool> = [LOGS.any({ log => log.to_u64() == id }) for id in 0..kinds.len()]
+    Layout { kinds: move kinds, logs: move logs }
+}

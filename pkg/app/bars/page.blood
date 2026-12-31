@@ -57,6 +57,7 @@ pub fn PageBar.of(bar: ui.controls.Bar, way: ui.controls.Way, look: ui.controls.
 /// `Empty`: a page without widgets, whose button adds one.
 pub enum Plate { Nothing, Welcome, Elsewhere(settings.map.MapSurface), Status { box: ui.controls.Status, retry: Option<Wish> }, Empty }
 pub const OPENING: str = "Opening The Campaign"
+pub const PREPARING: str = "Preparing This Recording"
 pub const LOADING_MAP: str = "Loading Map"
 pub const MAP_NOT_FOLLOWING: str = "Map Not Following Playback"
 pub const COULD_NOT_OPEN_MAP: str = "Map Couldn\u{2019}t Open"
@@ -76,6 +77,7 @@ pub fn plate_of(given: Given) -> Plate {
         match slot.state() {
             .Opening { .. } => {
                 // Its row in the library shows how far the file is.
+                if given.upgrades.any({ own => own.role == role && own.is_preparing }) { return .Status { box: ui.controls.Status { tone: .Busy, title: PREPARING }, retry: .None } }
                 if given.upgrades.any({ own => own.role == role }) { return .Nothing }
                 is_opening = true
             }
@@ -175,6 +177,8 @@ pub const ABOUT_EXPORT: str = "Video Export"
 pub const ABOUT_COUNTRY: str = "Header Country"
 pub const ABOUT_STYLES: str = "dev styles"
 pub const ABOUT_SESSION: str = "dev session"
+/// The beginning of one that a recording of November 2026 was written anew and where the old file is; behind it that name.
+pub const ABOUT_ORIGINAL: str = "original of November 2026"
 /// The beginning of one about a recording whose scan came to nothing, and its title; behind it the number of its role.
 pub const ABOUT_CHECK: str = "Recording Check Failed"
 /// The beginning of one about a file that was saved, and the end of one about a task.
@@ -208,6 +212,7 @@ fn fact_title(what: str) -> str {
     for own in FACTS { if own.0 == what { return own.1.clone() } }
     if what.starts_with(ABOUT_UNCONFIRMED) { return "Save Unconfirmed" }
     if what.starts_with(ABOUT_CHECK) { return ABOUT_CHECK.clone() }
+    if what.starts_with(ABOUT_ORIGINAL) { return "Original Recording Kept" }
     if what.ends_with(ABOUT_JOB) { "Task Failed" } else { "Notice" }
 }
 

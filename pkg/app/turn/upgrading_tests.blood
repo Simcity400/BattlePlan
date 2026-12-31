@@ -112,6 +112,42 @@ test "the list says how each file stands, and one of an early format is among th
         assert found[1].format is .TooOld && found[1].unread is .Some(why) && why.contains("older BattlePlan")
     } }
 }
+test "a recording of November 2026 that was cut off between its two names is in the list under its own" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } { provide { std.sys.SystemFs } {
+        for name in ["old.battleplan", "OLD.BATTLEPLAN"] {
+            let room = std.r#test.TempDir.with_prefix("second-name")?
+            defer std.r#test.TempDir.close_quiet(move room)
+            let path = "${room.path()}/part two/$name"
+            std.sys.Fs.make_dir_all("${room.path()}/part two")?
+            std.sys.Fs.write("$path.november-2026", std.sys.Fs.read("pkg/record/vectors/november-campaign.recording")?)?
+            std.sys.Fs.create_dir("$path.november-2026-unfinished")?
+            std.sys.Fs.write("$path.november-2026-unfinished/recording-goes-in", b"finished".to_vec())?
+            let .Ok(found) = try recordings_in(room.path()) else { assert false; return }
+            assert found.len() == 1 && found[0].path.text.ends_with(name) && std.sys.Fs.exists(path)? && !std.sys.Fs.exists("$path.november-2026")?
+        }
+    } }
+}
+test "a recording of November 2026 is in the list with its campaign, and is prepared as it is opened, or left as it was when that is stopped" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } { provide { std.sys.SystemFs } {
+        let old = std.sys.Fs.read("pkg/record/vectors/november-campaign.recording")?
+        for stops in [true, false] {
+            let room = std.r#test.TempDir.with_prefix("november")?
+            defer std.r#test.TempDir.close_quiet(move room)
+            let path = "${room.path()}/a.battleplan"
+            std.sys.Fs.write(path, old)?
+            let .Ok(found) = try recordings_in(room.path()) else { assert false; return }
+            // Nothing in its row says that it is another one, and it is no file that can't be read.
+            assert found.len() == 1 && found[0].unread is .None && !found[0].id.text.is_empty() && found[0].format is .Older
+            let furthest = std.sync.Atomic.new(0u64)
+            let (done, _) = provide { publish.Outside } { upgrade_now(path, { => stops }, { bytes, of, _ms => furthest.store(bytes * 100 / std.num.max(of, 1), .Release) }) }
+            if stops { assert done is .Err(.Stopped) && std.sys.Fs.read(path)? == old } else {
+                assert done is .Ok(_) && standing_in(path) == .Some(.UpToDate) && furthest.load(.Acquire) <= 100
+                let .Ok(again) = try recordings_in(room.path()) else { assert false; return }
+                assert again.len() == 1 && again[0].id == found[0].id
+            }
+        }
+    } }
+}
 test "a cancel says nothing, and what the user can do something about is said in a line of the sidebar" {
     assert why_not_upgraded(.Stopped) is .None
     let reasons: Vec<publish.live.NotUpgraded> = [.NoRoom { needed: 285_000_000, free: 1 }, .InUse, .Changed, .ReadOnly, .Unfinished]

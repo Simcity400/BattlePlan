@@ -136,8 +136,8 @@ fn Held.waiting(held: Held) -> Vec<tray.state.Waited> needs { Outside } {
     rows
 }
 
-/// Saves or discards what waits: by the recording that runs, if the hours go into its folder, else here, seconds. Answers why the country is called by its tag, if it is.
-fn Held.finish_waiting(held: Held, session: str, campaign: str, discard: bool) -> Option<str> needs { Outside } fails { tray.state.Fault } {
+/// Saves or discards what waits: by the recording that runs, if the hours go into its folder, else here, seconds.
+fn Held.finish_waiting(held: Held, session: str, campaign: str, discard: bool) -> tray.state.Finished needs { Outside } fails { tray.state.Fault } {
     let folder = sys.files.canonical(session) catch { refused => fail tray.state.Fault.of(refused, "$session: ${sys.files.why_unreadable(session) ?? refused.kind.message()}") }
     tray.state.check_campaign(campaign)?
     let live = held.running().0.places
@@ -146,10 +146,10 @@ fn Held.finish_waiting(held: Held, session: str, campaign: str, discard: bool) -
     let target: Option<str> = if is_live { if live is .Some(places) { .Some(places.recordings.clone()) } else { .None } } else { try recorder.session.waiting_folder(folder, campaign) }
     let receipt = held.admit(.WaitingRecording)?
     let is_taken = if target is .Some(own) { held.goes_to_running(own, campaign, discard) } else { false }
-    let done: Result<Option<str>, publish.Failed> = if is_taken { .Ok(.None) } else { try held.finish_here(folder, campaign, discard) }
+    let done: Result<tray.state.Finished, publish.Failed> = if is_taken { .Ok(tray.state.Finished {}) } else { try held.finish_here(folder, campaign, discard) }
     held.gives_back(move receipt)
     if !is_taken { held.tell(.Recordings) }
-    match done { .Ok(by_tag) => by_tag.clone(), .Err(refused) => fail tray.state.Fault.said(refused.why) }
+    match done { .Ok(own) => own.clone(), .Err(refused) => fail tray.state.Fault.said(refused.why) }
 }
 priv fn Held.is_known_session(held: Held, session: str) -> bool needs { Outside } {
     let (folders, default, _) = held.places.shared(held.exit)
@@ -161,15 +161,13 @@ priv fn Held.goes_to_running(held: Held, folder: str, campaign: str, discard: bo
     let is_there = held.known.with { mut known => if known.course.is_capturing && known.course.places is .Some(places) { record.settings.same_path(places.recordings, folder) } else { false } }
     is_there && held.control.set_aside(campaign, discard)
 }
-priv fn Held.finish_here(held: Held, session: str, campaign: str, discard: bool) -> Option<str> needs { Outside } fails { publish.Failed } {
+priv fn Held.finish_here(held: Held, session: str, campaign: str, discard: bool) -> tray.state.Finished needs { Outside } fails { publish.Failed } {
     held.pause_treating()
     let waiting = recorder.session.lock_waiting(session, campaign)?
     defer waiting.release()
-    if discard {
-        waiting.discard(held.places.folders)?
-        return .None
-    }
-    waiting.save(held.places.folders)?.by_tag
+    if discard { return tray.state.Finished { original: waiting.discard(held.places.folders)? } }
+    let saved = waiting.save(held.places.folders)?
+    tray.state.Finished { by_tag: saved.by_tag, original: saved.original }
 }
 
 /// Which recordings the task gets next, and what is done to them.

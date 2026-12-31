@@ -46,8 +46,8 @@ pub shareable service Recorder {
     fn recordings(visit: u64, is_open: bool) -> Recordings fails { Fault }
     /// What waits to be saved, for the pipe.
     fn waiting() -> Vec<Waited>
-    /// Saves or discards hours that wait. Answers why its country is called by its tag, if it is.
-    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { Fault }
+    /// Saves or discards hours that wait.
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> Finished fails { Fault }
     fn open(what: Opens) fails { Fault }
     /// Starts the game with the recorder in it, the one that the user has chosen now unless `wish` names another. Only asked where `Can.launches` says so.
     fn launch(wish: Launch) fails { Fault }

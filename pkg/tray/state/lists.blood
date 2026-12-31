@@ -13,6 +13,10 @@ pub enum RowStatus {
 /// As agents know it.
 pub fn RowStatus.name(status: RowStatus) -> str { match status { .Recording => "recording", .Waiting => "waiting", .Recovered => "recovered", .Saving => "saving", .Recovering => "recovering" } }
 
+/// What there is to say once hours were saved or discarded: why their country is called by its tag, and how the original of a recording of November 2026 is called that was written anew for it.
+@derive(Eq)
+pub struct Finished { pub by_tag: Option<str> = .None, pub original: Option<str> = .None }
+
 /// Hours of a campaign that are not saved yet. `session` and `campaign` together name them (`Recorder.finish_waiting`).
 @derive(Eq, game.json.Serde)
 pub struct Unsaved {

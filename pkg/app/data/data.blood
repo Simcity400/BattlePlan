@@ -78,7 +78,7 @@ priv fn open_code(why: campaign.open.NotStarted) -> str {
     let .Recording(.File(refused)) = why else { return "recording.unreadable" }
     let own: view record.file.Refused = match refused { .File(held) => held, .Contents(held) => held }
     match own {
-        .DevelopmentBuild | .OlderFormat { .. } => "recording.olderFormat"
+        .DevelopmentBuild | .FromNovember | .OlderFormat { .. } => "recording.olderFormat"
         .NewerFormat => "recording.newerFormat"
         _ => "recording.unreadable"
     }

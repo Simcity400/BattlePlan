@@ -154,6 +154,10 @@ pub struct Notice {
     /// `Fault.code` of what failed.
     pub code: Option<str> = .None
 }
+/// A recording of November 2026 was written anew before hours in it were saved or discarded.
+pub fn Notice.original_kept(path: str, discarded: bool) -> Notice {
+    Notice { reason: .Some(if discarded { "Discarded." } else { "Saved." }), details: .Some("This recording from November 2026 had to be prepared first. The original stays as “$path”. You can delete it when you no longer need it."), fix: .Some(.Dismiss), ..Notice.new(.Quiet, "Original Recording Kept") }
+}
 pub fn Notice.new(tone: ui.controls.Tone, title: str) -> Notice { Notice { tone, title: title.clone() } }
 fn Notice.failed(title: str) -> Notice { Notice.new(.Error, title) }
 fn Notice.warning(title: str) -> Notice { Notice.new(.Warning, title) }

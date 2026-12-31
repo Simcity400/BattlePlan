@@ -46,6 +46,9 @@ priv fn take_away(folder: str, name: SegmentName, move file: std.os.Fd) needs { 
 }
 
 pub fn JournalWriter.capture(writer: JournalWriter) -> u32 { writer.capture }
+/// The segment that is written now, and its file.
+pub fn JournalWriter.name(writer: JournalWriter) -> SegmentName { SegmentName { capture: writer.capture, segment: writer.segment } }
+pub fn JournalWriter.file(writer: JournalWriter) -> view std.os.Fd { writer.file }
 
 priv fn JournalWriter.write(writer: JournalWriter, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { Failed } {
     let _ = std.sys.Fs.write_at(writer.file, at, bytes) catch { error => fail .File(error) }

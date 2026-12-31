@@ -43,7 +43,7 @@ priv fn decided(session: str, campaign: str, discard: bool, folders: sys.process
     let waiting = lock_waiting(session, campaign)?
     defer waiting.release()
     if discard {
-        waiting.discard(folders)?
+        let _ = waiting.discard(folders)?
         return ""
     }
     waiting.save(folders)?.path
