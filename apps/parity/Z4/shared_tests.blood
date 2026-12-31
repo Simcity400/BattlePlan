@@ -31,11 +31,11 @@ test "each contradiction keeps its key when several rows disagree in one column"
 
 test "a counter moving between captures cannot vouch for a change in another table" {
     let old: record.tables.domains.world.StateRow = blank(0, 1)?
-    old.manpower_available = 10_000
+    old.manpower_available = .Value(10_000)
     let new = old.clone()
-    new.manpower_available = 19_000
+    new.manpower_available = .Value(19_000)
     let last = new.clone()
-    last.manpower_available = 7
+    last.manpower_available = .Value(7)
     // Ours ended and nothing ran: ours missed it.
     assert judged_shared(.States, [old.clone()], [old.clone()], [new.clone()], [new.clone()], shared_ctx(10, false, true, false))? == (1, 0, 0)
     assert judged_shared(.States, [old.clone()], [old.clone()], [new.clone()], [new.clone()], shared_ctx(10, false, false, false))? == (1, 0, 0)

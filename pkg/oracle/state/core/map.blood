@@ -215,7 +215,9 @@ priv fn compare_marked_owners(actual: record.tables.domains.world.StateRow, save
 }
 priv fn compare_state_scalars(actual: record.tables.domains.world.StateRow, saved: content.save.State, mut report: oracle.Report) {
     let id = actual.id
-    if saved.manpower_available is .Some(available) { report.equal({ => "state $id.manpower_available" }, actual.manpower_available, available) } else {
+    if saved.manpower_available is .Some(available) {
+        if report.recorded(actual.manpower_available, "States.manpower_available", { => "state $id.manpower_available" }) is .Some(kept) { report.equal({ => "state $id.manpower_available" }, kept, available) }
+    } else {
         report.limitation("CState omits the manpower pool when total <= 0; available is not independently saved", "state $id.manpower_available")
     }
     if report.recorded(actual.manpower_locked, "States.manpower_locked", { => "state $id.manpower_locked" }) is .Some(kept) && saved.population.is_some() {

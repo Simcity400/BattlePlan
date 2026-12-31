@@ -46,7 +46,7 @@ test "an unrelated order and a moving clock do not excuse stale values in ten wa
     let wrong = [
         judged_apart(.Divisions, division, record.tables.domains.land.DivisionRow { orders_group: ARMIES[0], ..division }, ctx)?.0
         judged_apart(.AirWings, wing.clone(), record.tables.domains.air.AirWingRow { mission_mask: 1, ..wing }, ctx)?.0
-        judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: 1, ..state }, ctx)?.0
+        judged_apart(.States, state.clone(), record.tables.domains.world.StateRow { manpower_available: .Value(1), ..state }, ctx)?.0
         judged_apart(.LandCombats, battle.clone(), record.tables.domains.land.LandCombatRow { duration: 1, ..battle }, ctx)?.0
         judged_apart(.LandCombatSides, side.clone(), record.tables.domains.land.LandCombatSideRow { attacker_primary: [31], ..side }, ctx)?.0
         judged_apart(.LandCombatProgress, progress.clone(), record.tables.domains.land.LandCombatProgressRow { attacker_manpower_loss: .Value(1), ..progress }, ctx)?.0
