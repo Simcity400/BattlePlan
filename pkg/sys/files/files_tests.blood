@@ -199,6 +199,21 @@ test "a file that can't be read has the system's own reason" {
     }
 }
 
+test "files that somebody still has are left by the sweep" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let bytes: Vec<u8> = Vec.filled(1_000_000, 7u8)
+        let held: Vec<Vec<u8>> = []
+        for _ in 0..4u64 { if nameless(folder.path(), bytes) is .Some(own) { held.push(own) } }
+        let left = "${folder.path()}/nameless-00019d9000000013.tmp"
+        std.sys.Fs.write_atomic(left, SAMPLE)?
+        let before = names_as_told(folder.path())?.len()
+        sweep_nameless(folder.path())
+        assert !std.sys.Fs.exists(left)? && names_as_told(folder.path())?.len() == before - 1
+        for own in held { assert own.len() > bytes.len() && own[own.len() - 1] == 7 }
+    }
+}
 test "only a file that a power cut has left of ours is swept" {
     provide { std.sys.Host, Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
