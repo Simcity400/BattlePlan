@@ -40,6 +40,32 @@ test "only the same army, cause, month and design replace their earlier combat l
     assert entries.len() == 1 && entries[0].own.units == 1_300_000
 }
 
+test "over a save into another recording lost equipment goes on as over a load, and what the save lists itself doesn't come over" {
+    // The one country is the same there, and nobody finds the other one again.
+    let numbers = facts.kit.Numbers.nothing()
+    numbers.countries.insert(4, 4)
+    numbers.slots.insert(4, 3)
+    let of_log = LostBefore { slot: 3, country: 4, source: 0, design: 72, units: 1_100_000, lacks: false }
+    let inside = LostTotals.first(104)
+    inside.lost.push(of_log)
+    let left = inside.clone()
+    inside.except_shared_log(at_load(false), at_load(true), 104)
+    left.lost.push(LostBefore { slot: 5, country: 9, units: 7, ..of_log })
+    left.sunk = [((3, 4, 1, 1), SunkBefore { slot: 3, country: 4, design: 72, count: 2 })]
+    left.costs.insert(71, 500)
+    left.leaves_log(at_load(false))
+    let (there, lost) = left.over_save(numbers, .None)
+    there.goes_on_with_log(at_load(true), 104)
+    assert lost == 1 && there.lost == inside.lost && there.log_from == inside.log_from && there.log.is_empty() && there.sunk.is_empty() && there.costs.get_cloned(71) == .Some(500)
+    // Where the country stands elsewhere there, its lines of the log go with it. What it had lost in an earlier place of its own joins the rest.
+    left.lost.push(LostBefore { slot: 5, units: 20, ..of_log })
+    let moved = facts.kit.Numbers.nothing()
+    moved.countries.insert(4, 8)
+    moved.slots.insert(8, 6)
+    let (elsewhere, _) = left.over_save(moved, .None)
+    assert elsewhere.lost.len() == 1 && elsewhere.lost[0].slot == 6 && elsewhere.lost[0].country == 8 && elsewhere.lost[0].units == 1_100_020 && elsewhere.log.len() == 2 && elsewhere.log.all({ line => line.1 == 8 && line.0.high >> 24 == 6 })
+}
+
 test "an empty loss list after a gap tells neither units nor cost" {
     let whys = Whys.none()
     let gap = whys.of("a missing hour")

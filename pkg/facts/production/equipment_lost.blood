@@ -75,6 +75,8 @@ pub struct LostTotals {
     seam: Option<facts.kit.Seam>
     /// The first hour that the line shows of this run. What the recording says of its own count before that hour is not told.
     from: i32
+    /// Only where the next run lies in another recording: each line of the game's log that is left, with its country and its amount.
+    log: Vec<(record.file.Key, u32, i64)> = []
 }
 pub fn LostTotals.nothing() -> LostTotals { LostTotals.first(EVER) }
 pub fn LostTotals.first(from: i32) -> LostTotals { LostTotals { from, convoys: facts.naval.ConvoyHistory.new(), lost: [], sunk: [], made: facts.kit.Banked.nothing(4), costs: Map.new(), uncounted: facts.kit.Uncounted.nothing(), missed: false, seam: .None } }
@@ -114,6 +116,29 @@ pub fn LostTotals.handed_on(before: LostTotals, tables: facts.kit.Tables, over: 
     let (_, uncounted) = before.counted_at(tables, found, before.from, hour)
     let short = uncounted.taken_over(over, !losses.complete())
     LostTotals { convoys: before.convoys.through(hour), lost: values_of(lost), sunk, made: before.made.handed_on(designs, counts, over, !production.complete()), costs, uncounted, missed: before.missed || short, seam: over.seam, from: if over.is_reread { over.counted_from } else { EVER } }
+}
+/// The same for the first run of a recording that goes on from this one, and how many losses have no place there. A design keeps its number and an army its own, for these stand in the save. Ships and convoys that went down stand in the
+/// game's own lists, which the save keeps whole: the later recording reads all of them, so none comes over. `found`: of that run.
+pub fn LostTotals.over_save(before: LostTotals, numbers: facts.kit.Numbers, found: Option<view facts.naval.NavalCounts>) -> (LostTotals, u64) {
+    let left: u64 = 0
+    let lost: std.BTreeMap<(u32, u32, u8, u64), LostBefore> = std.BTreeMap.new()
+    for one in before.lost {
+        let .Some((slot, country)) = numbers.holder((one.slot, one.country)) else {
+            if one.units != 0 || one.lacks { left += 1 }
+            continue
+        }
+        // A country that had another place earlier has two lines here, and one there.
+        let key = (slot, country, one.source, one.design)
+        let known = lost.get_cloned(key) ?? LostBefore { slot, country, units: 0, lacks: false, ..one }
+        lost.insert(key, LostBefore { units: known.units.saturating_add(one.units), lacks: known.lacks || one.lacks, ..known })
+    }
+    let log: Vec<(record.file.Key, u32, i64)> = []
+    for line in before.log {
+        let .Some((slot, country)) = numbers.holder(((line.0.high >> 24).to_u32(), line.1)) else { continue }
+        log.push((record.file.Key { high: (slot.to_u64() << 24) | (line.0.high & 0xff_ffff), low: line.0.low }, country, line.2))
+    }
+    let nothing = LostTotals.first(before.from).with_convoys(found)
+    (LostTotals { lost: values_of(lost), log, made: before.made.clone(), costs: before.costs.clone(), uncounted: before.uncounted.clone(), missed: before.missed, seam: before.seam, ..nothing }, left)
 }
 priv fn values_of(lost: std.BTreeMap<(u32, u32, u8, u64), LostBefore>) -> Vec<LostBefore> {
     let all: Vec<LostBefore> = []

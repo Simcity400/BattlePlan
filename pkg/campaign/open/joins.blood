@@ -462,7 +462,28 @@ priv fn Ground.air_history(ground: Ground, move brought: facts.all.Brought, into
     }
 }
 
-priv fn held_first(ground: Ground, run: u32) -> i32 { if ground.on.run(run) is .Some(own) { own.directory.first } else { 0 } }
+/// What comes from another recording, without what the save holds itself: the last days in the air and the game's log of fights on land. The first run counts both from there.
+priv fn Ground.except_repeated(ground: Ground, move brought: facts.all.Brought, dataset: facts.all.Dataset, run: u32) -> facts.all.Brought needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
+    let .Some(own) = ground.on.run(run) else { return brought }
+    let first = own.directory.first
+    match move brought {
+        .AirLosses(held) => {
+            let days = Leaving { wanted: facts.kit.wanted(facts.air.opening_reads()), read: [], unsure: [] }
+            let opening = days.tables(ground, record.file.RunHour { run, hour: first })?
+            .AirLosses(Box.new(held.take().goes_on_with_history(days.read[opening].1)))
+        }
+        .EquipmentLost(held) => {
+            let totals = held.take()
+            if dataset is .EquipmentLost { source: .CombatLog } {
+                let logs = Leaving { wanted: facts.kit.wanted(facts.production.log_at_load_reads()), read: [], unsure: [] }
+                let opening = logs.tables(ground, record.file.RunHour { run, hour: log_boundary(own.directory, first, true) })?
+                totals.goes_on_with_log(logs.read[opening].1, first)
+            }
+            .EquipmentLost(Box.new(move totals))
+        }
+        other => move other
+    }
+}
 
 /// What a line brings into its run at `stretch`, for any dataset. How runs follow each other is known here alone; what a
 /// dataset makes of it stands in `facts.all`. `entries`: those of its earlier runs among them.
@@ -475,12 +496,8 @@ fn Ground.entry_made(ground: Ground, entries: Entries, line: u64, stretch: u64, 
         let years: facts.all.YearsLacking = .Nothing
         if ground.before is .Some(held) && held.run == run && dataset.goes_over_save() {
             if held.entry(dataset, ground.found.view_of()) is .Some(entry) {
-                if !(entry.brought is .AirLosses(_)) { return entry }
-                let days = Leaving { wanted: facts.kit.wanted(facts.air.opening_reads()), read: [], unsure: [] }
-                let opening = days.tables(ground, record.file.RunHour { run, hour: held_first(ground, run) })?
                 let facts.all.Entry { brought, years: lacking, .. } = move entry
-                let brought: facts.all.Brought = match move brought { .AirLosses(own) => .AirLosses(Box.new(own.take().goes_on_with_history(days.read[opening].1))), other => move other }
-                return facts.all.Entry { brought: move brought, lost: false, years: lacking }
+                return facts.all.Entry { brought: ground.except_repeated(move brought, dataset, run)?, lost: false, years: lacking }
             }
             years = held.lacking
         }
@@ -552,9 +569,17 @@ priv fn Ground.carried(ground: Ground, dataset: facts.all.Dataset, tables: facts
         return .Some(ground.air_history(move brought, into, .Some(over.at), .Some(tables))?)
     }
     let .EquipmentLost { source: .CombatLog } = dataset else { return answer }
-    let .Some(run) = ground.on.run(into) else { return answer }
     let .Some(parent) = ground.on.run(over.at.run) else { return answer }
     let last = record.file.RunHour { run: over.at.run, hour: log_boundary(parent.directory, over.at.hour, false) }
+    let .Some(run) = ground.on.run(into) else {
+        // The next run lies in another recording, whose own work compares the two.
+        let .Some(.EquipmentLost(held)) = move answer else { return .None }
+        let totals = held.take()
+        let logs = Leaving { wanted: facts.kit.wanted(facts.production.log_at_load_reads()), read: [], unsure: [] }
+        let left = logs.tables(ground, last)?
+        totals.leaves_log(logs.read[left].1)
+        return .Some(.EquipmentLost(Box.new(move totals)))
+    }
     let first = record.file.RunHour { run: into, hour: log_boundary(run.directory, run.directory.first, true) }
     let logs = Leaving { wanted: facts.kit.wanted(facts.production.log_at_load_reads()), read: [], unsure: [] }
     let left = logs.tables(ground, last)?
