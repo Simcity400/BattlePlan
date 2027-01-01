@@ -240,7 +240,7 @@ priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, painting:
     news.tell(given.world.parts, mut passes)
     laps.lap(.Colours)
     if !given.world.parts.ground.is_empty() {
-        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief: given.world.parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient, has_water: graphics.water, plays_fast: now.plays_fast, scene }
+        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief: given.world.parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient, has_water: graphics.water, plays_fast: now.plays_fast, has_stripes: stripes.any, scene }
         for own in mut passes.ground {
             if own.prepare(ground, card, mut constants, mut writes)? { changed = true }
             if passes.snow.is_empty() || given.world.parts.snow.is_empty() { continue }
