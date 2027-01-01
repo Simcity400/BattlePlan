@@ -1,6 +1,7 @@
 /// Hours of the map one behind the other, straight from the file, as those come to them that make the hours of a play and a drag.
 ///
 ///     hour_steps RECORDING compare [RUN [PART]]     forwards, backwards and far, by two makers side by side: every cell against the file
+///     hour_steps RECORDING by-state [RUN [PART]]    the same where the one state of each maker goes on from hour to hour, and the two change places now and then
 ///     hour_steps RECORDING epochs                   by session and hour how many of the map's columns begin another epoch there, and what those weigh (`PIECE` in map/view/next_hour: 400,000 are some 80 million cycles)
 ///     hour_steps RECORDING walk HOUR COUNT STEP     the same hours by one maker that keeps its epochs open and steps through them
 ///     hour_steps RECORDING time HOUR COUNT STEP [1] COUNT hours of a play, STEP apart, with 1 the looks as well, by two makers in turn; whoever runs it counts the cycles
@@ -23,7 +24,7 @@ priv fn read(args: Vec<str>) -> bool needs { record.file.Reading, std.tasks.Task
     match move (try record.file.Recording.open_runs(args[0], .Today, mut unpacker)) {
         .Err(_) => false
         .Ok(on) => {
-            let is_right = if args[1] == "epochs" { epochs(on) } else if args[1] == "time" { time(on, numbers_of(args)) } else if args[1] == "play" { play(on, numbers_of(args)) } else if args[1] == "walk" { walk(on, numbers_of(args)) } else { compare(on, numbers_of(args)) }
+            let is_right = if args[1] == "epochs" { epochs(on) } else if args[1] == "time" { time(on, numbers_of(args)) } else if args[1] == "play" { play(on, numbers_of(args)) } else if args[1] == "walk" { walk(on, numbers_of(args)) } else { compare(on, numbers_of(args), args[1] == "by-state") }
             on.close()
             is_right
         }
@@ -274,7 +275,7 @@ priv fn walk(on: record.file.Recording, given: Vec<u64>) -> bool needs { record.
     true
 }
 priv const RUNS_COMPARED: u64 = 6
-priv fn compare(on: record.file.Recording, only: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+priv fn compare(on: record.file.Recording, only: Vec<u64>, by_state: bool) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
     let wanted = asked()
     // Any rules will do: both sides take the same.
     for look in record.looks.LOOKS { wanted.look(look, record.looks.Rules.of([15000, 35000, 60000, 90000, 60000, 4])) }
@@ -289,13 +290,22 @@ priv fn compare(on: record.file.Recording, only: Vec<u64>) -> bool needs { recor
         let run: view record.file.RunDirectory = on.runs[number * apart].directory
         let line = line_of(run)
         let (one, two) = (map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted))
-        one.keep_sections()
+        if by_state {
+            one.go_by_world(0)
+            two.go_by_world(1)
+        } else { one.keep_sections() }
+        let turns: u64 = 0
         let chosen = one.shown.choose(wanted)
         for part in 1..4i32 {
             if only.len() > 1 && only[1] != part.to_u32().to_u64() { continue }
             let hour = run.first + (run.through - run.first) / 4 * part
-            for step in [0i32, 1, 1, 1, 24, 24, 13, 78, -1, -1, -24, -78, 300, -24, 1] {
+            for step in [0i32, 1, 1, 1, 24, 24, 13, 78, -1, -1, -24, -78, 300, -24, 1, 720, 720, 720, -3, 5] {
                 hour = std.num.clamp(hour + step, run.first, run.through)
+                turns += 1
+                if by_state && turns % 3 == 0 { if move one.hand_on() is .Some(own) && move two.hand_on() is .Some(other) {
+                    one.take_over(move other)
+                    two.take_over(move own)
+                } }
                 if (try one.go(on, history, near, line, hour, chosen)) is .Err(_) { wrong.push("no hour $hour") }
                 wrong.append_move(one.shown.differences(history, on, chosen, mut cells))
                 if (try two.go(on, history, near, line, std.num.min(hour + 20, run.through), chosen)) is .Err(_) { wrong.push("no hour $hour") }
