@@ -88,11 +88,11 @@ test "a conversion says what became what, below its type" {
 }
 
 test "a loss belongs to the branch of its category, and ships to the navy whatever they are" {
-    assert branch_of("combat-log-0", "interface_category_armor", .None) == .Some(.Land) && branch_of("combat-log-0", "interface_category_air", .Some(.Land)) == .Some(.Air)
-    assert branch_of("sunk-convoys", UNKNOWN_CATEGORY, .None) == .Some(.Naval) && branch_of("combat-log-0", UNKNOWN_CATEGORY, .None) is .None
-    assert branch_of("destruction-land_combat", UNKNOWN_CATEGORY, .Some(.Land)) == .Some(.Land)
-    assert branch_of("destruction-attrition", UNKNOWN_CATEGORY, .Some(.Air)) == .Some(.Air)
-    assert branch_of("destruction-stockpile", UNKNOWN_CATEGORY, .Some(.Naval)) == .Some(.Naval)
+    assert branch_of("combat-log-0", .Some(.Armor), .None) == .Some(.Land) && branch_of("combat-log-0", .Some(.Air), .Some(.Land)) == .Some(.Air)
+    assert branch_of("sunk-convoys", .None, .None) == .Some(.Naval) && branch_of("combat-log-0", .None, .None) is .None
+    assert branch_of("destruction-land_combat", .None, .Some(.Land)) == .Some(.Land)
+    assert branch_of("destruction-attrition", .None, .Some(.Air)) == .Some(.Air)
+    assert branch_of("destruction-stockpile", .None, .Some(.Naval)) == .Some(.Naval)
     assert Lost.LandAndAir.takes(.Air) && !Lost.LandAndAir.takes(.Naval) && !Lost.Land.takes(.Air)
     assert is_missed("sunk-ships", .Naval, "") && !is_missed("sunk-ships", .Air, "") && is_missed("~combat-log-unread", .Land, SOURCE_COMBAT_LOG) && !is_missed("~destruction-unread", .Land, SOURCE_COMBAT_LOG)
 }
@@ -348,5 +348,70 @@ test "listed designs without module or upgrade rows still open the Equipment Des
         let editable_row = model.rows.find_index({ row => row.key.ends_with("/102") })
         assert editable_row is .Some(b) && model.rows[b].info.detail == .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject: "design:102" })
         assert readonly_row is .Some(a) && model.rows[a].info.detail == .Some(widget.table.Detail { window: DESIGNER_DETAIL.clone(), name: "Equipment Designer", subject: "design:101" })
+    }
+}
+
+/// A part of a table of losses. `depth`: a cause, a type or a design. `name`: what its name is made from. `domain`: 0 on land, 1 in the air, 255 where nobody knows.
+priv fn put_loss(mut answer: facts.kit.Answer, depth: u64, number: u64, word: str, above: str, name: u64, units: i64, domain: i64) {
+    answer.keys.push(facts.kit.RowKey { high: (5u64 << 32) | depth << 30, low: number })
+    answer.push(facts.production.LOST_UNITS, .Known(units * 100_000))
+    answer.push(facts.production.LOST_IC, .Known(units * 200_000))
+    answer.push(2, .Known(domain))
+    answer.ids.push(.Number(5))
+    let (own, over): (facts.kit.NameId, facts.kit.NameId) = (.Nothing, .Nothing)
+    if !word.is_empty() { own = answer.word(word) }
+    if !above.is_empty() { over = answer.word(above) }
+    answer.ids.push(own)
+    answer.ids.push(over)
+    answer.ids.push(.Nothing)
+    answer.ids.push(if name == 0 { .Nothing } else { .Number(name) })
+}
+test "equipment losses name what they show, and nothing of another branch" {
+    let at = record.file.RunHour { run: 0, hour: 100 }
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 11), [facts.kit.text("USA")])])
+    let links = facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, [(facts.kit.key(0, 11), [.Number(5)])])
+    let countries = facts.kit.made_table([facts.kit.COUNTRY_READS[1]], .Complete, [(facts.kit.key(0, 11), [.Number(9)])])
+    let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
+    let tables = facts.kit.standing(at.hour, facts.shared.desk_reads([.Holding, .Vacant]), [holders, links, countries, cap])
+    let desk = facts.shared.Desk.of(tables, [.Holding, .Vacant], at)
+    let answer = facts.kit.Answer.new(at, [5, 5, 0])
+    put_loss(mut answer, 0, 0, "", "", 0, 100, 255)
+    let (fixed, kind, lost) = (1u64 << 63, 1u64 << 62, 1u64 << 60)
+    put_loss(mut answer, 1, 1, "sunk-ships", "", fixed | 31, 4, 255)
+    put_loss(mut answer, 2, 2, "t7", "sunk-ships", kind | 7, 4, 255)
+    put_loss(mut answer, 3, 3, "v70", "sunk-ships/t7", lost | 70, 4, 255)
+    put_loss(mut answer, 1, 4, "destruction-land_combat", "", fixed | 10, 86, 255)
+    put_loss(mut answer, 2, 5, "t8", "destruction-land_combat", kind | 8, 80, 255)
+    for own in 0..40u64 { put_loss(mut answer, 3, 10 + own, "v${80 + own}", "destruction-land_combat/t8", lost | (80 + own), 2, 0) }
+    put_loss(mut answer, 2, 60, "t9", "destruction-land_combat", kind | 9, 6, 255)
+    put_loss(mut answer, 3, 61, "v130", "destruction-land_combat/t9", lost | 130, 6, 1)
+    put_loss(mut answer, 3, 62, "v131", "destruction-land_combat/t9", lost | 131, 0, 1)
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let none: Vec<facts.all.Found> = []
+        let (world, tenures) = (views.shared.World.from_desk(desk, at), facts.shared.Tenures.none("not recorded"))
+        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
+        // By cause the type and the cause are named as well. All are in units, and no design has a category here: the domain says whose it is.
+        for (lost_by, units, named) in [(Lost.Naval, 4i64, 3u64), (.Air, 6, 3), (.Land, 80, 42), (.LandAndAir, 86, 44)] {
+            for by_cause in [true, false] {
+                let work = views.shared.Work.nothing()
+                work.answers = facts.all.Answers.made_of([(.EquipmentLost { source: .Destruction }, answer.clone())])
+                work.stand_at(facts.all.Places { rows: [0] })
+                let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+                chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("USA")))
+                chosen.insert(COUNTING.clone(), .Choice(COUNT_UNITS.clone()))
+                chosen.insert(SPLIT_BY.clone(), .Choice(if by_cause { SPLIT_BY_CAUSE.clone() } else { SPLIT_BY_BRANCH.clone() }))
+                let options = views.shared.Options.of(ProductionView.EquipmentLossesRing.sheet(), chosen)?
+                let shown = equipment_losses(options, on, .Ring, lost_by, "Losses", mut work)?
+                assert shown.spec.whole.figure() == .Some(value.number.Fixed.integer(units))
+                assert work.answers.named_rows(0) == (if by_cause { named } else { named - 1 })
+            }
+        }
     }
 }

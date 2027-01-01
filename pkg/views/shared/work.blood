@@ -125,6 +125,13 @@ pub fn Work.names(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> facts.ki
     work.held = work.held.and(names.held)
     names
 }
+/// The categories of rows of a table of parts, without their names (`facts.all.part_categories`).
+pub fn Work.part_categories(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> Vec<Option<Result<Option<facts.shared.Category>, str>>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let place = work.places.rows[ask]
+    let (told, held) = facts.all.part_categories(on.recording, on.kept, mut work.answers, place, rows) catch { why => fail Fault.Rewritten(why) }
+    work.held = work.held.and(held)
+    told
+}
 /// The same for the rows of a page of a log, counted as in `Page.answer`.
 pub fn Work.page_names(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let place = work.places.pages[ask]

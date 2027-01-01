@@ -71,6 +71,14 @@ priv fn Designs.name_query(designs: Designs, tables: facts.kit.Tables, holding: 
     .Made { base, append: (definitions.number(APPEND, row) ?? 0) != 0, suffix }
 }
 
+/// The category of a design alone, as `Designs.design` tells it. Nobody looks for its name or its picture, which are nearly all of the work.
+pub fn design_category(tables: facts.kit.Tables, variant: u64) -> Result<Option<Category>, str> needs { facts.kit.Content } {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    if !definitions.complete() { return .Err(definitions.refusal().why) }
+    let .Some(row) = definitions.find(0, variant) else { return .Err(NOT_NAMED) }
+    category_of(spelled(tables, low_number(definitions, TOKEN, row))?, (definitions.number(FLAGS, row) ?? 0) & CAPITAL_FLAG != 0)
+}
+
 /// The design as `Designs.design` would have told it then. In a frame: nothing for a row that was named before.
 pub fn DesignQuery.design(query: DesignQuery) -> Design needs { facts.kit.Content } {
     match query {

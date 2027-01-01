@@ -28,3 +28,5 @@ test "answers that a test made stand where the questions of a page would" {
     let answers = Answers.made_of([(.GameScores, answer.clone()), (.GameScoreMultipliers, answer)])
     assert answers.of.len() == 2 && answers.of[1].dataset == .GameScoreMultipliers
 }
+/// How many rows of an answer have got a name.
+pub fn Answers.named_rows(answers: Answers, place: u64) -> u64 { answers.of[place].book.count() }

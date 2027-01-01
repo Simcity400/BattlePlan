@@ -439,23 +439,58 @@ fn part_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.k
 /// Puts in the name, the colour and the picture of a part, and gives its category. A part that belongs to none by its nature has nothing.
 priv fn name_part(tables: facts.kit.Tables, desk: facts.shared.Desk, name: u64, mut names: facts.kit.Names) -> Option<Result<Option<facts.shared.Category>, str>> needs { facts.kit.Content } {
     let number = name & ~MARKS
-    let (text, paint, art, category): (value.Value<value.Text>, u8, Option<value.Art>, Option<Result<Option<facts.shared.Category>, str>>) = if name & FIXED_MARK != 0 {
+    let category: Option<Result<Option<facts.shared.Category>, str>> = if name & (FIXED_MARK | TYPE_MARK | BUILDING_MARK) != 0 { part_category(tables, name) } else { .None }
+    let (text, paint, art): (value.Value<value.Text>, u8, Option<value.Art>) = if name & FIXED_MARK != 0 {
         let own: str = FIXED_PARTS[number].name
-        (if number == RAILWAY_PART { railway_name() } else if own.starts_with(GAME_HEADING) { facts.kit.text_of(own) } else { known(own) }, FIXED_PARTS[number].paint, .None, if number == SUNK_CONVOYS_PART { convoy_category(tables) } else { .None })
+        (if number == RAILWAY_PART { railway_name() } else if own.starts_with(GAME_HEADING) { facts.kit.text_of(own) } else { known(own) }, FIXED_PARTS[number].paint, .None)
     } else if name & TYPE_MARK != 0 {
         match facts.shared.spelled(tables, number.to_u32()) {
-            .Ok(word) => (facts.kit.text_of(word), NO_SERIES, .None, .Some(facts.shared.category_of(word, false)))
-            .Err(why) => (unrecorded(why), NO_SERIES, .None, .None)
+            .Ok(word) => (facts.kit.text_of(word), NO_SERIES, .None)
+            .Err(why) => (unrecorded(why), NO_SERIES, .None)
         }
-    } else if name & BUILDING_MARK != 0 { (building_name(tables, number.to_u32()), NO_SERIES, .None, .None) } else {
+    } else if name & BUILDING_MARK != 0 { (building_name(tables, number.to_u32()), NO_SERIES, .None) } else {
         let design = desk.designs().design(tables, desk.holding(), if name & LOST_MARK != 0 { whole_design(number.to_u32()) } else { number })
-        (design.name, NO_SERIES, .Some(design.art), .Some(design.category))
+        category = .Some(design.category)
+        (design.name, NO_SERIES, .Some(design.art))
     }
     names.texts[facts.shared.PART_NAME].push(.Some(text))
     names.paints[facts.shared.PART_PAINT].push(if paint == NO_SERIES { Option.None } else { .Some(facts.kit.PartPaint.Series(paint)) })
     names.arts[facts.shared.PART_ART].push(art)
     category
 }
+/// The category of a part by what its name is made from, without naming it. Nothing for one that belongs to none by its nature.
+priv fn part_category(tables: facts.kit.Tables, name: u64) -> Option<Result<Option<facts.shared.Category>, str>> needs { facts.kit.Content } {
+    let number = name & ~MARKS
+    if name & FIXED_MARK != 0 { return if number == SUNK_CONVOYS_PART { convoy_category(tables) } else { .None } }
+    if name & TYPE_MARK != 0 { return if facts.shared.spelled(tables, number.to_u32()) is .Ok(word) { .Some(facts.shared.category_of(word, false)) } else { .None } }
+    if name & BUILDING_MARK != 0 { return .None }
+    .Some(facts.shared.design_category(tables, if name & LOST_MARK != 0 { whole_design(number.to_u32()) } else { number }))
+}
+/// One result per row, even when a failed read means the next request must ask again.
+pub fn part_categories(tables: facts.kit.Tables, held: record.hour.Held, answer: facts.kit.Answer, rows: [u32], mut known: PartCategories) -> Vec<Option<Result<Option<facts.shared.Category>, str>>> needs { facts.kit.Content } {
+    known = PartCategories { run: answer.at.run, held }
+    let told: Vec<Option<Result<Option<facts.shared.Category>, str>>> = []
+    for row in rows {
+        let .Number(name) = answer.ids[row.to_u64() * facts.shared.PART_IDS + 4] else { told.push(.None); continue }
+        if known.of.get_cloned(name) is .Some(category) { told.push(category); continue }
+        let category = part_category(tables, name)
+        known.of.insert(name, category.clone())
+        told.push(category)
+    }
+    told
+}
+/// Categories by what the names of parts are made from, and for how long they are right. A design stands below each cause of which some were lost, and an hour changes none of them.
+pub struct PartCategories { run: u32 = 0, held: record.hour.Held = record.hour.Held.EVER, of: Map<u64, Option<Result<Option<facts.shared.Category>, str>>> = Map.new() }
+/// Those of some rows, as far as all of them are known in this hour.
+pub fn PartCategories.told(known: PartCategories, at: record.file.RunHour, answer: facts.kit.Answer, rows: [u32]) -> Option<Vec<Option<Result<Option<facts.shared.Category>, str>>>> {
+    if known.run != at.run || !known.held.holds(at.hour) { return .None }
+    let told: Vec<Option<Result<Option<facts.shared.Category>, str>>> = []
+    for row in rows {
+        if answer.ids[row.to_u64() * facts.shared.PART_IDS + 4] is .Number(name) { told.push(known.of.get_cloned(name)?) } else { told.push(.None) }
+    }
+    .Some(told)
+}
+pub fn PartCategories.held(known: PartCategories) -> record.hour.Held { known.held }
 /// The name of a building by the number of its word.
 priv fn building_name(tables: facts.kit.Tables, token: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
     match building_word(tables, token) {
