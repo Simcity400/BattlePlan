@@ -445,6 +445,7 @@ pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: 
         plays: .Some(Plays { speed: 0.0, position: wish.hour.to_f64(), is_sought: true }), jumps: true, grounds: wish.pace.jumps() || view_.slot.has_ground_alone(), is_aided: true, coming: view_.way.coming()
     }
     let slot: view HourSlot = view_.slot
+    view_.next.join_start(wish, { at => !source.knows_next(at.at.run) && (try map.hour.Moment.of(source.line, wish.hour)).ok() == .Some(at) })
     view_.next.keep_sought(wish, { own =>
         !source.knows_next(own.at.at.run) && (try map.hour.Moment.of(source.line, wish.hour)).ok() == .Some(own.at) &&
             own.serves_picture(slot, source.held.history, given.world, ask.options) && !slot.layers.shows_more_than(own.slot.layers)
@@ -461,7 +462,7 @@ pub fn View.ready_hour(view_: View, given: MapGiven, source: Source, wish: Asked
 /// Whether no hour of this play has come yet.
 pub fn View.awaits_first(view_: View) -> bool { !view_.next.has_come }
 /// Whether the hour to which somebody has gone is being worked out by now.
-pub fn View.awaits_sought(view_: View) -> bool { view_.next.sought != 0 }
+pub fn View.awaits_sought(view_: View) -> bool { view_.next.awaits_sought() }
 /// `NextLane.expects_sought`.
 pub fn View.expects_sought(view_: View) -> bool { view_.next.expects_sought() }
 /// How many nanoseconds the picture that was begun at `begun` may still wait for it; 0: it goes on without. Ask again whenever something else has come. `beat`: of the screen, 0 where nobody waits for it; `pays`: `pays_to_wait`.

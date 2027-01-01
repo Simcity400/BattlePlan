@@ -70,9 +70,9 @@ fn LiveMap.include_card(mut own: LiveMap, shown: Shown, given: map.view.MapGiven
 
 /// Read while each view still has the layers that tell who can see what.
 fn prepare_hour(mut next: map.view.NextHour, ahead: [InputAhead], mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) needs { MapWorking } {
-    if ahead.is_empty() { return next.work(files.source, given) }
+    if ahead.is_empty() { return next.work(files.source, given, files.level) }
     let hour_ns = next.hour_ns
-    next.work_with_input(files.source, given) { seat, slot, layer_ns =>
+    next.work_with_input(files.source, given, files.level) { seat, slot, layer_ns =>
         let budget = std.num.min(layer_ns, hour_ns)
         let ready = map.view.HourAnswers {}
         for input in ahead {

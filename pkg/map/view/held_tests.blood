@@ -2089,7 +2089,7 @@ test "under a hand that pulls over the border of two sessions the ground goes on
                     let .Some(job) = lane.asks(slot, source, pull, false, 0) else { assert false; return }
                     let with_ = job.source_of(source)
                     job.make_room(with_)
-                    job.is_made = job.slot.go_ahead(with_, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
+                    job.is_made = job.slot.go_ahead(with_, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited(with_))
                     job.slot.layers.recording = with_.held.history.recording
                     job.slot.layers.parts = map.layers.run.PartsSeen.of(pull.world)
                     assert job.is_made && job.is_ground && job.at == at
@@ -2110,7 +2110,7 @@ test "under a hand that pulls over the border of two sessions the ground goes on
                     let .Some(job) = lane.asks(slot, source, pull, false, 0) else { assert false; return }
                     let with_ = job.source_of(source)
                     job.make_room(with_)
-                    job.is_made = job.slot.go_ahead(with_, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
+                    job.is_made = job.slot.go_ahead(with_, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited(with_))
                     job.slot.layers.recording = with_.held.history.recording
                     job.slot.layers.parts = map.layers.run.PartsSeen.of(pull.world)
                     assert job.is_made && job.is_near && !job.opens && job.at == at
@@ -2238,7 +2238,7 @@ test "the picture and the memories never wait for each other behind a border, ho
                         let with_ = job.source_of(source)
                         job.make_room(with_)
                         let is_kept = !(comes == .GoesWhereItIsRefused && made == 0)
-                        job.is_made = is_kept && job.slot.go_ahead(with_, job.at, ask, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
+                        job.is_made = is_kept && job.slot.go_ahead(with_, job.at, ask, CUTOFFS, job.without, job.lacks_own, job.is_awaited(source))
                         job.slot.layers.recording = with_.held.history.recording
                         job.slot.layers.parts = map.layers.run.PartsSeen.of(ask.world)
                         // Made for other choices than those of the picture by now.
@@ -2296,10 +2296,10 @@ test "a jump through NextHour reads unpacked far near-only columns straight from
             let pull = HourAsk { plays: .Some(plays), ..ask }
             let .Some(job) = lane.asks(slot, source, pull, false, 0) else { assert false; return }
             job.make_room(source)
-            job.is_made = job.slot.go_ahead(source, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
+            job.is_made = job.slot.go_ahead(source, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited(source))
             assert job.is_made
             // A picture sleeps for this one, so it gets every thread there is; an hour of a play leaves them to the pictures.
-            assert job.is_awaited() && !scene_beside(job.slot.pair, source, pull, job.is_awaited()).is_ahead && scene_beside(job.slot.pair, source, pull, false).is_ahead
+            assert job.is_awaited(source) && !scene_beside(job.slot.pair, source, pull, job.is_awaited(source)).is_ahead && scene_beside(job.slot.pair, source, pull, false).is_ahead
             assert job.slot.pair.shown.read_from_file() > 0
             lane.receive(move job)
             assert lane.goal(.Some(shown), line.id, slot.rooms, at, plays) == .Come(at)
@@ -2511,7 +2511,9 @@ test "a play that begins behind a jump into hours that nobody was near goes on a
             let starts = NextLane.new()
             let rest = HourAsk { sets: .Some(100.0), is_aided: true, ..ask }
             let .Some(start) = starts.asks(slot, Source { on, held, line }, rest, true, 0) else { assert false; return }
-            assert start.starts_from == .Some(here) && !start.gives_up(Source { on, held, line })
+            assert start.starts_from == .Some(here) && !start.is_awaited(Source { on, held, line }) && !start.gives_up(Source { on, held, line })
+            held.tell(start.at.at, here, near, false, false)
+            assert start.is_awaited(Source { on, held, line }) && !start.gives_up(Source { on, held, line })
             held.resume_holding()
             held.tell(jump.at.at, here, near, false, false)
             assert !start.gives_up(Source { on, held, line })
@@ -2532,7 +2534,7 @@ test "a play that begins behind a jump into hours that nobody was near goes on a
                 if move job is .Some(next) {
                     assert next.fills
                     next.make_room(source)
-                    next.is_made = next.slot.go_ahead(source, next.at, HourAsk { fills: next.fills, ..playing }, CUTOFFS, next.without, next.lacks_own, next.is_awaited())
+                    next.is_made = next.slot.go_ahead(source, next.at, HourAsk { fills: next.fills, ..playing }, CUTOFFS, next.without, next.lacks_own, next.is_awaited(source))
                     next.is_read = next.slot.was_read
                     assert next.is_made && next.is_read
                     let cells: u64 = 0
