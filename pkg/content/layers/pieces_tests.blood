@@ -384,6 +384,35 @@ test "a piece of a few files is made anew when one of these changes or comes, an
         }
     }
 }
+test "a piece that is made of another one hangs on what that one holds, and not on the files that it was read from" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-of-pieces")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (names, other) = ("$root/steamapps/common/Game/common/names.txt", "$root/steamapps/common/Game/common/other.txt")
+        put(other, "x")?
+        // What is read, and which of the three are made: the names, what is made of them, and what is made of that.
+        let steps: Vec<(str, str, [bool; 3])> = [
+            (names, "one#", [true, true, true]), (names, "one# a remark", [true, false, false]), (names, "two# a remark", [true, true, true]), (names, "two#", [true, false, false])
+            (other, "y", [false, true, false]), (names, "one#", [true, true, true])
+        ]
+        for (path, text, wanted) in steps {
+            put(path, text)?
+            let mount = keeping(root, "1", 1)?
+            let layers = mount.layers()
+            let read = layers.kept("names", "1", { stack => match (try text_at(stack, "common/names.txt")) { .Ok(all) => .Ok("${all[..std.bytes.find_byte(std.bytes.of_str(all), 0, all.len(), '#')]}"), .Err(failure) => .Err(failure) } })?
+            // It reads a file of its own besides, which only its making hangs on and not what it says.
+            let states = layers.kept_after("states", "1", ["names"], { stack => match (try text_at(stack, "common/other.txt")) { .Ok(_) => .Ok("states of $read"), .Err(failure) => .Err(failure) } })?
+            let borders = layers.kept_after("borders", "1", ["states"], { _ => .Ok("borders of $states") })?
+            let made = mount.made()
+            let (rests, faults) = (mount.rests_on("common/names.txt"), mount.keep_made())
+            let _ = mount.close()
+            assert borders == "borders of states of $read" && faults.is_empty() && rests
+            assert [made.contains(name) for name in ["names", "states", "borders"]] == wanted.to_vec()
+        }
+    }
+}
 fn few(layers: Layers) -> str needs { content.Reading } fails { content.Failure } {
     // Which DLC there are is no matter of what the files hold.
     let _ = layers.dlc_names()?

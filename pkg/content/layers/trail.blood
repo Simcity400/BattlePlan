@@ -27,6 +27,8 @@ enum Question {
     Copy { layer: str, path: Vec<u8> }
     /// The names of the DLC, those that come with the game included, and which of them are not installed.
     DlcNames
+    /// What a kept piece of this name holds, for the pieces that are made of it. Never asked of files.
+    Holds(str)
 }
 /// `draws`: by whoever only draws (`Layers.for_drawing`), who may have another answer.
 @derive(Eq, Ord, content.kept.Keep)
@@ -377,7 +379,7 @@ fn Answering.state(own: Answering, asked: Asked, words: [u32], live: Live) -> St
         .Grammar => if layers.mount.words.identity == content.script.UNKNOWN_TABLES { NOBODY_KNOWS } else { grammar_state(layers.mount.words.grammar, layers.mount.names_for(words)) }
         .Language(wanted) => told_state("language", layers.language_for(wanted))
         .Everything => State { bytes: .Some(layers.context_digest()), dated: .None }
-        .Campaign => NOBODY_KNOWS
+        .Campaign | .Holds(_) => NOBODY_KNOWS
         .Undoubted(folders) => if layers.doubts_told().is_clear_in(folders) { told_state("undoubted", b"") } else { NOBODY_KNOWS }
         .DlcNames => match (try layers.dlc_names()) {
             .Ok(names) => {
@@ -529,7 +531,7 @@ fn Answering.is_own(own: Answering, asked: Asked) -> bool needs { content.Readin
         }
         .Listed { start, ending } => has_own(layers, start, [ending.clone()], true)
         .Folder { folder, endings } => has_own(layers, folder, endings, false)
-        .Words | .Grammar | .Language(_) | .Undoubted(_) => false
+        .Words | .Grammar | .Language(_) | .Undoubted(_) | .Holds(_) => false
         .Copy { .. } => if own.file_asked(asked) is .Some(hit) && hit.member is .Some(at) { layers.mount.layers[hit.layer].inventory.member(at).is_own } else { true }
         .Everything | .Campaign | .DlcNames => true
     }

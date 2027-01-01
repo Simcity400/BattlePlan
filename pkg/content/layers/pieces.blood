@@ -23,6 +23,8 @@ struct PiecesHeld {
     program: str = ""
     /// What was asked for each thing that others are made of, by its name, and for those that it is made of itself.
     rests: Map<str, Vec<Answered>> = Map.new()
+    /// A digest of what each kept piece holds, as its file says it or as it was made (`Mount.ground`).
+    holds: Map<str, [u8; 32]> = Map.new()
     /// Of these names the ones whose answers this mount gave itself.
     answered: Set<str> = Set.new()
     waiting: Vec<Waiting> = []
@@ -135,6 +137,7 @@ pub fn Mount.keep_soon(mount: Mount, folder: str, program: str) needs { content.
 fn Pieces.forget_rests(pieces: Pieces) {
     pieces.held.with { mut held =>
         held.rests = Map.new()
+        held.holds = Map.new()
         held.answered = Set.new()
         held.live_stamps = Map.new()
         held.folder_same = Map.new()
@@ -177,21 +180,22 @@ priv fn Layers.kept_with<T: content.kept.Keep>(layers: Layers, name: str, form: 
     let place = if layers.reads is .Some(_) { Option<(str, [u8; 32])>.None } else { layers.piece_place(name, form) }
     let .Some((path, key)) = place else { return layers.with_tables((make(layers))?) }
     if layers.mount.is_deferred() { return layers.with_tables(layers.made_for_later(name, .Some((path, key)), after, make, { notes, made => content.kept.Packed.of(tail_with(notes, made.0, made.1)) })?) }
-    let beside = layers.mount.beside(after)
-    let is_known = beside is .Some(before) && are_known(before)
+    let (beside, ground) = (layers.mount.beside(after), layers.mount.ground(after))
+    let is_known = ground is .Some(before) && are_known(before)
     if is_known && (if in_place { content.kept.read_in_place(path, key) } else { content.kept.read(path, key) }) is .Some(bytes) {
         let at = if in_place { content.kept.HEAD_IN_PLACE } else { content.kept.HEAD }
         let taken: Result<(Vec<Answered>, Vec<Answered>, Vec<u32>), std.Malformed> = try content.kept.Keep.take(bytes, mut at)
-        if move taken is .Ok(rests) {
+        let told: Result<[u8; 32], std.Malformed> = try content.kept.Keep.take(bytes, mut at)
+        if move taken is .Ok(rests) && told is .Ok(holds) {
             let (before, rows, words) = move rests
-            if beside is .Some(own_before) && says_as_much(before, own_before) && layers.answers_now(name, rows, words) is .Some(now) {
+            if ground is .Some(own_before) && says_as_much(before, own_before) && layers.answers_now(name, rows, words) is .Some(now) {
                 let read: Result<(Notes, T), std.Malformed> = try content.kept.Keep.take(bytes, mut at)
                 if (at == bytes.len() || in_place && content.kept.Flat.open(bytes[at..]) is .Some(_)) && move read is .Ok(own) {
                     let (notes, value) = move own
                     layers.notes.add { mut all => all.merge(notes) }
                     let asked: Vec<Asked> = [row.asked.clone() for row in now]
                     layers.pass_on(asked, words)
-                    layers.mount.remember(name, now, beside)
+                    layers.mount.remember(name, now, beside, .Some(holds))
                     return (value, content.kept.Held.behind(bytes, at))
                 }
             }
@@ -208,7 +212,12 @@ priv fn Layers.kept_with<T: content.kept.Keep>(layers: Layers, name: str, form: 
     layers.mount.pieces.held.with { mut held => held.made.push(name.clone()) }
     // A file that could not be read may be there the next time.
     if layers.mount.failed_reads() != failed { return (value, layers.laid_down(tables)) }
-    if layers.settle_piece(name, after, asked, words) is .Some(ground) { layers.mount.wait(Waiting { path, key, file: piece_of(ground, words, content.kept.Packed.of(tail_with(notes, value, tables))), rests: ground.rests, leaves: [] }) }
+    if layers.settle_piece(name, after, asked, words) is .Some(ground) {
+        let tail = tail_with(notes, value, tables)
+        let holds = std.hash.blake3(tail)
+        layers.mount.pieces.held.with { mut held => held.holds.insert(name.clone(), holds) }
+        layers.mount.wait(Waiting { path, key, file: piece_of(ground, words, holds, content.kept.Packed.of(tail)), rests: ground.rests, leaves: [] })
+    }
     (value, layers.laid_down(tables))
 }
 priv fn Layers.with_tables<T: ?Discard>(layers: Layers, move made: (T, Vec<u8>)) -> (T, content.kept.Held) needs { content.Reading } {
@@ -242,15 +251,16 @@ priv struct Ground { before: Vec<Answered>, rows: Vec<Answered>, rests: Vec<Answ
 /// Answers the questions of a piece that was made, for those that are made of it. None if it may not be kept.
 priv fn Layers.settle_piece(layers: Layers, name: str, after: [str], asked: [Asked], words: [u32]) -> Option<Ground> needs { content.Reading } {
     // What it is made of besides is not wholly known: nobody may take what it asked for itself for all that it rests on.
-    let beside = layers.mount.beside(after)
-    let .Some(before) = beside else { return .None }
+    let (beside, ground) = (layers.mount.beside(after), layers.mount.ground(after))
+    let .Some(all) = beside else { return .None }
+    let .Some(before) = ground else { return .None }
     let rows = layers.answers(asked, words)
-    layers.mount.remember(name, rows, beside)
-    if !are_known(before) || !are_known(rows) { return .None }
+    layers.mount.remember(name, rows, beside, .None)
+    if !are_known(all) || !are_known(rows) { return .None }
     // What a mount of the installation has read needs no second look.
     let rests: Vec<Answered> = []
     if layers.mount.recording is .Some(_) {
-        rests = before.clone()
+        rests = all.clone()
         for row in rows { rests.push(row.clone()) }
         let answering = layers.answering()
         if layers.mount.carries_files() && rests.any({ row => answering.is_own(row.asked) }) { return .None }
@@ -270,9 +280,9 @@ priv fn Mount.settle_deferred(mount: Mount) needs { content.Reading } {
                 let .Some(words) = mount.words_of(asked, mut known) else { continue }
                 let layers = Layers { sees, strict, ..mount.layers().for_load() }
                 if place is .Some((path, key)) {
-                    if layers.settle_piece(name, after, asked, words) is .Some(ground) { mount.wait(Waiting { path: path.clone(), key, file: piece_of(ground, words, move tail), rests: ground.rests, leaves: [] }) }
+                    if layers.settle_piece(name, after, asked, words) is .Some(ground) { mount.wait(Waiting { path: path.clone(), key, file: piece_of(ground, words, std.hash.blake3(tail.whole()), move tail), rests: ground.rests, leaves: [] }) }
                 } else if mount.beside(after) is .Some(before) {
-                    mount.remember(name, layers.answers(asked, words), .Some(before))
+                    mount.remember(name, layers.answers(asked, words), .Some(before), .None)
                 }
             }
             .Parts { path, key, after, leaves } => {
@@ -290,11 +300,12 @@ priv fn tail_with<T: content.kept.Keep>(notes: Notes, value: T, tables: [u8]) ->
     out.push_bytes(tables)
     std.bytes.Bytes.into_vec(move out)
 }
-priv fn piece_of(ground: Ground, words: Vec<u32>, move tail: content.kept.Packed) -> content.kept.Packed needs { std.tasks.Tasks } {
+priv fn piece_of(ground: Ground, words: Vec<u32>, holds: [u8; 32], move tail: content.kept.Packed) -> content.kept.Packed needs { std.tasks.Tasks } {
     let out = std.bytes.Bytes.from_vec(content.kept.begin(1 << 16))
     content.kept.Keep.put(ground.before, mut out)
     content.kept.Keep.put(ground.rows, mut out)
     content.kept.Keep.put(words, mut out)
+    content.kept.Keep.put(holds, mut out)
     let file = content.kept.Packed.of(out.view_of())
     file.join(move tail)
     file
@@ -305,11 +316,12 @@ pub fn kept_again<T: content.kept.Keep>(file: [u8]) -> Vec<u8> needs { std.tasks
     let before: Vec<Answered> = content.kept.Keep.take(file, mut at)?
     let rows: Vec<Answered> = content.kept.Keep.take(file, mut at)?
     let words: Vec<u32> = content.kept.Keep.take(file, mut at)?
+    let holds: [u8; 32] = content.kept.Keep.take(file, mut at)?
     let notes: Notes = content.kept.Keep.take(file, mut at)?
     let value: T = content.kept.Keep.take(file, mut at)?
     // What stays in the file lies behind the rest.
     if at != file.len() && content.kept.Flat.open(file[at..]) is .None { fail std.Malformed { at } }
-    piece_of(Ground { before, rows, rests: [] }, words, content.kept.Packed.of(tail_with(notes, value, file[at..]))).whole()
+    piece_of(Ground { before, rows, rests: [] }, words, holds, content.kept.Packed.of(tail_with(notes, value, file[at..]))).whole()
 }
 /// Whether two files hold the same piece: what lies beside it may tell of the same files by their bytes in one and by their dates in the other.
 pub fn is_same_piece(a: [u8], b: [u8]) -> bool { a.len() > content.kept.HEAD && b.len() > content.kept.HEAD && a[8..40] == b[8..40] && says_the_same(a, b) }
@@ -323,6 +335,7 @@ priv fn content_of(file: [u8]) -> u64 fails { std.Malformed } {
     let _before: Vec<Answered> = content.kept.Keep.take(file, mut at)?
     let _rows: Vec<Answered> = content.kept.Keep.take(file, mut at)?
     let _words: Vec<u32> = content.kept.Keep.take(file, mut at)?
+    let _holds: [u8; 32] = content.kept.Keep.take(file, mut at)?
     at
 }
 /// Reads something that is made anew at every opening, for pieces that are made of it: they name it in `after`.
@@ -338,16 +351,17 @@ pub fn Layers.followed_after<T>(layers: Layers, name: str, after: [str], make: (
     let (asked, words) = trail.close()
     layers.pass_on(asked, words)
     if made is .Ok(_) && layers.mount.failed_reads() == failed {
-        if layers.mount.beside(after) is .Some(before) { layers.mount.remember(name, layers.answers(asked, words), .Some(before)) }
+        if layers.mount.beside(after) is .Some(before) { layers.mount.remember(name, layers.answers(asked, words), .Some(before), .None) }
     }
     (move made)?
 }
-priv fn Mount.remember(mount: Mount, name: str, rows: Vec<Answered>, before: Option<Vec<Answered>>) {
+priv fn Mount.remember(mount: Mount, name: str, rows: Vec<Answered>, before: Option<Vec<Answered>>, holds: Option<[u8; 32]>) {
     let all = rows.clone()
     if before is .Some(more) { for row in more { all.push(row.clone()) } }
     mount.pieces.held.with { mut held =>
         held.rests.insert(name.clone(), all.clone())
         let _ = held.answered.insert(name.clone())
+        if holds is .Some(own) { held.holds.insert(name.clone(), own) } else { let _ = held.holds.remove(name) }
     }
 }
 /// The answers of these layers to the same questions, if they are the same. A mount doesn't change: what this one has answered once isn't asked again.
@@ -369,6 +383,18 @@ fn Mount.beside(mount: Mount, after: [str]) -> Option<Vec<Answered>> {
         let own: Option<Vec<Answered>> = mount.pieces.held.with { mut held => held.rests.get_cloned(name) }
         let .Some(rows) = own else { return .None }
         for row in rows { out.push(row.clone()) }
+    }
+    .Some(out)
+}
+/// The same for a piece that is kept: what these things hold and not what they were read from, where that is known. So nothing is made anew behind a file that changed none of them.
+/// Whoever makes a piece names in `after` all that he uses, for what those hang on tells nobody of it any more.
+fn Mount.ground(mount: Mount, after: [str]) -> Option<Vec<Answered>> {
+    let out: Vec<Answered> = []
+    for name in after {
+        let own: Option<[u8; 32]> = mount.pieces.held.with { mut held => held.holds.get_cloned(name) }
+        if own is .Some(digest) { out.push(Answered { asked: Asked { sees: .Recorded, draws: false, question: .Holds(name.clone()) }, state: State { bytes: .Some(digest), dated: .None } }) } else {
+            for row in mount.beside([name.clone()])? { out.push(row.clone()) }
+        }
     }
     .Some(out)
 }
@@ -401,7 +427,7 @@ fn Layers.place_for(layers: Layers, name: str, form: str, by_shape: bool) -> Opt
     let (folder, program) = layers.mount.pieces.held.with { mut held => (held.folder.clone(), held.program.clone()) }
     if folder == "" || program == "" || layers.sees == .Base { return .None }
     let (key, stack) = (std.hash.Blake3.new(), std.hash.Blake3.new())
-    push_field(mut key, "content piece 7")
+    push_field(mut key, "content piece 8")
     push_field(mut key, program)
     // What was made for drawing lies beside what was made as a fact, and neither is ever taken for the other.
     let name = if layers.draws() { "$name-drawn" } else { name.clone() }

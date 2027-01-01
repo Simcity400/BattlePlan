@@ -105,10 +105,11 @@ pub fn Mount.used_file(mount: Mount, piece: str, path: str) -> bool {
 /// A piece retained across an edit still needs its original file queries
 /// for the next edit. Keep the witnesses of the new mount itself.
 pub fn Mount.retain_queries(mount: Mount, before: Mount, piece: str) {
-    let rows = before.pieces.held.with { mut held => held.rests.get_cloned(piece) }
+    let (rows, holds) = before.pieces.held.with { mut held => (held.rests.get_cloned(piece), held.holds.get_cloned(piece)) }
     if move rows is .Some(answers) {
         mount.pieces.held.with { mut held =>
             held.rests.insert(piece.clone(), answers.clone())
+            if holds is .Some(own) { held.holds.insert(piece.clone(), own) } else { let _ = held.holds.remove(piece) }
             // These are the answers of the mount before.
             let _ = held.answered.remove(piece)
         }
