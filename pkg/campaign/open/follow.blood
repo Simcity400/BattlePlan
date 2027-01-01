@@ -178,6 +178,8 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
     campaign.wants.line = known.wants.line
     campaign.wants.around = known.wants.around
     campaign.wants.holds_playback = known.wants.holds_playback
+    campaign.wants.pace = known.wants.pace
+    campaign.wants.is_outrun = known.wants.is_outrun
     campaign.wants.shown = known.wants.shown.clone()
     campaign.wants.seen = known.wants.seen.clone()
     campaign.wants.texts = known.wants.texts
@@ -243,6 +245,8 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     if !campaign.lines.is_empty() { let shown_line = campaign.lines[campaign.first_line()].id; campaign.histories_over.retain { own => own.line == shown_line } }
     campaign.wants.around = old.wants.around
     campaign.wants.holds_playback = old.wants.holds_playback
+    campaign.wants.pace = old.wants.pace
+    campaign.wants.is_outrun = old.wants.is_outrun
     campaign.wants.shown = old.wants.shown.clone()
     campaign.wants.seen = old.wants.seen.clone()
     campaign.wants.texts = old.wants.texts

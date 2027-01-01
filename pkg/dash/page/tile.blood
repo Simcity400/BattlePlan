@@ -106,6 +106,8 @@ struct Tile {
     made: Option<views.shared.Made> = .None
     is_ahead: bool = false
     shown_hour: Option<i32> = .None
+    /// The hour of the last job that told it something, picture or words. None while the first one that knows what was chosen on it is under way.
+    told_for: Option<i32> = .None
     /// The hours for which the picture is right as it is, where the half that made it is elsewhere (`Tile.is_of`).
     right_for: record.hour.Held = record.hour.Held { from: 1, until: 0 }
     /// The hour in which its page was turned to, until something stands there that is right for it or later: a picture of an earlier hour says which one that is (`Tile.date_older`).

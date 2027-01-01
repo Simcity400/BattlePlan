@@ -693,6 +693,64 @@ test "a stationary page schedules neither playback columns nor epoch laying unti
         assert opened.shelf.rows.is_empty() && !opened.take_left().columns.is_empty() && opened.missing().columns.is_empty()
     }
 }
+/// One run of 600 hours in which a country makes one of a type in each.
+priv fn write_long_run(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let clock = declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?
+    let holders = declared(mut writer, at, facts.kit.TAG_HOLDERS, [facts.kit.HOLDING_READS[0]])?
+    let values = declared(mut writer, at, facts.kit.PRODUCED_VALUES, facts.kit.PRODUCED_VALUES.every_field())?
+    for hour in 1_000i32..1_600 {
+        put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64())])?
+        let row = writer.runs[at].states[holders].born(facts.kit.holder(1, 5, 11))?
+        writer.runs[at].states[holders].set(row, facts.kit.HOLDING_READS[0].column, .Bytes(b"GER"))?
+        put(mut writer, at, values, (11u64 << 32) | 7, [(facts.kit.PRODUCED_VALUES.field("units"), (hour - 1_000).to_i64())])?
+        writer.end_hour(at, hour)?
+    }
+    writer.finish_run(0, [])?
+    writer.commit()?
+}
+test "a play that is past the columns in front of it before they come makes none any more, until it plays at another pace or stands" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        write_long_run("long")?
+        let never = record.write.Stop.new()
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = waved_from("long", mut unpacker)?
+        defer opened.close()
+        opened.has_tenures = true
+        let past_half = HELD_AROUND / 2 + 1
+        opened.want([.Countries], [])
+        let _ = opened.look_at(0, 1_000)
+        // While the page's own figures are still made nobody is late.
+        assert opened.hold_playback(true, .None, 720.0) && opened.look_at(0, 1_000 + past_half)
+        let first = opened.missing()
+        loop {
+            let .Some(piece) = make(opened.recording, mut first, never)? else { break }
+            let _ = opened.take(move piece)
+        }
+        assert opened.is_ready(.Countries) && !opened.shelf.rows.is_empty()
+        // They are there in time: it goes on with the next ones.
+        assert opened.look_at(0, 1_000 + 2 * past_half) && !opened.missing().columns.is_empty()
+        // Another play, and nothing has come by the time that half of them is over, or all of them in one step.
+        for step in [past_half, 3 * past_half] {
+            let _ = opened.hold_playback(false)
+            let _ = opened.look_at(0, 1_000)
+            assert opened.hold_playback(true, .None, 720.0) && !opened.missing().columns.is_empty()
+            assert !opened.look_at(0, 1_000 + step) && opened.missing().columns.is_empty() && opened.shelf.rows.is_empty() && opened.missing().left() == 0
+            assert !opened.look_at(0, 1_000 + step + past_half) && !opened.hold_playback(true, .None, 720.0) && opened.missing().columns.is_empty()
+        }
+        // Slower, and they may be there in time. A hand that sets the hour meanwhile makes nobody late.
+        assert opened.hold_playback(true, .None, 24.0) && !opened.missing().columns.is_empty()
+        assert opened.look_at(0, 1_050, 1) && opened.look_at(0, 1_400, 2) && !opened.missing().columns.is_empty()
+        assert !opened.look_at(0, 1_400 + past_half, 2) && opened.missing().columns.is_empty()
+        // It stood meanwhile.
+        let _ = opened.hold_playback(false)
+        assert opened.hold_playback(true, .None, 24.0) && !opened.missing().columns.is_empty()
+    }
+}
 test "the history of the line that is shown comes with the page, and that of another line when it is shown, as if it had been asked for at once" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {

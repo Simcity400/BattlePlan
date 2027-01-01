@@ -186,7 +186,7 @@ pub fn Campaign.missing(campaign: Campaign, read_others: bool = false) -> Missin
         missing.others = campaign.due(campaign.wants.others)
         missing.later_orders = others_orders
     }
-    if campaign.wants.holds_playback && campaign.wants.around is .Some(_) {
+    if campaign.holds_columns() {
         missing.columns = campaign.columns_due(with_texts(columns_of(campaign.wants.shown), campaign.wants.texts))
     }
     // The part of a log that has all rows of some countries takes a pass over the campaign; its first page doesn't wait for that either.
