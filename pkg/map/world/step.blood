@@ -72,9 +72,11 @@ pub enum Step {
     Sounds
     /// Which shader files are others than the plain game's. Nothing is drawn with it. Unit M1.
     Audit
+    /// The colours of the land that are kept while the camera moves. They have passes only: what these read is the ground's. Unit M5.
+    Kept
 }
 
-pub const STEPS: u64 = 33
+pub const STEPS: u64 = 34
 
 pub fn Step.of(at: u64) -> Step { std.arena.Ordinal.of(at) }
 
@@ -116,13 +118,14 @@ pub fn Step.name(step: Step) -> str {
         .Intel => "intelligence"
         .Sounds => "map sounds"
         .Audit => "shader report"
+        .Kept => "kept land"
     }
 }
 
 /// Whether the map is not drawn at all when this part cannot be read. A map without another part says so, and shows the rest.
 pub fn Step.is_needed(step: Step) -> bool {
     match step {
-        .Trees | .Weather | .Rails | .Trains | .Buildings | .Sprawl | .Figures | .Aircraft | .Cards | .LandCombat | .NavalCombat | .Regions | .Sounds | .Audit => false
+        .Trees | .Weather | .Rails | .Trains | .Buildings | .Sprawl | .Figures | .Aircraft | .Cards | .LandCombat | .NavalCombat | .Regions | .Sounds | .Audit | .Kept => false
         _ => true
     }
 }

@@ -122,6 +122,7 @@ pub fn Parts.holds(parts: Parts, step: Step) -> bool {
         .Intel => !parts.intel.is_empty()
         .Sounds => !parts.sounds.is_empty()
         .Audit => !parts.audit.is_empty()
+        .Kept => !parts.ground.is_empty()
     }
 }
 
@@ -162,6 +163,7 @@ fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads, mut no
         .Intel => out.intel.push(map.layers.infrastructure.IntelCells.load(given, mut uploads, mut notes)?)
         .Sounds => out.sounds.push(map.layers.infrastructure.SoundBank.load(given, mut uploads, mut notes)?)
         .Audit => out.audit.push(map.world.ShaderAudit.load(given, mut uploads, mut notes)?)
+        .Kept => {}
     }
     out
 }
@@ -202,6 +204,7 @@ fn Step.programs(step: Step, given: LoadGiven) -> Vec<ProgramAsk> needs { Loadin
         .Intel => map.layers.infrastructure.IntelCells.programs(given)?
         .Sounds => map.layers.infrastructure.SoundBank.programs(given)?
         .Audit => map.world.ShaderAudit.programs(given)?
+        .Kept => []
     }
 }
 
@@ -241,6 +244,7 @@ fn Parts.take(mut parts: Parts, step: Step, move made: Parts) {
         .Intel => parts.intel = move made.intel
         .Sounds => parts.sounds = move made.sounds
         .Audit => parts.audit = move made.audit
+        .Kept => {}
     }
 }
 
