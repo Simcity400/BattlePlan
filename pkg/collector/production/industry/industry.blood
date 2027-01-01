@@ -89,11 +89,14 @@ pub fn Industry.read(mut industry: Industry, at: collector.projection.At) needs 
     if move done is .Some(copies) {
         industry.parts = move copies
         industry.census = .Some(move census)
-    } else {
-        industry.parts = parts()
-        industry.grounds = collector.governance.Grounds.new()
-        industry.census = .None
-    }
+    } else { industry.lost_copies() }
+}
+/// The direct readers still have this census number. The next census must get a new one,
+/// both to refill the shares and to invalidate their country lists.
+fn Industry.lost_copies(mut industry: Industry) {
+    industry.parts = parts()
+    industry.grounds.census = collector.governance.Census.nothing()
+    industry.census = .None
 }
 
 /// Every production line by handle, from `tell` until the next one.

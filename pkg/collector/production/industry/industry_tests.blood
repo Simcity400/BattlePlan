@@ -118,6 +118,19 @@ test "the country's lists and the copies together hold everything the readers as
     }
 }
 
+test "losing the first copies cannot reuse the first census number" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let industry = Industry.new()
+        let ground = game()
+        let _ = play(mut industry, ground.image(), 8)
+        industry.lost_copies()
+        let told = play(mut industry, ground.image(), 9)
+        assert industry.stockpiles.each.read_now().len() == 2
+        assert industry.lines.each.read_now().len() == 2 && industry.line_modifiers.each.read_now().len() == 2
+        assert told.stockpiles == .Same { on: 8 } && told.licenses == .Same { on: 8 }
+    }
+}
+
 test "a change to stock alone leaves licences and training asleep" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let industry = Industry.new()
