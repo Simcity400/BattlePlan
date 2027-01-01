@@ -173,7 +173,8 @@ priv fn files_of(layers: Layers, others: [OtherState], at: u64, then: bool) -> M
     .Installed(layers, at)
 }
 /// Where the provinces lie, of all layers together: by what the two files say, for how they are called is the mods' own choice.
-priv struct Places { names: PlaceNames, table: Option<[u8; 32]>, picture: Option<[u8; 32]> }
+/// `seen`: the index, the table and the picture by their names, each with the layer that it comes from.
+priv struct Places { names: PlaceNames, table: Option<[u8; 32]>, picture: Option<[u8; 32]>, seen: Vec<(str, u64)> = [] }
 /// How the topmost index of the map calls them.
 priv fn names_of(layers: Layers, others: [OtherState], then: bool) -> PlaceNames needs { content.Reading } fails { content.Failure } {
     let stack = layers.mount.recorded.at
@@ -184,19 +185,37 @@ priv fn places_of(layers: Layers, others: [OtherState], then: bool) -> Places ne
     let stack = layers.mount.recorded.at
     let names = names_of(layers, others, then)?
     let (table, picture): (Option<[u8; 32]>, Option<[u8; 32]>) = (.None, .None)
+    let (seen, has_index): (Vec<(str, u64)>, bool) = ([], false)
     for turn in 0..stack.len() {
-        let files = files_of(layers, others, stack[stack.len() - 1 - turn], then)
-        if table is .None { table = files.says(names.table, true)? }
-        if picture is .None { picture = files.says(names.picture, false)? }
-        if table is .Some(_) && picture is .Some(_) { break }
+        let at = stack[stack.len() - 1 - turn]
+        let files = files_of(layers, others, at, then)
+        if !has_index && files.read("map/default.map")? is .Some(_) {
+            has_index = true
+            seen.push(("map/default.map", at))
+        }
+        if table is .None {
+            table = files.says(names.table, true)?
+            if table is .Some(_) { seen.push((names.table.clone(), at)) }
+        }
+        if picture is .None {
+            picture = files.says(names.picture, false)?
+            if picture is .Some(_) { seen.push((names.picture.clone(), at)) }
+        }
+        if has_index && table is .Some(_) && picture is .Some(_) { break }
     }
-    Places { names, table, picture }
+    Places { names, table, picture, seen }
 }
-/// Which of these mods have to be as they were for the provinces to lie where they lay. None if they lie there today.
-priv fn who_moved(layers: Layers, others: [OtherState]) -> Vec<u64> needs { content.Reading } fails { content.Failure } {
+/// Which of these mods have to be as they were for the provinces to lie where they lay. None if they lie there today. `unkept`: the game, if it is another one and nobody kept its map. Where its files are seen in the map of then or of
+/// now, the map of then can't be put together, and half of it is worse than today's: then none has to.
+priv fn who_moved(layers: Layers, others: [OtherState], unkept: Option<u64>) -> Vec<u64> needs { content.Reading } fails { content.Failure } {
     let (before, today) = (places_of(layers, others, true)?, places_of(layers, others, false)?)
     let out: Vec<u64> = []
     if before.table == today.table && before.picture == today.picture { return out }
+    if unkept is .Some(game) {
+        let its: Vec<str> = []
+        for map in [before.seen.view_of(), today.seen.view_of()] { for (path, at) in map { if at == game { its.push(path.clone()) } } }
+        if !its.is_empty() && layers.mount.layers[game].may_have_moved(its) { return out }
+    }
     for one in others {
         let (own, now) = (files_of(layers, others, one.at, true), files_of(layers, others, one.at, false))
         if own.names()? != now.names()? || own.says(before.names.table, true)? != now.says(before.names.table, true)? || own.says(before.names.picture, false)? != now.says(before.names.picture, false)? { out.push(one.at) }
@@ -226,16 +245,19 @@ priv fn Layer.may_have_moved(layer: Layer, named: [str]) -> bool {
 /// map of then is no map of then.
 fn Mount.to_take_from_copies(mount: Mount) -> Vec<str> needs { content.Reading } {
     if !mount.is_compared() { return [] }
-    let (others, unkept): (Vec<OtherState>, Vec<u64>) = ([], [])
+    let (others, unkept, game): (Vec<OtherState>, Vec<u64>, Option<u64>) = ([], [], .None)
     for at in mount.recorded.at {
         let layer: view Layer = mount.layers[at]
         if !(layer.role is .Mod | .Vanilla) || layer.is_kept || layer.art_unmounted is .Some(_) || !layer.differs() { continue }
         let .Some(own) = layer.recorded else { continue }
         if layer.role == .Vanilla {
             // Most patches leave the map alone. Of one that nobody kept the map of today stands, as Map Limitations says.
-            let .Some((copy, sum)) = kept_game_map(mount.name_caches, own.hash) else { continue }
+            let .Some((copy, sum)) = kept_game_map(mount.name_caches, own.hash) else {
+                game = .Some(at)
+                continue
+            }
             if game_map_files(layer).1 == sum { continue }
-            if (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) }
+            if (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) } else { game = .Some(at) }
             continue
         }
         if (try kept_mod_of(mount.name_caches, own.hash)) is .Ok(.Some(copy)) && (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) } else { unkept.push(at) }
@@ -247,7 +269,7 @@ fn Mount.to_take_from_copies(mount: Mount) -> Vec<str> needs { content.Reading }
         let named = ["map/default.map", before.table, before.picture, today.table, today.picture]
         if unkept.any({ at => mount.layers[at].may_have_moved(named) }) { return [] }
     }
-    let .Ok(moved) = try who_moved(layers, others) else { return [] }
+    let .Ok(moved) = try who_moved(layers, others, game) else { return [] }
     [mount.layers[at].id.clone() for at in moved]
 }
 /// Why provinces may lie elsewhere today than in the campaign, for the list of limitations. By the picture of the provinces, of which the index of each mod has the digest. That another file says something else of a province than then doesn't tell whether it is its colour or its terrain.

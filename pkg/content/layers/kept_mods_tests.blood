@@ -369,3 +369,80 @@ test "after a patch that moves provinces an older campaign keeps the game's own 
         assert told_by("map/provinces.bmp", root, first, packed)? == "picture 5 " && provinces_told(root, first, packed)?.starts_with("The game's own map has changed")
     }
 }
+/// What the table and the picture of the provinces say, and which mods are read from their copies.
+priv fn pair_of(root: str, identity: Identity, bytes: Vec<u8>) -> str needs { content.Reading } fails { content.Failure } { "${told_by("map/definition.csv", root, identity, bytes)?}| ${told_by("map/provinces.bmp", root, identity, bytes)?}" }
+test "a mod doesn't go back to its old table over the picture of a patched game that nobody kept, and does where it brings both" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-game-bars")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let own = "$root/steamapps/workshop/content/394360/111/map"
+        let (then, now) = ("1;1;2;3", "1;4;5;6")
+        installation(root)?
+        with_game_map(root, "3")?
+        put("$own/definition.csv", then)?
+        let (identity, bytes) = remembered_in(root)?
+        // Two colours change places in the mod's table and in the game's picture: right together, and wrong by halves.
+        put("$own/definition.csv", now)?
+        with_game_map(root, "4")?
+        assert pair_of(root, identity, bytes)?.starts_with("$then ") && pair_of(root, identity, bytes)?.contains("picture 3")
+        for file in files_kept(places_in(root), ".game") { std.sys.Fs.remove(file)? }
+        assert pair_of(root, identity, bytes)? == "$now | picture 4 "
+        // One that brings both lies above the game, whatever became of that.
+        with_game_map(root, "3")?
+        put("$own/definition.csv", then)?
+        put("$own/provinces.bmp", "the mod's then")?
+        let (whole, more) = remembered_in(root)?
+        for file in files_kept(places_in(root), ".game") { std.sys.Fs.remove(file)? }
+        put("$own/definition.csv", now)?
+        put("$own/provinces.bmp", "the mod's now")?
+        with_game_map(root, "4")?
+        assert pair_of(root, whole, more)? == "$then 111| the mod's then 111"
+    }
+}
+/// Of the copies whose name has `of` in it only so many reads go well.
+priv layer FadingCopies(of: str, left: std.sync.Atomic<u64>): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path.ends_with(".zip") && path.contains(of) {
+            if left.load(.Acquire) == 0 { fail std.sys.io(.Denied, path) }
+            let _ = left.fetch_sub(1, .AcqRel)
+        }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+test "the copies of a mod and of the game count together or not at all, also for a mod that somebody has located by its folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-together")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (then, now) = ("1;1;2;3", "1;4;5;6")
+        installation(root)?
+        with_game_map(root, "3")?
+        put("$root/steamapps/workshop/content/394360/111/map/definition.csv", then)?
+        let (identity, bytes) = remembered_in(root)?
+        // The mod lies elsewhere by now, and it and the game exchanged two colours.
+        std.sys.Fs.remove("$root/player/mod/mine.mod")?
+        put("$root/elsewhere/descriptor.mod", "name=\"Mine\"\npath=\"mod/old\"\n")?
+        put("$root/elsewhere/map/definition.csv", now)?
+        with_game_map(root, "4")?
+        let located = choose_mod_folder("$root/elsewhere")?
+        located.recorded = .Some(identity.mods[0].folder_key())
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", mod_folders: [located] }
+        for of in ["nothing", "game-", "kept-mods"] {
+            for reads in 0u64..9 {
+                let (table, picture) = provide { FadingCopies(of, std.sync.Atomic.new(reads)) } {
+                    let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
+                    let mount = mount_recorded(identity, .Some(move pack), "", options)?
+                    let said: Vec<str> = []
+                    for path in ["map/definition.csv", "map/provinces.bmp"] { said.push(match (try mount.layers().read(path)) { .Ok(own) => std.text.from_utf8_lossy(own), .Err(_) => "none" }) }
+                    let _ = mount.close()
+                    (said[0].clone(), said[1].clone())
+                }
+                let is_then = table == then && picture == "picture 3"
+                assert is_then || table == now && picture == "picture 4"
+                if of == "nothing" { assert is_then }
+            }
+        }
+    }
+}
