@@ -78,7 +78,8 @@ pub struct History {
     every: Wanted
     /// What could not be held, and why. It is read from the file instead, hour by hour.
     pub unheld: Vec<Unheld>
-    /// Which state of which recording it holds, and the columns it began with. Two histories with the same one number their eras alike.
+    /// Which state of which recording it holds, and the columns it began with. What was read for a history with another one doesn't fit: its chapters and eras have other numbers. That is so for two of the same state as well, for each
+    /// follows sessions of its own and numbers eras in the order in which they came: `comes_behind` tells them apart.
     stamp: u64
     /// Which recording it is of. That stays the same when the recording grows.
     recording: u64
@@ -333,6 +334,9 @@ fn History.name_lanes(mut history: History, held: Wanted, share: u64) {
 @derive(Copy, Eq)
 pub struct Filled { turns: u64, lanes: u64 }
 pub fn History.filled(history: History) -> Filled { Filled { turns: history.turns, lanes: history.lanes.len() } }
+
+/// Before anything is read for it: this one is to take the place of `before`, as the `nth` that was made for that. From then on no stamp of one is a stamp of the other, nor of another one that was made for it.
+pub fn History.comes_behind(mut history: History, before: History, nth: u64) { history.stamp = stamped(stamped(stamped(before.stamp, before.recording), nth + 1), history.stamp) }
 
 @overflow(wrap)
 fn stamped(stamp: u64, value: u64) -> u64 {
