@@ -171,10 +171,13 @@ pub fn refits(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file
     let answer = facts.kit.Answer.new(at, REFITS_DECIMALS)
     let on_line = ships_on_lines(tables.at(facts.kit.NAVAL_REFIT_SHIPS))
     let docked: Vec<(u32, u64, u64)> = []
+    let is_unread = false
     for row in progress.rows() {
         let line = progress.key(row).low
         let there = lines.find(0, line)
-        let slot: Option<u32> = if there is .Some(own) { if number_u32(lines, LINE_COUNTRY, own) is .Some(country) { desk.standing_slot(tables, country) } else { .None } } else { .None }
+        let owner: Option<u32> = if there is .Some(own) { number_u32(lines, LINE_COUNTRY, own) } else { .None }
+        if owner is .None { is_unread = true }
+        let slot: Option<u32> = if owner is .Some(country) { desk.standing_slot(tables, country) } else { .None }
         let (.Some(own), .Some(country)) = (there, slot) else { answer.population.unplaced += 1; continue }
         let (done, dockyards) = (progress.number(REFIT_DONE, row), lines.number(LINE_DOCKYARDS, own))
         let cost: Option<i64> = if lines.number(LINE_COST, own) is .Some(raw) { game.model.naval_yards.refit_cost(raw) } else { .None }
@@ -202,6 +205,7 @@ pub fn refits(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file
     }
     let why: Vec<str> = []
     if answer.population.unplaced > 0 { why.push(REFITS_UNPLACED.clone()) }
+    answer.population.is_of_nobody = !is_unread
     if on_line.refused is .Some(_) { why.push("The ships on each refit line are not listed") }
     answer.population.refused = joined_reason(why)
     answer
@@ -354,6 +358,7 @@ pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     for port in ports { for (place, ship) in port.ships { put_waiting(tables, port, place, ship, mut answer) } }
     let why: Vec<str> = []
     if answer.population.unplaced > 0 { why.push(REPAIRS_UNPLACED.clone()) }
+    answer.population.is_of_nobody = orders.complete() && queue.complete()
     if !orders.complete() { why.push("Only ports with ships waiting are listed") }
     if !queue.complete() { why.push("The ships waiting are not listed") }
     answer.population.refused = joined_reason(why)

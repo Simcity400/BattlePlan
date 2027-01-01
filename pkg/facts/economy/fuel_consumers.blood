@@ -53,6 +53,7 @@ pub fn fuel_consumers(tables: facts.kit.Tables, desk: facts.shared.Desk, at: rec
         for figure in 0..3u64 { answer.push(figure, .Nothing) }
         answer.ids.push(.Number(branch.to_u64()))
     }
+    answer.population.is_of_nobody = holding.unplaced() is .None
     let why: Option<str> = if answer.population.unplaced > 0 { .Some(CONSUMERS_UNHELD) } else { holding.unplaced() }
     answer.population.refused = if why is .Some(own) { .Some(value.Reason.of(own)) } else { .None }
     answer

@@ -185,7 +185,7 @@ priv fn taken(move own: Option<Laid>) -> Laid {
 }
 /// Whether a new source has identical visible content to the one on the sheet (only the hour changed).
 priv fn is_unchanged_source(was: Laid, given: TableGiven) -> bool {
-    if given.step.is_next_other || was.made_for.number != given.step.number || was.has_reveals || !given.source.model.spec.warnings.is_empty() { return false }
+    if given.step.is_next_other || was.made_for.number != given.step.number || was.has_reveals { return false }
     let .Some(changes) = given.step.changes else { return false }
     if !changes.is_in_place || !changes.gone.is_empty() { return false }
     for col in changes.cells { if !col.is_empty() { return false } }
@@ -309,7 +309,6 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
 
     // What stands above the rows.
     let words = notice_words(model, ordered)
-    for warning in spec.warnings { value.missing.met_here(warning, .None, .Some(model.hour)) }
     let y = body.y0 + summary_height(model, body, cx)
     let notice: Option<(draw.marks.Rect, draw.text.Line, str)> = .None
     if words is .Some(own) {

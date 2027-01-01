@@ -144,7 +144,7 @@ fn governments_in_exile(options: views.shared.Options, on: views.shared.Ground, 
     let leaders = table.figures("leaders", "Army Leaders", .Integer)
     table.columns[leaders.at].short = .Some("Leaders")
     table.sort(manpower, .Descending)
-    if views.shared.withheld(answer.population) is .Some(why) { table.warn(why) }
+    views.shared.tell_lacking(options, answer.population, views.shared.withheld(answer.population), mut table)
     let chosen = options.countries(views.shared.COUNTRIES)
     // How many are shown, and the last hour in which figures of theirs were read.
     let (count, latest): (u64, i32) = (0, std.i32.MIN)

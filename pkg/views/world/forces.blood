@@ -161,9 +161,6 @@ fn land_race(options: views.shared.Options, on: views.shared.Ground, mut work: v
     .Bars(Box.new(views.shared.bars_of(on, options, spec, ask, 0, views.shared.BarColumns { figure: .Some(0) }, mut work)?))
 }
 
-fn power_warnings(options: views.shared.Options, is_one: bool) -> Vec<str> {
-    if is_one || options.single_country() is .Some(_) { [game.model.chart_markers.POWER_SPEND_MARKERS.clone()] } else { [] }
-}
 /// `political-power/default` and `/country`. The area below the line is filled where there is only one.
 fn power_lines(options: views.shared.Options, on: views.shared.Ground, is_one: bool, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let look = views.shared.ChartLook { measure: "Political Power", format: views.shared.chosen_decimals(options, views.shared.DECIMALS), scale: .Decimal(5), absent: "This country was not recorded at this hour", steps: true }
@@ -174,6 +171,5 @@ fn power_lines(options: views.shared.Options, on: views.shared.Ground, is_one: b
     }
     let chart = views.shared.chart_of(on, options, look, lines, 0, [], mut work)?
     if options.toggle(AREA_FILL) && (is_one || options.countries(views.shared.COUNTRIES).len() == 1) { chart.spec.area = true }
-    chart.spec.warnings = power_warnings(options, is_one)
     .Chart(Box.new(chart))
 }

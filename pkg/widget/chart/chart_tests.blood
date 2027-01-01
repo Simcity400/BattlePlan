@@ -889,20 +889,6 @@ test "unread chart values have no spoken number" {
     }
 }
 
-test "point 118: chart spec warnings are reported to value.missing.Met during lay" {
-    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Gathering } {
-        let kit = widget.family.Kit.new()
-        let note = "Spending markers are not yet recorded for this chart."
-        let spec = ChartSpec { warnings: [note.clone()], ..a_spec(.Lines) }
-        let given = chart_given(a_chart(100, spec, [a_line("GER", 0, [(START, known(10))])], 1), 1)
-        value.missing.Gathered.begin("Political Power")
-        let _ = laid(given, ChartState {}, 700.0, .None, kit)
-        value.missing.Gathered.end()
-        let taken = value.missing.Gathered.taken()
-        assert taken.groups().any({ g => g.reason == note })
-    }
-}
-
 test "hovering a value speaks only its number" {
     provide { value.missing.Met.Gathering } {
         let chart = a_chart(10, a_spec(.Lines), [a_line("GER", 0, [(START, known(4))])], 1)

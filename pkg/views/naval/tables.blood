@@ -67,7 +67,7 @@ fn refits_table(options: views.shared.Options, on: views.shared.Ground, mut work
     for column in [progress, strength, dockyards] { table.fill(column, absent_figure()) }
     for column in [progress, strength] { table.columns[column.at].has_bars = true }
     table.sort(progress, .Descending)
-    if withheld_rows(answer.population, "Refit Line") is .Some(why) { table.warn(why) }
+    views.shared.tell_lacking(options, answer.population, withheld_rows(answer.population, "Refit Line"), mut table)
     let (lines, total): (u64, Option<i64>) = (0, .Some(0))
     for own in rows {
         if own.1 is .Some(_) { continue }
@@ -140,7 +140,7 @@ fn repairs_table(options: views.shared.Options, on: views.shared.Ground, mut wor
     table.columns[strength.at].has_bars = true
     for column in [waiting, order, dockyards, strength] { table.fill(column, absent_figure()) }
     table.sort(waiting, .Descending)
-    if withheld_rows(answer.population, "Repair Port") is .Some(why) { table.warn(why) }
+    views.shared.tell_lacking(options, answer.population, withheld_rows(answer.population, "Repair Port"), mut table)
     if country is .Some(row) {
         if repair_summary(exact_at(answer, facts.naval.REPAIRS_WAITING, row), exact_at(answer, facts.naval.REPAIRS_DOCKYARDS, row), exact_at(answer, facts.naval.REPAIRS_LIMIT, row)) is .Some(title) {
             let _ = table.pane(widget.table.Pane { key: "queue", title: known_words(title) })

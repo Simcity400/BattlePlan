@@ -330,7 +330,6 @@ pub fn constants(mut o: str) {
     o.push("game.model.battle_link.LEAD_ATTACKER_NOT_RECORDED ${p(game.model.battle_link.LEAD_ATTACKER_NOT_RECORDED)}\n")
     o.push("game.model.battle_link.LEAD_TAG_NOT_RECORDED ${p(game.model.battle_link.LEAD_TAG_NOT_RECORDED)}\n")
     o.push("game.model.battle_link.OCCURRENCE_KEY_MISSING ${p(game.model.battle_link.OCCURRENCE_KEY_MISSING)}\n")
-    o.push("game.model.chart_markers.POWER_SPEND_MARKERS ${p(game.model.chart_markers.POWER_SPEND_MARKERS)}\n")
     o.push("game.model.decisions.TAKEN ${p(game.model.decisions.TAKEN)}\n")
     o.push("game.model.decisions.REENABLE ${p(game.model.decisions.REENABLE)}\n")
     o.push("game.model.decisions.REMOVAL ${p(game.model.decisions.REMOVAL)}\n")

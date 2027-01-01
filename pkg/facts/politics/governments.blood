@@ -293,6 +293,7 @@ pub fn exiles(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file
     }
     answer.population.unplaced = unplaced
     let reasons: Vec<str> = []
+    answer.population.is_of_nobody = unknown == 0 && desk.holding().unplaced() is .None
     if unknown > 0 { reasons.push("$unknown countries' exile hosts are not recorded at this hour") }
     if desk.holding().unplaced() is .Some(_) { reasons.push(EXILES_UNPLACED.clone()) }
     if !reasons.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(reasons, "; "))) }

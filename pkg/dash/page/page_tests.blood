@@ -257,29 +257,6 @@ test "a missing country value leaves an empty place without a warning" {
     }
 }
 
-test "a resting widget reports missing figures at the shown hour before any input" {
-    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Gathering } {
-        let kit = widget.family.Kit.new()
-        let bodies = Bodies.new([])
-        let rows: Vec<widget.bars.BarRow> = [widget.bars.BarRow { key: value.RowKey.of("k"), name: widget.family.named("A"), figure: .Some(widget.family.counted(10)) }]
-        let now = widget.bars.Bars { hour: 100, spec: widget.bars.Spec { form: .Race, label: "Factories", warnings: ["Incomplete ranking"] }, rows }
-        bodies.bars.push(BarsHeld { given: widget.bars.Given { now, stamp: draw.marks.Stamp { bits: 1 } } })
-        let given = widget.family.framed(500.0, 400.0, bodies.stamp())
-        given.frame.title = "Factories"
-        assert !bodies.keep(given, 100, kit.cx())
-        let laid: Option<widget.bars.Layout> = .None
-        widget.bars.build_bars(mut bodies.widget, given, mut bodies.bars[0].given, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
-        let first = value.missing.Gathered.taken()
-        assert first.len() == 1 && first.groups()[0].data[0].first_hour == .Some(100)
-        assert first.groups()[0].data[0].data == "Factories"
-        bodies.go_to(90)
-        assert bodies.keep(given, 90, kit.cx())
-        let earlier = value.missing.Gathered.taken()
-        assert earlier.len() == 1 && earlier.groups()[0].data[0].first_hour == .Some(90)
-        assert earlier.groups()[0].data[0].data == "Factories"
-        assert bodies.keep(given, 90, kit.cx()) && value.missing.Gathered.taken().is_empty()
-    }
-}
 test "other names have every widget of the campaign made once more, and no other campaign's" {
     let (kinds, catalogue) = (dash.kinds.Kinds.of([]), settings.pages.Catalogue.new())
     let follow: dash.countries.Follow = .Player

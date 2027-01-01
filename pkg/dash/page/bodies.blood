@@ -402,27 +402,11 @@ fn Bodies.tell(mut bodies: Bodies, mut given: widget.core.WidgetGiven, drilling:
     given.frame.back = if way is .Some(_) { way } else { drilling.frame(bodies.drillable()) }
 }
 /// Whether the sheet is right as it is.
-fn Bodies.keep(mut bodies: Bodies, given: widget.core.WidgetGiven, hour: i32, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas, value.missing.Met } {
-    let previous = bodies.own().kept.sheet.hour()
-    let kept = bodies.is_right(given, hour, cx)
-    // A kept sheet moves straight to its new hour, without calling the family's layout.
-    // The dashboard also supplies the subject here for a first picture or a change of data.
-    if (!kept || previous != .Some(hour)) && given.has_data() && given.body.shows_picture() {
-        let title: view str = if given.frame.title.is_empty() { given.subject.subject } else { given.frame.title }
-        for own in bodies.bars { report_warnings(own.given.now.spec.warnings, title, hour) }
-        for table in bodies.tables { report_warnings(table.source().model.spec.warnings, title, hour) }
-    }
-    kept
-}
-/// The same for whoever then leaves it to somebody else, who says what is to be said.
-fn Bodies.is_right(mut bodies: Bodies, given: widget.core.WidgetGiven, hour: i32, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } { if bodies.tables.is_empty() { bodies.widget.keep(given, hour, cx) } else { bodies.tables[0].keep(given, hour, cx) } }
+fn Bodies.keep(mut bodies: Bodies, given: widget.core.WidgetGiven, hour: i32, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } { if bodies.tables.is_empty() { bodies.widget.keep(given, hour, cx) } else { bodies.tables[0].keep(given, hour, cx) } }
 /// Whether somebody holds something of it: the edge of a column, a rail, a row that is carried, a stretch of a chart.
 fn Bodies.is_pulled(bodies: Bodies) -> bool {
     if bodies.own().pointing.drag is .Some(_) || bodies.own().pointing.is_pressed || bodies.chart.drag is .Some(_) { return true }
     bodies.tables.any({ table => table.state.resizing is .Some(_) || table.state.dragging is .Some(_) })
-}
-priv fn report_warnings(warnings: [str], title: str, hour: i32) needs { value.missing.Met } {
-    for warning in warnings { value.missing.Met.met(title, warning, .None, .Some(hour)) }
 }
 /// A row formatted inside a widget reports the widget's title, even when other widgets build at the same time.
 priv layer UnderTitle(title: str): value.missing.Met needs { value.missing.Met } {

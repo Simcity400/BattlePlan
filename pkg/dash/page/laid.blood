@@ -70,7 +70,7 @@ fn Tile.fits(tile: Tile, spent: u64, is_playing: bool) -> bool { !is_playing && 
 /// Whether its sheet is right as it is.
 priv fn Tile.is_laid(mut tile: Tile, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } {
     tile.bodies.expand(tile.has_page())
-    tile.told_of(true, cx) == tile.told && tile.bodies.is_right(tile.given, tile.shown_hour ?? 0, cx)
+    tile.told_of(true, cx) == tile.told && tile.bodies.keep(tile.given, tile.shown_hour ?? 0, cx)
 }
 /// Whether something of the body waits until its picture is on the screen, and whether that has been there for a turn.
 fn Bodies.holds_back(bodies: Bodies) -> bool { bodies.apart.any({ own => own.is_here }) }

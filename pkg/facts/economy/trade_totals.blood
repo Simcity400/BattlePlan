@@ -217,7 +217,7 @@ priv fn place_of_bytes(mut texts: Vec<Vec<u8>>, text: Vec<u8>) -> u32 {
 /// Whether a table has other rows than in the hour before, or can be told now or no longer.
 fn has_moved(past: facts.sweep.Past, table: facts.kit.Table) -> bool { past.moved(table) || past.moves(table).stood }
 priv fn trade_deals(table: facts.kit.TableAt) -> Vec<TradeDeal> {
-    let (flows, _) = flows_in(table)
+    let (flows, _, _) = flows_in(table)
     [TradeDeal { pair: flow.pair, resource: flow.resource, buyer: flow.buyer, factories: table.number(DEAL_FACTORIES, flow.row) } for flow in flows]
 }
 

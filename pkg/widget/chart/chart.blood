@@ -78,7 +78,6 @@ pub struct ChartSpec {
     /// The other view this chart belongs to, when the chosen subject moved there.
     pub moved: Option<str> = .None
     /// Warnings to report to `value.missing.Met` when this chart is drawn.
-    pub warnings: Vec<str> = []
 }
 
 @derive(Eq)

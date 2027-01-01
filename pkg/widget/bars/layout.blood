@@ -366,7 +366,6 @@ priv fn Layout.is_like(l: Layout, given: Given, room: widget.core.BodyGiven) -> 
 pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let bars = given.now
     let spec = bars.spec
-    for warning in spec.warnings { value.missing.met_here(warning, .None, .Some(bars.hour)) }
     let floor = given.held.going_on(given.time, room.rect.width(), cx)
     let held = held_layout(move earlier)
     if held.len() > 0 { if held[0].floor == floor && is_resting(held[0], given, room) { if held.try_pop() is .Some(l) {

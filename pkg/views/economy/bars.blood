@@ -19,6 +19,8 @@ priv fn summed(terms: [value.Value<value.number.Fixed>], is_out: bool) -> value.
 priv fn bars_in_order(on: views.shared.Ground, move spec: widget.bars.Spec, move rows: Vec<widget.bars.BarRow>) -> widget.bars.Bars fails { views.shared.Fault } {
     widget.bars.Bars.of(on.hour(), move spec, move rows, .None) catch { refused => fail views.shared.not_built(refused.why) }
 }
+/// Whether nobody can say that the country has nothing.
+priv fn is_untold(options: views.shared.Options, population: value.missing.Population) -> bool { population.refused is .Some(_) && !views.shared.is_of_others(options, population) }
 /// The resources of a country: those it lacks first, and then the smallest rest. In a frame: nothing while the answers stand; else a row for
 /// each resource.
 fn resource_bars(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
@@ -40,7 +42,8 @@ fn resource_bars(options: views.shared.Options, on: views.shared.Ground, mut wor
         rows.push(Balance { resource, place: at, figures, order })
     }
     rows.sort_by({ a, b => a.order.cmp(b.order) })
-    let (short, is_unknown): (i64, bool) = (0, false)
+    let untold = is_untold(options, work.answer(0)?.population)
+    let (short, is_unknown): (i64, bool) = (0, untold)
     for own in rows { if whole_of(own.figures[shown.len()]) is .Some(units) { if units < 0 { short += 1 } } else { is_unknown = true } }
 
     let signed: value.format.Format = .Number(value.format.NumberFormat { decimals: 0, signed: true })
@@ -49,7 +52,7 @@ fn resource_bars(options: views.shared.Options, on: views.shared.Ground, mut wor
         bar_header: .Some(("Surplus Or Shortage", "Balance")), balance: true
     }
     if short > 0 { spec.foot = [.Words(value.format.counted(short, "Shortage", "Shortages"))] } else if !is_unknown { spec.foot = [.Words("No Shortages")] }
-    if work.answer(0)?.population.refused is .Some(why) { spec.warnings.push(why.text().to_owned()) }
+    if untold { spec.empty = .Some(value.body.Empty { label: value.body.NOTHING_SHOWN.clone() }) }
     let labels: [str; 5] = ["Produced", "Imported", "Exported", "Special Projects", "Production"]
     let bars: Vec<widget.bars.BarRow> = []
     for own in rows {
@@ -107,7 +110,8 @@ fn branch_bars(options: views.shared.Options, on: views.shared.Ground, mut work:
     let answer = work.answer(0)?
     let format = fuel_format(options, FUEL_DECIMALS, false)
     let spec = widget.bars.Spec { form: .Race, label: "Received", format: format.clone(), unit: .Some("Fuel Per Day"), axis: .Off }
-    if answer.population.refused is .Some(why) { spec.warnings.push(why.text().to_owned()) }
+    let untold = is_untold(options, answer.population)
+    if untold { spec.empty = .Some(value.body.Empty { label: value.body.NOTHING_SHOWN.clone() }) }
     let rows: Vec<widget.bars.BarRow> = []
     let opens: Vec<(str, widget.core.Into)> = []
     let is_idle = true
@@ -139,7 +143,7 @@ fn branch_bars(options: views.shared.Options, on: views.shared.Ground, mut work:
         rows = []
         opens = []
     }
-    if rows.is_empty() {
+    if rows.is_empty() && !untold {
         let who = on.world.who(slot)
         spec.caption = .Some(who.name.clone())
         spec.caption_right = .Some("No fuel requested")

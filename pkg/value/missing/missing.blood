@@ -45,9 +45,9 @@ pub fn Cause.group(cause: Cause) -> game.values.unheld.Cause {
     }
 }
 
-/// What is known of the countries of a ranking.
+/// What is known of the countries of a ranking. `is_of_nobody`: every row that is left out belongs to a country without a place, so whoever asks for one country misses nothing. Where that isn't said it isn't known.
 @derive(Eq, Default)
-pub struct Population { pub refused: Option<value.Reason>, pub unplaced: u32, pub breakdown: Option<value.Reason> }
+pub struct Population { pub refused: Option<value.Reason>, pub unplaced: u32, pub breakdown: Option<value.Reason>, pub is_of_nobody: bool = false }
 
 /// Where the reasons go that are met while values are put into words. Whoever formats a missing value reports it here, so
 /// that no missing figure goes unsaid.

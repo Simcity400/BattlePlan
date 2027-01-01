@@ -125,6 +125,7 @@ pub fn templates(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
         put_template(tables, own.template, figures, mut answer)
     }
     answer.population.unplaced = unplaced
+    answer.population.is_of_nobody = true
     if unplaced > 0 { answer.population.refused = .Some(value.Reason.of("Some templates are not listed because their country is not known at this hour")) }
     answer
 }

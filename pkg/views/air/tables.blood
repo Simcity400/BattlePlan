@@ -9,11 +9,11 @@ const AIRCRAFT_LISTED: u64 = 3
 /// that the page has not named yet.
 fn aces_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let rows: Vec<u32> = []
-    let warning: Option<str> = .None
+    let population = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
     let dates: Vec<(value.Value<value.number.Fixed>, Option<value.Value<value.number.Fixed>>)> = []
     {
         let answer = work.answer(0)?
-        warning = aces_unplaced(answer.population)
+        population = answer.population.clone()
         for row in 0..answer.keys.len() {
             rows.push(row.to_u32())
             let died: Option<value.Value<value.number.Fixed>> = if answer.is_nothing(facts.air.ACE_KILLED, row) { .None } else { .Some(answer.figure(facts.air.ACE_KILLED, row)) }
@@ -35,7 +35,7 @@ fn aces_table(options: views.shared.Options, on: views.shared.Ground, mut work: 
     let since = table.dates("since", "Ace Since")
     table.columns[since.at].short = .Some("Since")
     table.sort(since, .Descending)
-    if warning is .Some(why) { table.warn(why) }
+    views.shared.tell_lacking(options, population, aces_unplaced(population), mut table)
 
     let chosen = options.countries(views.shared.COUNTRIES)
     for at in 0..rows.len() {

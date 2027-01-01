@@ -98,7 +98,7 @@ fn training(options: views.shared.Options, on: views.shared.Ground, mut work: vi
     let columns = QueueColumns.put(mut table)
     table.spec.bars = .All
     table.spec.density = .Comfortable
-    warn_of(answer.population, "training order", "training orders", "listed", mut table)
+    lacks_of(options, answer.population, "training order", "training orders", "listed", mut table)
     let tag = chosen_tag(options)
     let (count, is_first): (i64, bool) = (0, true)
     for order in queue.below(.None) {

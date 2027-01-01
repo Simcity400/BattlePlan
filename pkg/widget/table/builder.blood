@@ -13,7 +13,7 @@
 ///     table.build()?
 ///
 /// A row that says nothing about a column is refused, unless the column says what stands there then. Two rows with one key are a fault of whoever made
-/// them, but the reader still gets both, told apart, and the table says so in its warnings.
+/// them, but the reader still gets both, told apart.
 namespace widget.table
 
 /// A column of this table. `T` is what its cells hold.
@@ -96,8 +96,8 @@ pub fn Line.at_hour(mut line: Line, column: Col<Moment>, hour: i32) {
 @derive(Copy)
 priv enum Placing { Same(u64), New(u64) }
 /// `columns` and `spec` are there to be written to. `before`: none or one, the model whose rows are taken over, and `next`, where the next row most likely stands in it.
-pub struct Builder { pub hour: i32, pub spec: Spec, pub columns: Vec<Column>, priv absent: Vec<Option<value.Value<value.number.Fixed>>>, priv rows: Vec<Row>, priv held: Vec<Vec<Option<Cell>>>, priv named: Vec<bool>, priv keys: Map<str, u64>, priv repeated: Option<str>, priv tail: Option<u32>, priv fault: Option<Invalid>, priv placings: Vec<Placing>, priv before: Vec<Model>, priv next: u64 }
-pub fn Builder.new(hour: i32) -> Builder { Builder { hour, spec: Spec {}, columns: [], absent: [], rows: [], held: [], named: [], keys: Map.new(), repeated: .None, tail: .None, fault: .None, placings: [], before: [], next: 0 } }
+pub struct Builder { pub hour: i32, pub spec: Spec, pub columns: Vec<Column>, priv absent: Vec<Option<value.Value<value.number.Fixed>>>, priv rows: Vec<Row>, priv held: Vec<Vec<Option<Cell>>>, priv named: Vec<bool>, priv keys: Map<str, u64>, priv lacking: Option<str>, priv tail: Option<u32>, priv fault: Option<Invalid>, priv placings: Vec<Placing>, priv before: Vec<Model>, priv next: u64 }
+pub fn Builder.new(hour: i32) -> Builder { Builder { hour, spec: Spec {}, columns: [], absent: [], rows: [], held: [], named: [], keys: Map.new(), lacking: .None, tail: .None, fault: .None, placings: [], before: [], next: 0 } }
 /// A table of events, the newest first. `tail`: only the last so many are kept.
 pub fn Builder.log(hour: i32, tail: Option<u32>) -> Builder {
     let table = Builder.new(hour)
@@ -174,7 +174,8 @@ pub fn Builder.pane(mut table: Builder, move pane: Pane) -> u64 {
 pub fn Builder.gap(mut table: Builder, move gap: Gap) { if !gap.kind.is_marker() { table.spec.gaps.push(gap) } }
 /// The table is a page of a list with so many more rows.
 pub fn Builder.paged(mut table: Builder, newer: u64, older: u64) { table.spec.paged = Paged.of(newer, older) }
-pub fn Builder.warn(mut table: Builder, warning: str) { if !table.spec.warnings.contains(warning) { table.spec.warnings.push(warning.clone()) } }
+/// The answer that the rows come from isn't whole. So a table without rows doesn't say that there is nothing, but that there is no data.
+pub fn Builder.lacks(mut table: Builder, why: str) { if table.lacking is .None { table.lacking = .Some(why.clone()) } }
 
 /// Takes over the rows of an older model of the same table that say what they would say now. Whoever makes the rows has a number for each that stands for all it is made of (`Line.stamp`) and asks
 /// `has_same` before he makes one. So an hour costs a look at each row and the making of those that have changed. Called behind the last column. A table of columns that are known otherwise begins
@@ -208,7 +209,6 @@ pub fn Builder.rewind(mut table: Builder) { table.next = 0 }
 priv fn own_key(mut table: Builder, key: str) -> str {
     let own = key.clone()
     while table.keys.get_cloned(own) is .Some(times) {
-        if table.repeated is .None { table.repeated = .Some(key.clone()) }
         table.keys.insert(own.clone(), times + 1)
         own = "$own (${times + 1})"
     }
@@ -235,7 +235,7 @@ pub fn Builder.push(mut table: Builder, move given: Line) {
 
 pub fn Builder.build(move table: Builder) -> Model fails { Invalid } {
     if table.fault is .Some(why) { fail why.clone() }
-    if table.repeated is .Some(key) { table.warn("Several rows of this table have the same key, first ${game.text.quoted(key)}. All of them are shown.") }
+    if table.rows.is_empty() && table.placings.is_empty() && table.lacking is .Some(why) { table.spec.empty = .Some(NoRows { message: why.clone(), is_unavailable: true }) }
     let branches: Set<str> = Set.new()
     for row in table.rows { if row.info.parent is .Some(parent) { let _ = branches.insert(parent.clone()) } }
     let rows: Vec<Row> = Vec.with_capacity(table.rows.len())

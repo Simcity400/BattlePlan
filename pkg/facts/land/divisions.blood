@@ -158,7 +158,7 @@ pub fn decorated(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
     let seats = Seats.at(tables, desk)
     let thresholds = experience_thresholds()
     let rows = history.rows()
-    let unplaced: u32 = 0
+    let (unplaced, hides_own) = (0u32, false)
     let next: u64 = 0
     while next < rows.len() {
         let (division, first_list, _) = history_place(history.key(rows[next]))
@@ -170,8 +170,14 @@ pub fn decorated(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
         if available && medals <= 0 { continue }
         let .Some(own) = divisions.find(0, division) else { continue }
         if (divisions.number(DIVISION_UNREVEALED, own) ?? 0) != 0 { continue }
-        if !available { unplaced += 1; continue }
-        let .Some(slot) = seats.of(division_owner(divisions, own)) else { unplaced += 1; continue }
+        let owner = division_owner(divisions, own)
+        let seat = seats.of(owner)
+        if !available {
+            unplaced += 1
+            if owner == 0 || seat is .Some(held) && which.takes_country(held) { hides_own = true }
+            continue
+        }
+        let .Some(slot) = seat else { unplaced += 1; continue }
         if !which.takes_country(slot) { continue }
         put_decorated(tables, division, slot, divisions.number(DIVISION_TEMPLATE, own) ?? 0, medals, thresholds, mut answer)
         let awards: Vec<u32> = [row for row in rows.view_of()[first..next] if history_place(history.key(row)).1 == game.model.division_career.HISTORY_AWARDS]
@@ -186,6 +192,7 @@ pub fn decorated(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
         }
     }
     answer.population.unplaced = unplaced
+    answer.population.is_of_nobody = !hides_own
     if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(UNPLACED_DIVISIONS)) }
     answer
 }

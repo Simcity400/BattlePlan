@@ -183,7 +183,7 @@ test "a recorded total with a withheld spending breakdown gives the reason inste
     names.arts[0] = [.None, .None]
     names.paints[0] = [.None, .None]
     let partial = spending_table_for(answer, [0, 1], move names, power_look(.Political), BEGIN)?
-    assert partial.rows.len() == 1 && partial.spec.warnings == [why]
+    assert partial.rows.len() == 1
 }
 test "a share of the spending is rounded and says when the whole is known in part" {
     assert plain_words(share_of_spending(figure_of_units(1, 5), figure_of_units(3, 5))) == "0.333333" && plain_words(share_of_spending(figure_of_units(0, 5), figure_of_units(3, 5))) == "0"
@@ -212,16 +212,6 @@ test "the picture of an event is a sprite's name or why there is none" {
     assert shown_picture(.Some(facts.shared.flag(["GER"], "Germany"))) == .Err("The event's picture Germany is no sprite")
 }
 
-test "point 118: single-country command power chart warns about power spend markers" {
-    let sheet = command_power_sheet()
-    let many = views.shared.Options.of(sheet, std.BTreeMap.new())?
-    assert command_power_warnings(many).is_empty()
-    let one_map: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
-    one_map.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER")))
-    let one = views.shared.Options.of(sheet, one_map)?
-    assert command_power_warnings(one) == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
-}
-
 /// The desk of an hour in which country 11 stands in slot 5 as GER, and 12 and 13 together in slot 6.
 priv fn made_desk(at: record.file.RunHour) -> facts.shared.Desk {
     let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
@@ -233,30 +223,6 @@ priv fn made_desk(at: record.file.RunHour) -> facts.shared.Desk {
     let cap = facts.kit.made_table([facts.kit.COUNTRY_READS[2]], .Complete, [(facts.kit.key(0, 0), [.Number(300)])])
     let tables = facts.kit.standing(at.hour, facts.shared.desk_reads([.Holding, .Vacant]), [holders, links, countries, cap])
     facts.shared.Desk.of(tables, [.Holding, .Vacant], at)
-}
-
-test "point 118B: the picture of one country's command power says that spending is not marked" {
-    let at = record.file.RunHour { run: 0, hour: 100 }
-    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
-        std.sys.Fs.write("r", file)?
-        let unpacker = record.file.Unpacker.open()
-        defer unpacker.close()
-        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
-        defer recording.close()
-        let kept = record.hour.Kept.nothing()
-        let none: Vec<facts.all.Found> = []
-        let (world, tenures) = (views.shared.World.from_desk(made_desk(at), at), facts.shared.Tenures.over([facts.shared.TenureStretch { first: 0, last: 100, rows: facts.shared.TenureRows { spans: [facts.shared.TenureSpan { slot: 5, tag: 0, first: 0, last: 100, country: 11 }], tags: [std.bytes.of_str("GER")] } }]))
-        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
-        let work = views.shared.Work.nothing()
-        work.answers = facts.all.Answers.made_lines(.Politics(.CommandPower), facts.kit.Lines.nothing(100))
-        work.stand_at(facts.all.Places { lines: [0] })
-        let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
-        chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER")))
-        let options = views.shared.Options.of(command_power_sheet(), chosen)?
-        let picture = try PoliticsView.CommandPower.make(options, on, mut work)
-        assert picture is .Ok(.Chart(chart)) && chart.view().spec.warnings == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
-    }
 }
 
 /// The game's files, and its scripts as far as they are read: what a script tells of an event is there or still to come.

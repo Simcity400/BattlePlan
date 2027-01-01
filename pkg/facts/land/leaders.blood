@@ -155,16 +155,21 @@ pub fn leaders(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     let dated = TraitDates.at(tables)
     let words: Map<str, facts.kit.NameId> = Map.new()
     let seats = Seats.at(tables, desk)
-    let (scripted, unplaced) = (0u32, 0u32)
+    let (scripted, unplaced, hides_own) = (0u32, 0u32, false)
     for row in table.rows() {
         let handle = table.key(row).low
         let leader = LeaderRow.read(table, row)
+        let seat = seats.of(leader.owner)
         match leader.standing(force.kind()) {
             .Hidden => continue
-            .Scripted => { scripted += 1; continue }
+            .Scripted => {
+                scripted += 1
+                if seat is .Some(own) && which.takes_country(own) { hides_own = true }
+                continue
+            }
             .Shown => {}
         }
-        let .Some(slot) = seats.of(leader.owner) else { unplaced += 1; continue }
+        let .Some(slot) = seat else { unplaced += 1; continue }
         if !which.takes_country(slot) { continue }
         let own = slot.to_u64() << 32
         answer.keys.push(facts.kit.RowKey { high: own, low: handle })
@@ -198,6 +203,7 @@ pub fn leaders(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     }
     let missed = scripted + unplaced
     answer.population.unplaced = missed
+    answer.population.is_of_nobody = !hides_own
     if missed > 0 { answer.population.refused = .Some(value.Reason.of(if scripted > 0 { HIDDEN_LEADERS } else { UNPLACED_LEADERS })) }
     answer
 }

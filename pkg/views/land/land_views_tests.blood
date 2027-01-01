@@ -430,3 +430,21 @@ test "commanders whose names come of other files are all called anew, also in th
         assert ranks_of(hour_after) == ["cc_leader", "The cc_leader"]
     }
 }
+
+test "a country's table without rows is silent about rows of nobody, and the world's gives the reason" {
+    let country: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    country.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER")))
+    let (of_one, of_all) = (views.shared.Options.of(army_casualties_sheet(), country)?, views.shared.Options.of(army_casualties_sheet(), std.BTreeMap.new())?)
+    let why = value.Reason.of("Their country is not known")
+    for options in [of_one, of_all] {
+        for is_of_nobody in [true, false] {
+            let population = value.missing.Population { refused: .Some(why.clone()), unplaced: 2, breakdown: .None, is_of_nobody }
+            let table = widget.table.Builder.new(0)
+            let _ = table.names("name", "Template")
+            table.spec.empty = .Some(widget.table.NoRows { message: "No Templates" })
+            views.shared.tell_lacking(options, population, views.shared.withheld(population), mut table)
+            let message = if table.build()?.spec.empty is .Some(own) { own.message.clone() } else { "" }
+            assert message == (if !is_of_nobody || options.country(views.shared.COUNTRY) is .None { "Their country is not known" } else { "No Templates" })
+        }
+    }
+}

@@ -155,7 +155,6 @@ pub struct Spec {
     pub gaps: Vec<Gap> = []
     pub followed: Option<str> = .None
     pub emphasis: bool = true
-    pub warnings: Vec<str> = []
     pub empty: Option<NoRows> = .None
     pub refused: Option<value.missing.Missing> = .None
     pub end_note: Option<str> = .None

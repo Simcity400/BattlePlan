@@ -11,6 +11,9 @@ pub fn unplaced_rows(population: value.missing.Population, one: str, many: str, 
     .Some(if population.refused is .Some(why) { "${why.text()} ($rows)." } else { "$rows $verb not $action." })
 }
 
+/// A table without rows gives this reason, unless it is about others than the chosen countries.
+pub fn tell_lacking(options: Options, population: value.missing.Population, why: Option<str>, mut table: widget.table.Builder) { if why is .Some(own) && !is_of_others(options, population) { table.lacks(own) } }
+
 /// A column that a table shows, by the key it has in the dataset. Its label comes from there.
 pub enum ShownColumn {
     /// With a bar behind the figure of the sorted column.
@@ -218,7 +221,7 @@ priv fn tip_column(columns: Columns, key: str, ask_at: u64, mut work: Work) -> T
 /// Which rows are shown, and what the table says of the whole ranking.
 priv fn shown_rows(on: Ground, options: Options, look: TableLook, shown: [Shown], answer: facts.kit.Answer, mut table: widget.table.Builder) -> Contenders {
     if !look.by_country {
-        note_withheld(answer, mut table)
+        note_withheld(options, answer, mut table)
         return Contenders { rows: [row.to_u32() for row in 0..answer.keys.len()], missing: [] }
     }
     rank_countries(options, on, answer, mut table)
@@ -295,7 +298,7 @@ pub fn built(move table: widget.table.Builder) -> widget.table.Model fails { Fau
 /// What the options about countries do to such a table: the number of rows, the followed one, the emphasis, the note of an incomplete
 /// ranking. Whoever wants ranks sets `spec.ranks` before: an incomplete ranking shows none.
 pub fn rank_countries(options: Options, on: Ground, answer: facts.kit.Answer, mut table: widget.table.Builder) {
-    note_withheld(answer, mut table)
+    note_withheld(options, answer, mut table)
     if options.countries(COUNTRIES).is_empty() && options.count(TOP) is .Some(top) { table.spec.top = .Some(top) }
     if options.country(FOLLOW) is .Some(tag) {
         let rows = rows_of_tag(on.world, answer, tag)
@@ -303,9 +306,9 @@ pub fn rank_countries(options: Options, on: Ground, answer: facts.kit.Answer, mu
     }
     table.spec.emphasis = options.look.emphasis
 }
-priv fn note_withheld(answer: facts.kit.Answer, mut table: widget.table.Builder) {
+priv fn note_withheld(options: Options, answer: facts.kit.Answer, mut table: widget.table.Builder) {
     if withheld(answer.population) is .Some(why) {
-        table.warn(why)
+        tell_lacking(options, answer.population, .Some(why), mut table)
         table.spec.ranks = .Off
     }
 }

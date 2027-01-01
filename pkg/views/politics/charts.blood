@@ -17,9 +17,6 @@ fn command_power_sheet() -> views.shared.Sheet {
     offers.push(views.shared.hidden_option())
     views.shared.Sheet { kind: "command-power", view: "default", title: "Command Power", label: "Lines", family: .Chart, offers, prompt: country_prompt("Choose a country to see its command power.") }
 }
-fn command_power_warnings(options: views.shared.Options) -> Vec<str> {
-    if options.single_country() is .Some(_) { [game.model.chart_markers.POWER_SPEND_MARKERS.clone()] } else { [] }
-}
 /// A line for each country with its ceiling beside it. The ground is filled while there is one country.
 fn command_power(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let drawn: Vec<(u32, widget.chart.Role)> = [(0, .Primary)]
@@ -27,9 +24,7 @@ fn command_power(options: views.shared.Options, on: views.shared.Ground, mut wor
     let look = views.shared.ChartLook { measure: "Command Power", format: views.shared.chosen_decimals(options, views.shared.DECIMALS), scale: .Decimal(5), absent: facts.politics.COMMAND_ABSENT, steps: true }
     let is_area = options.toggle(AREA_OPTION) && options.countries(views.shared.COUNTRIES).len() < 2
     let parts = views.shared.PartsLook { names: .Pictured([("GFX_command_power", .Series(0))]), area: is_area, drawn }
-    let chart = views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .PartsOfEach(parts) }, 0, [], mut work)?
-    chart.spec.warnings = command_power_warnings(options)
-    chart
+    views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .PartsOfEach(parts) }, 0, [], mut work)?
 }
 
 priv const STABILITY_LINE: str = "stability"

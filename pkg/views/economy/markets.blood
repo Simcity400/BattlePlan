@@ -56,7 +56,7 @@ fn lend_lease_table(options: views.shared.Options, on: views.shared.Ground, mut 
     table.sort(delivered, .Descending)
     table.spec.noun = .Some(("Agreement", "Agreements"))
     if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: if direction == SENT { "No Lend-Lease Sent" } else if direction == RECEIVED { "No Lend-Lease Received" } else { "No Active Lend-Lease Agreements" } }) }
-    if views.shared.withheld(answer.population) is .Some(why) { table.warn(why) }
+    views.shared.tell_lacking(options, answer.population, views.shared.withheld(answer.population), mut table)
     for place in 0..rows.len() {
         let row = rows[place].to_u64()
         let sent = views.shared.figure_at(answer, facts.economy.LEASE_DELIVERED, row, NO_AID_VALUE)

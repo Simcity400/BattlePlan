@@ -51,24 +51,6 @@ test "an empty mix offers Show Aircraft on the first and the resting layout" {
         assert w.activate(given, key, kit.styles.frame) is .Action(.Pick(chosen)) && chosen == pick
     }
 }
-test "a warning follows the hour even when all the bars rest" {
-    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Gathering } {
-        let kit = widget.family.Kit.new()
-        let w = widget.core.Widget.new()
-        let laid: Option<Layout> = .None
-        let own = Given { now: race([20, 15]), stamp: draw.marks.Stamp { bits: 1 } }
-        own.now.spec.warnings = ["Incomplete ranking"]
-        value.missing.Gathered.begin("Factories")
-        for hour in [100i32, 90] {
-            own.now.hour = hour
-            own.stamp = draw.marks.Stamp.of(hour)
-            build_bars(mut w, widget.family.framed(500.0, 400.0, own.picture()), mut own, mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
-            let met = value.missing.Gathered.taken()
-            assert met.len() == 1 && met.groups()[0].data[0].first_hour == .Some(hour)
-        }
-        value.missing.Gathered.end()
-    }
-}
 test "a bar asks for the organisation named by the mark while that window is offered" {
     let row = BarRow { key: value.RowKey.of("mio:3"), name: widget.family.named("Organisation"), figure: .Some(widget.family.counted(25)), action: .Some("game:industrial-organisation") }
     let now = Bars.of(100, Spec { form: .Race, label: "Organisations" }, [row], .None)?

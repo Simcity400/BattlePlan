@@ -91,7 +91,8 @@ fn spending_table_for(answer: facts.kit.Answer, move rows: Vec<u64>, move names:
     table.sort(columns.spent, .Descending)
     table.spec.noun = .Some(("Category", "Categories"))
     table.spec.title = .Some(spending_summary(whole, gained, lost, look))
-    if spending_withheld(answer.population) is .Some(why) { table.warn(why) }
+    // It is one country's, and payments of nobody aren't its own.
+    if answer.population.unplaced == 0 && answer.population.refused is .Some(why) { let words: str = why.text().to_owned(); table.lacks(words) }
 
     let tops: Vec<u64> = [at for at in 0..spent.rows.len() if !spent.parts[at].is_empty() && spent.above[at].is_empty()]
     if tops.is_empty() {
@@ -102,10 +103,6 @@ fn spending_table_for(answer: facts.kit.Answer, move rows: Vec<u64>, move names:
         })
         return views.shared.built(move table)?
     }
-    if composition is .Some(why) { table.warn(why) }
-    if whole.reason() is .Some(why) { table.warn(why.text().to_owned()) }
-    if gained is .Some(told) && told.reason() is .Some(why) { table.warn(why.text().to_owned()) }
-    if look.has_lost && lost is .Some(told) && told.reason() is .Some(why) { table.warn(why.text().to_owned()) }
     for top in tops {
         table.push(spent.line(answer, top, spent.parts[top], .None, columns, whole))
         // What is still to be opened: a part, and the key of its row.
@@ -150,10 +147,6 @@ priv fn SpentRows.line(rows: SpentRows, answer: facts.kit.Answer, at: u64, key: 
     let undated = (try value.Reason.label("Date not recorded")).ok() ?? value.Reason.of("Date not recorded")
     line.put(columns.last, widget.table.Moment { hour: if answer.is_nothing(LAST_FIGURE, row) { value.not_recorded(undated) } else { answer.figure(LAST_FIGURE, row) } })
     line
-}
-priv fn spending_withheld(population: value.missing.Population) -> Option<str> {
-    if population.refused is .Some(why) { return .Some(why.text().to_owned()) }
-    if population.unplaced == 0 { .None } else { .Some("${value.format.counted(population.unplaced.to_i64(), "country's", "countries'")} power spending is not placed.") }
 }
 /// "120 PP spent · 310 PP gained"
 fn spending_summary(whole: value.Value<value.number.Fixed>, gained: Option<value.Value<value.number.Fixed>>, lost: Option<value.Value<value.number.Fixed>>, look: PowerLook) -> str {

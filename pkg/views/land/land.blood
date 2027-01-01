@@ -180,8 +180,9 @@ fn rows_of_chosen(options: views.shared.Options, on: views.shared.Ground, ask: u
 }
 /// The tag that the rows of a table of one country are said to be about.
 fn chosen_tag(options: views.shared.Options) -> Option<str> { if options.country(views.shared.COUNTRY) is .Some(tag) { .Some(views.shared.tag_part(tag).to_owned()) } else { .None } }
-fn warn_of(population: value.missing.Population, one: str, many: str, action: str, mut table: widget.table.Builder) {
-    if views.shared.unplaced_rows(population, one, many, action) is .Some(why) { table.warn(why) }
+/// How many of them the list leaves out, or why.
+fn lacks_of(options: views.shared.Options, population: value.missing.Population, one: str, many: str, action: str, mut table: widget.table.Builder) {
+    views.shared.tell_lacking(options, population, views.shared.unplaced_rows(population, one, many, action), mut table)
 }
 /// A figure in percent with its bar.
 fn percent_cell(points: value.Value<value.number.Fixed>) -> widget.table.Figure { widget.table.Figure { amount: points.clone(), bar: .Some(fraction(points)) } }

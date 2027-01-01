@@ -38,7 +38,7 @@ priv fn seen_beside(move found: Old, held: [BarRow], rows: [BarRow]) -> Old {
 }
 
 /// Whether rows and columns are the same under both. What belongs to an hour, not to its rows, is left out: captions, foot,
-/// sum, warnings, and which rows open something, which each row says itself. A new field of `Spec` is compared here.
+/// sum, and which rows open something, which each row says itself. A new field of `Spec` is compared here.
 priv fn is_drawn_alike(a: Spec, b: Spec) -> bool {
     a.form == b.form && a.format == b.format && a.label == b.label && a.sides == b.sides && a.side_format == b.side_format && a.splits == b.splits && a.parts == b.parts && a.axis == b.axis && a.scale_max == b.scale_max
         && a.unit == b.unit && a.readout_header == b.readout_header && a.is_noted == b.is_noted && a.status_label == b.status_label && a.ranks == b.ranks && a.require_names == b.require_names && a.top == b.top && a.followed == b.followed
@@ -53,7 +53,6 @@ priv fn renewed_spec(move held: Spec, spec: Spec, is_alike: bool) -> Spec {
     if held.caption_right != spec.caption_right { held.caption_right = spec.caption_right.clone() }
     if held.caption_flag != spec.caption_flag { held.caption_flag = spec.caption_flag.clone() }
     if held.empty != spec.empty { held.empty = spec.empty.clone() }
-    if held.warnings != spec.warnings { held.warnings = spec.warnings.clone() }
     if held.foot != spec.foot { held.foot = spec.foot.clone() }
     if held.total != spec.total { held.total = spec.total.clone() }
     if held.counted != spec.counted { held.counted = spec.counted }

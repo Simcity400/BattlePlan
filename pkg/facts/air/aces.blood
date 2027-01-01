@@ -262,10 +262,11 @@ pub fn aces(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.R
     let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
     let countries = country_slots(desk)
     let states = entry.states(found, at.hour)
-    let unplaced: u32 = 0
+    let (unplaced, is_unread) = (0u32, !links.complete())
     for row in table.rows() {
         let ace = table.key(row).low
         let country = (table.number(OF_COUNTRY, row) ?? 0).to_u32()
+        if country == 0 { is_unread = true }
         let slot: Option<u32> = if country == 0 || !links.complete() { .None } else { facts.kit.slot_of(links, country) }
         if slot is .Some(own) && !has_slot(countries, own) { slot = .None }
         if slot is .None { unplaced += 1 }
@@ -284,6 +285,7 @@ pub fn aces(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.R
         answer.ids.push(if slot is .Some(own) { .Number(own.to_u64()) } else { .Nothing })
     }
     answer.population.unplaced = unplaced
+    answer.population.is_of_nobody = !is_unread
     if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(ACES_UNPLACED)) }
     answer
 }
