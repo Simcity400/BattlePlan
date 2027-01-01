@@ -63,7 +63,8 @@ priv fn Site.dominance(site: Site, design: Design) -> Dominance fails { content.
 }
 @overflow(wrap)
 fn Dominance.total(own: Dominance) -> i64 {
-    scaled(own.base, SCALE + own.speed + own.range_ + own.guns + own.carrier)
+    let whole: i64 = scaled(own.base, SCALE + own.speed + own.range_ + own.guns + own.carrier)
+    whole
 }
 fn Dominance.hover(own: Dominance, texts: content.texts.localisation.Localisation, name: str) -> map.windows.host.Hover {
     let text = text_or_key(texts, "EQUIPMENT_DESIGNER_NAVAL_DOMINANCE_BREAKDOWN")
