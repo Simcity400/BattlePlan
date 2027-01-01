@@ -640,7 +640,7 @@ priv fn take_ground(given: MapGiven, slot: HourSlot, hour: HourShown, mode: map.
         // The lines follow who owns the land, or whom a mode takes for that.
         let areas: Option<map.lines.BorderAreas> = if slot.out(.Political) is .Some(out) && mode.is(.Default) { .Some(out.political[0].areas()) } else if slot.out(.ModeFills) is .Some(other) { .Some(other.mode_fills[0].areas()) } else { .None }
         let strips: Option<view map.lines.RailStrips> = if slot.out(.Rails) is .Some(out) { .Some(out.rails[0].strips) } else { .None }
-        let _ = passes.lines.take(map.lines.LinesOf.of(given.world), map.lines.LinesHour { areas, areas_stand: !political && !fills && !is_asked_anew, outlines: hour.outlines, strips, are_rails_away: is_away(slot, .Rails), are_rails_due })
+        let _ = passes.lines.take(map.lines.LinesOf.of(given.world), map.lines.LinesHour { areas, areas_stand: !political && !fills && !is_asked_anew, outlines: hour.outlines, strips, are_rails_away: is_away(slot, .Rails) || slot.has_ground_alone(), are_rails_due })
     }
     let snow = taken.is_new(slot, .Snow)
     for own in mut passes.snow {

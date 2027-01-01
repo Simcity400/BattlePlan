@@ -281,7 +281,7 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
     let buildings = own.taken.is_new(slot, .Buildings)
     if step.is_due(buildings) {
         if slot.out(.Buildings) is .Some(out) {
-            if !world.parts.buildings.is_empty() { own.buildings.take(world.parts.buildings[0], out.buildings[0].hour, step.goes_on) }
+            if !world.parts.buildings.is_empty() { own.buildings.take(world.parts.buildings[0], out.buildings[0].hour, step.goes_on, world.version()) }
             if !world.parts.sprawl.is_empty() { own.sprawl.take(world.parts.sprawl[0], .Some(out.buildings[0].hour), step.goes_on) }
         } else {
             own.buildings.withdraw()

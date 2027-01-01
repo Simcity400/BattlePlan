@@ -31,7 +31,7 @@ pub struct LinesHour {
     pub areas_stand: bool = false
     pub outlines: view Outlines
     pub strips: Option<view RailStrips>
-    /// Whether there are no strips only because the camera stands too high for them. They are not drawn then, and what lies on the card stays there.
+    /// Whether there are no strips only because the camera stands too high for them, or a hand drags the time and the ground alone is there. They are not drawn then, and what lies on the card stays there.
     pub are_rails_away: bool = false
     /// Whether this picture shows them: then all of them reach the card with it. Until then they come in pieces (`LinesView.fills`).
     pub are_rails_due: bool = true
