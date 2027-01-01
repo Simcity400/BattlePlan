@@ -43,8 +43,9 @@ def complete(code, text):
     except json.JSONDecodeError:
         print(text, end="")
         raise SystemExit("The linter did not return a complete report")
-    if report["refused"] or report["unseen"]:
-        print(text, end="")
+    if missed := [*report["refused"], *report["unseen"]]:
+        for rule, place, *words in missed:
+            print(f"{place}: {rule}: {' '.join(words)}")
         return None
     if code != int(bool(warnings(report))):
         raise SystemExit("The linter's exit status disagrees with its report")
