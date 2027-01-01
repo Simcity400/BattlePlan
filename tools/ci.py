@@ -478,7 +478,7 @@ def leg(pipeline, group, name, jobs, shard=""):
     artifact = name.replace(" ", "-").replace("/", "-") if stage else ""
     programs = "-".join(sorted({program for job in jobs for program in job.programs}))
     return dict(group=group, runs_on=table["runs-on"], name=name, jobs=" ".join(job.name for job in jobs),
-                shard=shard, target=target, packages=packages, stage=stage, kept="tests" if any(job.kind == "packages" for job in jobs) else programs, artifact=artifact, tests=any(job.kind == "packages" for job in jobs), early=False, requirements=" ".join(sorted(files)),
+                shard=shard, target=target, packages=packages, stage=stage, kept="tests" if any(job.kind == "packages" for job in jobs) else programs, artifact=artifact, tests=any(job.kind == "packages" for job in jobs), early=False, marks=False, requirements=" ".join(sorted(files)),
                 after_draft=any(job.after_draft for job in jobs))
 
 
@@ -503,11 +503,13 @@ def matrix_legs(pipeline, decisions):
     return legs
 
 
-def start_early(legs):
+def with_the_rest(legs):
     """Whether the Windows machines start with their builds, and take each program the moment it is there: as long as all of them
-    together stay below what GitHub gives a public repository at once."""
+    together stay below what GitHub gives a public repository at once. And which machine leaves the mark that main looks for: one
+    that compiles nothing, for it is through before the others."""
     early = len(legs) + sum(leg["stage"] for leg in legs) < MACHINES
-    return [{**leg, "early": early and leg["stage"]} for leg in legs]
+    marks = next((at for at, leg in enumerate(legs) if not leg["target"]), 0)
+    return [{**leg, "early": early and leg["stage"], "marks": at == marks} for at, leg in enumerate(legs)]
 
 
 def changes(args):
@@ -524,7 +526,7 @@ def changes(args):
     if held:
         legs = [each for each in legs if each not in held]
         print(f"draft: {', '.join(each['name'] for each in held)} wait until the pull request is ready for review, and its check fails until they run")
-    legs = start_early(legs)
+    legs = with_the_rest(legs)
     print("\n".join([*(f"runner {each['name']}: {each['jobs']}" for each in legs), f"runners: {len(legs) or 'none'}"]))
     if unplanned := [decision.job.name for decision in decisions if decision.state == "not run"]:
         print(f"could not plan: {', '.join(unplanned)}")

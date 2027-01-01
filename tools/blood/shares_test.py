@@ -33,6 +33,13 @@ class Shares(unittest.TestCase):
         self.assertEqual(sum(slow), 4)
         self.assertLessEqual(max(slow), 2)
 
+    def test_a_test_that_waits_fills_no_machine(self):
+        files = [f"pkg/{at}_tests.blood" for at in range(8)]
+        listed = shares.known("90.0w 90.0w pkg/0_tests.blood waits\n90.0 90.0 pkg/1_tests.blood works\n")
+        self.assertEqual([listed["pkg/0_tests.blood", "waits"]["waits"], listed["pkg/1_tests.blood", "works"]["waits"]], [True, False])
+        heavy = shares.weights(files, "linux", listed)
+        self.assertTrue(heavy[0] < 1 < heavy[1])
+
     def test_the_list_is_read_and_most_of_it_is_there(self):
         known = shares.known()
         there = sum((ROOT / file).is_file() and f'test "{name}"' in (ROOT / file).read_text(encoding="utf-8") for file, name in known)

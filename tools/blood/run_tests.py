@@ -22,6 +22,7 @@ import time
 
 FILES = "files.tar"
 SLOW = 1.0
+WAITING = 8
 MOST = 60
 
 
@@ -95,12 +96,12 @@ def report_part(done, count, summary):
     return passed, True
 
 
-def batches(seconds):
+def batches(seconds, waits):
     """The tests that go into a process together, by their places in the list, those that take longest first. A slow test is alone,
-    so that no other waits behind it."""
+    so that no other waits behind it, and so is one that only waits."""
     found, short, whole = [], [], 0.0
     for at, one in enumerate(seconds):
-        if one >= SLOW:
+        if one >= SLOW or waits[at]:
             found.append((one, [at]))
             continue
         short.append(at)
@@ -114,13 +115,13 @@ def batches(seconds):
 
 
 def runs(program, plan, tests):
-    """The commands, each with the tests that it has to pass."""
+    """The commands, each with the tests that it has to pass and whether it only waits."""
     if plan["key"]:
         matches = re.compile(re.escape(plan["key"]), re.IGNORECASE)
-        return [([program, "0/1", *sorted({matches.search(name)[0] for _, name in tests})], tests)]
+        return [([program, "0/1", *sorted({matches.search(name)[0] for _, name in tests})], tests, False)]
     if os.environ.get("GITHUB_ACTIONS") != "true":
-        return [([program], tests)]
-    return [([program, "0/1", *(f"{plan['places'][at]} " for at in batch)], [tests[at] for at in batch]) for batch in batches(plan["seconds"])]
+        return [([program], tests, False)]
+    return [([program, "0/1", *(f"{plan['places'][at]} " for at in batch)], [tests[at] for at in batch], plan["waits"][batch[0]]) for batch in batches(plan["seconds"], plan["waits"])]
 
 
 def run_tests(stage):
@@ -131,15 +132,15 @@ def run_tests(stage):
     tests = [tuple(one) for one in plan["tests"]]
     commands = runs(stage / ("tests.exe" if target == "windows" else "tests"), plan, tests)
     began, count, times, summary, wrong = time.monotonic(), 0, [], [], []
-    with files_in_memory(target) as places, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+    with files_in_memory(target) as places, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool, ThreadPoolExecutor(WAITING) as beside:
         if (stage / FILES).is_file():
             commands[0][0][0].chmod(0o755)
             with tarfile.open(stage / FILES) as files:
                 files.extractall(folder, filter="data")
         else:
             folder = None
-        results = [pool.submit(run_part, command, target, folder, places) for command, _ in commands]
-        for result, (_, own) in zip(results, commands):
+        results = [(beside if waits else pool).submit(run_part, command, target, folder, places) for command, _, waits in commands]
+        for result, (_, own, _) in zip(results, commands):
             done, seconds = result.result()
             passed, complete = report_part(done, len(own), summary)
             times += seconds

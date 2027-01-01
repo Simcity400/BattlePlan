@@ -34,19 +34,22 @@ jobs:
       everything: ${{ steps.tier.outputs.everything }}
       mark: ${{ steps.tier.outputs.mark }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && 2 || 0 }}
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /tools/
-            package.blood
-            workspace.blood
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
+      - name: Take the history that the plan asks for, and the tools
+        shell: bash
+        env:
+          DEPTH: ${{ github.event_name == 'pull_request' && github.sha != github.event.pull_request.head.sha && '--depth=2' || '' }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.https://github.com/.extraheader
+          TOKEN: ${{ github.token }}
+        run: |
+          basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          git init -q .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git sparse-checkout set --no-cone /tools/ package.blood workspace.blood
+          git fetch -q --no-tags --filter=blob:none $DEPTH origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
       - id: tier
         shell: bash
         env:
@@ -113,6 +116,7 @@ jobs:
     uses: ./.github/workflows/ci-machine.yml
     with:
       leg: ${{ toJSON(matrix) }}
+      mark: ${{ needs.changes.outputs.mark }}
       tier: ${{ needs.changes.outputs.tier }}
       base: ${{ needs.changes.outputs.base }}
       ratchet: ${{ needs.changes.outputs.ratchet }}
@@ -139,16 +143,6 @@ jobs:
             '') echo "The changes job planned no runners"; exit 1 ;;
             *) [ "$RUN" = success ] || { echo "A planned runner did not pass"; exit 1; } ;;
           esac
-      - if: needs.changes.outputs.mark != ''
-        shell: bash
-        run: echo "$GITHUB_RUN_ID" > tested.txt
-      - if: needs.changes.outputs.mark != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ needs.changes.outputs.mark }}
-          path: tested.txt
-          retention-days: 7
-          overwrite: true
 
   nightly:
     needs: check

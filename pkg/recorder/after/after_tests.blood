@@ -1405,8 +1405,8 @@ priv fn same_recording(old: str, new: str) needs { publish.Outside } fails { rec
     assert one.named(record.session.OURS_NAME, mut unpacker)? == two.named(record.session.OURS_NAME, mut unpacker)?
 }
 
-/// Count the reads and writes of a full pass, then stop at the requested tenth of that count.
-priv fn resume_at_tenth(place: u64)
+/// Count the reads and writes of a full pass, then stop at each of these tenths of that count.
+priv fn resume_at_tenths(places: [u64])
     needs { publish.Outside, std.sys.Env }
     fails { std.sys.IoError, record.write.NotWritten, record.file.Refused, record.file.NotOpened, publish.live.Failed } {
     let folder = std.r#test.TempDir.with_prefix("resume-stops")?
@@ -1431,8 +1431,8 @@ priv fn resume_at_tenth(place: u64)
     provide { StopsAt(total, std.u64.MAX, quiet) } { assert complete(path, no_game(), never) is .Completed(_) }
     let all: u64 = Shared.with(total, { own => own.load(.Acquire) })
     assert all >= 10
-    {
-        std.sys.Fs.write(path, bytes.clone())?
+    for place in places {
+        std.sys.Fs.write(path, bytes)?
         let seen = Shared.new_atomic<u64>(0)
         let stop = Shared.new(record.write.Stop.new())
         defer Shared.release_atomic(move seen)
@@ -1452,62 +1452,20 @@ priv fn resume_at_tenth(place: u64)
     }
 }
 
-test "a game can resume immediately after a stop at 0% of the pass" {
+test "a game can resume immediately after a stop at 0, 30, 60 and 90% of the pass" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(0)?
+        resume_at_tenths([0, 3, 6, 9])?
     }
 }
 
-test "a game can resume immediately after a stop at 10% of the pass" {
+test "a game can resume immediately after a stop at 10, 40 and 70% of the pass" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(1)?
+        resume_at_tenths([1, 4, 7])?
     }
 }
 
-test "a game can resume immediately after a stop at 20% of the pass" {
+test "a game can resume immediately after a stop at 20, 50 and 80% of the pass" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(2)?
-    }
-}
-
-test "a game can resume immediately after a stop at 30% of the pass" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(3)?
-    }
-}
-
-test "a game can resume immediately after a stop at 40% of the pass" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(4)?
-    }
-}
-
-test "a game can resume immediately after a stop at 50% of the pass" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(5)?
-    }
-}
-
-test "a game can resume immediately after a stop at 60% of the pass" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(6)?
-    }
-}
-
-test "a game can resume immediately after a stop at 70% of the pass" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(7)?
-    }
-}
-
-test "a game can resume immediately after a stop at 80% of the pass" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(8)?
-    }
-}
-
-test "a game can resume immediately after a stop at 90% of the pass" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        resume_at_tenth(9)?
+        resume_at_tenths([2, 5, 8])?
     }
 }

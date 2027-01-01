@@ -37,6 +37,10 @@ class TestProgram(unittest.TestCase):
         for target, places in (("linux", ["2:1", "5:22"]), ("windows", ["2:1", "4:1"])):
             self.assertEqual([place for _, _, place in kit.cases(self.root, kit.sources(self.root), [], target)], places)
 
+    def test_a_file_whose_tests_are_all_written_with_more_space_is_not_passed_over(self):
+        (self.source.parent / "spaced.blood").write_text('namespace example\ntest  "Spaced" {}\ntest\t"Tabbed" {}\n', encoding="utf-8")
+        self.assertEqual([name for _, name, _ in kit.cases(self.root, kit.sources(self.root), ["pkg/example/spaced.blood"], "linux")], ["Spaced", "Tabbed"])
+
     def test_a_mistyped_target_or_path_never_runs_a_different_suite(self):
         with self.assertRaises(SystemExit):
             kit.target_name("windwos")
