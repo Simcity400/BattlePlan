@@ -108,6 +108,8 @@ priv const HELD_UP: u64 = 4 * SECOND
 /// A viewer sees an hour about so long after it was played, and nobody else waits for one while the game runs. Forty looks a second cost as much as the hours of 1936 themselves, and hours
 /// that follow each other find the tables of the one before still in the processor's cache. An order ends the rest at once.
 priv const REST: u64 = SECOND
+/// No hour came for so long: the game is paused, or its player is gone. At its lowest speed an hour takes two seconds.
+priv const STANDS_STILL: u64 = 3 * SECOND
 /// Somebody waits: for the recording to begin, for its end, or for a campaign to be saved that the game has left.
 priv const REST_AWAITED: u64 = 25 * MILLISECOND
 
@@ -120,6 +122,7 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
     let has_texts = false
     let worked: u64 = 0
     let has_written = false
+    let (grew_at, is_committed) = (std.sys.Clock.now(), true)
     live.rhythm = lag.rhythm()
     writing.take_orders(inbox)
     while !writing.is_resting {
@@ -160,10 +163,17 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
         if held_up >= HELD_UP && lent.pace.manner() != .Foreground {
             say("The writer was held up for ${game.text.fixed(held_up.to_f64() / 1e9, 1)} s by a commit or a compaction; ${hours_waiting(journal_hours(writing.places.session), lent.pace)} hours wait in the journal.")
         }
+        if grew {
+            grew_at = std.sys.Clock.now()
+            is_committed = false
+        }
+        let stands_still = !is_committed && std.sys.Clock.now().saturating_sub(grew_at) >= STANDS_STILL
         // Only what is committed can be seen, so whoever watches has each second's hours at once, and whoever comes while the game stands still has those that were written before.
+        // Behind a game that stands still often comes Stop, and on a busy disk this commit takes over a second: then it is done already.
         // At Stop answer Rest first: the last commit can take these hours with it.
-        if (writing.now.hours_shown || (grew && !has_written)) && lent.pace.manner() != .Foreground {
+        if (writing.now.hours_shown || (grew && !has_written) || stands_still) && lent.pace.manner() != .Foreground {
             live.work_ahead(writing.places, saves, lent, { => !inbox.is_rest_asked() })
+            is_committed = true
         }
         has_written = has_written || grew
         if has_written { writing.tell_recordings(live) }

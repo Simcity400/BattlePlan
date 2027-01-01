@@ -200,9 +200,10 @@ test "a helper that can't gather the installation saves every hour and leaves on
     }
 }
 
-/// Beside a helper that writes 100 hours while the game runs: how many of them stand in the recording some seconds after `awaited` did, how many once somebody watches though no hour comes any more, and what the helper said until its end.
-priv fn seen_while_playing(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder, awaited: u64) -> (u64, u64, Vec<str>) needs { publish.Outside, std.tasks.Tasks, sys.process.Native, Files } {
+/// Beside a helper that writes 100 hours while the game runs: whether 96 of them stood there alone for a while, how many stand in the recording some seconds after all did, how many once somebody watches though no hour comes any more, and what the helper said until its end.
+priv fn seen_while_playing(inbox: Inbox, lines: std.sync.Channel<str>, session: str, end: FinishOrder) -> (bool, u64, u64, Vec<str>) needs { publish.Outside, std.tasks.Tasks, sys.process.Native, Files } {
     let (seen, before, told): (u64, u64, Vec<str>) = (0, 0, [])
+    let was_behind = false
     // The recording gets its name behind its first hour.
     let path: Option<str> = .None
     let (left, silent) = (40u32, 0u32)
@@ -212,7 +213,8 @@ priv fn seen_while_playing(inbox: Inbox, lines: std.sync.Channel<str>, session: 
             silent += 1
             if path is .Some(own) && left > 0 {
                 seen = (try publish.made.count_right_hours(own)).ok() ?? seen
-                if left > 1 && seen >= awaited { left -= 1 }
+                was_behind = was_behind || seen == 96
+                if left > 1 && seen >= 100 { left -= 1 }
                 if left == 1 && before == 0 {
                     before = seen
                     inbox.takes(.Look(Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [], hours_shown: true }))
@@ -242,7 +244,7 @@ priv fn seen_while_playing(inbox: Inbox, lines: std.sync.Channel<str>, session: 
     }
     std.sync.Channel.close(inbox.lines)
     inbox.came.release(1)
-    (before, seen, told)
+    (was_behind, before, seen, told)
 }
 test "whoever watches a recording that is being written sees every hour, also one that was written before they came to a game that stands still" {
     provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
@@ -261,10 +263,9 @@ test "whoever watches a recording that is being written sees every hour, also on
             inbox.takes(.Gather(gather))
             inbox.takes(.Write(write))
             let (session, end) = (places.session.clone(), an_end())
-            // Unwatched the last commit is the one that the rhythm asks for.
-            let awaited: u64 = if is_watched { 100 } else { 96 }
-            let (before, seen, told) = scope {
-                let plays = fork { seen_while_playing(inbox, lines, session, end, awaited) }
+            // Unwatched the last hours wait for the rhythm, until the game has stood still for some seconds: a Stop finds them committed then.
+            let (was_behind, before, seen, told) = scope {
+                let plays = fork { seen_while_playing(inbox, lines, session, end) }
                 provide { Overheard(lines) } { serve(inbox, { _ => () }) }
                 plays.join_ok()
             }
@@ -273,7 +274,8 @@ test "whoever watches a recording that is being written sees every hour, also on
             let recordings: Vec<str> = []
             for line in told { if news_in(line) is .Some(.Finished(ended)) { recordings = ended.recordings.clone() } }
             let at_end = if recordings.len() == 1 { publish.made.count_right_hours(recordings[0])? } else { 0u64 }
-            assert "watched $is_watched: $before while it plays, $seen for who comes then, $at_end at the end" == "watched $is_watched: $awaited while it plays, 100 for who comes then, 100 at the end"
+            assert is_watched || was_behind
+            assert "watched $is_watched: $before once it stands still, $seen for who comes then, $at_end at the end" == "watched $is_watched: 100 once it stands still, 100 for who comes then, 100 at the end"
         }
     }
 }
