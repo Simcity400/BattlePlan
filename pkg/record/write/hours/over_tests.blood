@@ -63,47 +63,67 @@ priv layer TakingOver(old: Vec<u8>): std.sim.CutSweepTarget needs { std.sys.Fs, 
     }
 }
 
-priv fn is_taken_over_whole(old: Vec<u8>, part: u64) -> bool needs { std.sim.Disk, record.write.Writing } fails { std.sys.IoError } {
-    let (edges, wrong_at) = provide { TakingOver(old) } { swept(part, 10)? }
+priv fn is_taken_over_whole(fs: Shared<Mutex<std.sim.SimFs>>, old: Vec<u8>, part: u64) -> bool needs { std.sim.Disk, record.write.Writing } fails { std.sys.IoError } {
+    let (edges, wrong_at) = provide { TakingOver(old) } { record.cuts.swept(fs, part, 10)? }
     edges > 10 && wrong_at.is_none()
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 1 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 0)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 0)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 2 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 1)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 1)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 3 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 2)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 2)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 4 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 3)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 3)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 5 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 4)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 4)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 6 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 5)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 5)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 7 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 6)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 6)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 8 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 7)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 7)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 9 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 8)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 8)? }
 }
 test "a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 10 of 10" {
     let old = provide { std.sys.Host } { std.sys.Fs.read(OLD)? }
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(old, 9)? }
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } { assert is_taken_over_whole(fs, old, 9)? }
 }
