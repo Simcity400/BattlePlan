@@ -26,6 +26,31 @@
 // Below, HarfBuzz is bent to what harfrust 0.13.3 does, which laid the text of the Rust app.
 #include "hb.hh"
 
+// The compiler takes this file for the whole program (-fwhole-program) and leaves out every function that nobody here calls. HarfBuzz
+// has hundreds more. These are the ones that shape/harfbuzz.blood names; one that is missing here is missing for the linker.
+#define CALLED_FROM_BLOOD extern "C" __attribute__((externally_visible))
+CALLED_FROM_BLOOD decltype(hb_blob_create) hb_blob_create;
+CALLED_FROM_BLOOD decltype(hb_blob_destroy) hb_blob_destroy;
+CALLED_FROM_BLOOD decltype(hb_buffer_add_utf8) hb_buffer_add_utf8;
+CALLED_FROM_BLOOD decltype(hb_buffer_create) hb_buffer_create;
+CALLED_FROM_BLOOD decltype(hb_buffer_destroy) hb_buffer_destroy;
+CALLED_FROM_BLOOD decltype(hb_buffer_get_glyph_infos) hb_buffer_get_glyph_infos;
+CALLED_FROM_BLOOD decltype(hb_buffer_get_glyph_positions) hb_buffer_get_glyph_positions;
+CALLED_FROM_BLOOD decltype(hb_buffer_get_length) hb_buffer_get_length;
+CALLED_FROM_BLOOD decltype(hb_buffer_get_script) hb_buffer_get_script;
+CALLED_FROM_BLOOD decltype(hb_buffer_guess_segment_properties) hb_buffer_guess_segment_properties;
+CALLED_FROM_BLOOD decltype(hb_buffer_set_direction) hb_buffer_set_direction;
+CALLED_FROM_BLOOD decltype(hb_buffer_set_flags) hb_buffer_set_flags;
+CALLED_FROM_BLOOD decltype(hb_buffer_set_language) hb_buffer_set_language;
+CALLED_FROM_BLOOD decltype(hb_buffer_set_script) hb_buffer_set_script;
+CALLED_FROM_BLOOD decltype(hb_face_create) hb_face_create;
+CALLED_FROM_BLOOD decltype(hb_face_destroy) hb_face_destroy;
+CALLED_FROM_BLOOD decltype(hb_font_create) hb_font_create;
+CALLED_FROM_BLOOD decltype(hb_font_destroy) hb_font_destroy;
+CALLED_FROM_BLOOD decltype(hb_font_make_immutable) hb_font_make_immutable;
+CALLED_FROM_BLOOD decltype(hb_font_set_var_coords_normalized) hb_font_set_var_coords_normalized;
+CALLED_FROM_BLOOD decltype(hb_shape) hb_shape;
+
 // Forms that a font swaps in for some weights: harfrust does not look for them where every axis is at its usual place.
 static void glyph_find_forms(hb_face_t *face, hb_tag_t table, const int *place, unsigned axes, unsigned *found) {
   bool usual = true;
@@ -94,7 +119,9 @@ template <typename T> static constexpr uint32_t glyph_flag(T bit) { return 1u <<
 #define HB_MODIFIED_COMBINING_CLASS_CCC84 0
 #define HB_MODIFIED_COMBINING_CLASS_CCC91 0
 
-#include "harfbuzz.cc"
+// The space keeps HarfBuzz in one piece. Our compiler takes a line without it as a list and compiles its files one by one, each with all
+// the headers again: 155 seconds of a processor where the whole takes 55, and no piece knows what the others don't call.
+# include "harfbuzz.cc"
 
 // The advance and the box of a glyph as harfrust takes them. A mark that the font cannot place itself goes by the box in the
 // glyph's head. In a font that varies or has no `glyf` table it stays where it is, unless it or its letter draws nothing.
@@ -149,7 +176,7 @@ static hb_bool_t glyph_box(hb_font_t *, void *data, hb_codepoint_t glyph, hb_gly
 }
 
 // `advances` is empty where nothing varies: HarfBuzz reads the font's own then.
-extern "C" hb_font_t *glyph_font_measured(hb_font_t *font, const int32_t *advances, unsigned count) {
+CALLED_FROM_BLOOD hb_font_t *glyph_font_measured(hb_font_t *font, const int32_t *advances, unsigned count) {
   glyph_measures *m = (glyph_measures *) malloc(sizeof(glyph_measures) + (size_t) count * sizeof(int32_t));
   if (!m) return hb_font_reference(font);
   hb_face_t *face = hb_font_get_face(font);
@@ -192,7 +219,7 @@ struct glyph_thread_buf {
 
 static thread_local glyph_thread_buf glyph_tls_buf;
 
-extern "C" uint32_t glyph_shape_into(
+CALLED_FROM_BLOOD uint32_t glyph_shape_into(
     hb_font_t *font, const char *text, int32_t len, uint32_t flags,
     int32_t rtl, uint32_t script, int32_t equal_digits, int32_t alone,
     glyph_run_out *out, uint32_t cap) {
@@ -222,7 +249,7 @@ extern "C" uint32_t glyph_shape_into(
   return count;
 }
 
-extern "C" void glyph_copy_run(glyph_run_out *out, uint32_t cap) {
+CALLED_FROM_BLOOD void glyph_copy_run(glyph_run_out *out, uint32_t cap) {
   hb_buffer_t *buf = glyph_tls_buf.buf;
   if (!buf) return;
   unsigned count = 0;
