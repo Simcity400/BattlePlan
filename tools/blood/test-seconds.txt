@@ -179,16 +179,6 @@
 2.4 2.1 pkg/record/write/hours/hours_tests.blood every hour of the store reads back from the recording, with compactions and without, and in steps it is the same file
 1.5 1.6 pkg/record/write/long_tests.blood an epoch that grew far too long is cut, and reads as before
 7.5 16.5 pkg/record/write/long_tests.blood much that waits between two commits is written early and reads back
-5.3 6.4 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 0% of the pass
-4.0 6.6 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 10% of the pass
-3.4 6.8 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 20% of the pass
-2.9 6.9 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 30% of the pass
-3.5 8.3 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 40% of the pass
-3.5 8.2 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 50% of the pass
-3.5 8.5 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 60% of the pass
-3.5 6.6 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 70% of the pass
-3.7 8.1 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 80% of the pass
-3.1 7.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 90% of the pass
 1.6 2.2 pkg/recorder/after/after_tests.blood a packing that is stopped or broken off leaves the state before it
 4.2 5.4 pkg/recorder/after/after_tests.blood findings of a new version don't make a recording longer each time
 1.1 0.0 pkg/recorder/after/after_tests.blood the findings are in the recording before a step of a chart is made, and whoever starts the game meanwhile loses none
@@ -235,3 +225,6 @@
 1.8 1.8 pkg/tray/answers/answers_tests.blood shutdown lets a reply that fills the pipe finish before stopping its listener
 1.0 1.0 pkg/tray/answers/native_tests.blood a start is done with the first hour, and says why it failed
 3.2 3.0 pkg/window/changes/changes_tests.blood a folder watched alone tells nothing of what happens inside its folders
+9.0 17.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 0, 30, 60 and 90% of the pass
+7.0 13.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 10, 40 and 70% of the pass
+7.0 13.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 20, 50 and 80% of the pass
