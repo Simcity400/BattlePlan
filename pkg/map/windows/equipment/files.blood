@@ -11,6 +11,7 @@ pub struct DesignFiles {
     /// The lists of names of all kinds, for the cards of both designers.
     pub names: Result<content.texts.division_names.Database, str>
     naval_roles: Result<Vec<str>, str>
+    ship_plans: Result<Vec<ShipPlans>, str>
     groups: Result<content.names.equipment.groups.Groups, str>
     /// For the ships' hovers of each kind of sea, and the divisions' of each kind of ground.
     pub terrain: Result<content.script.terrain.TerrainDefinitions, str>
@@ -40,6 +41,7 @@ pub fn DesignFiles.read(layers: content.layers.Layers, rules: Result<view conten
     DesignFiles {
         resources: match move resources { .Ok(own) => .Ok(own.0), .Err(failure) => .Err(failure.why.clone()) }
         ship_names, ship_groups, names: lists, naval_roles: told_failure(try read_naval_roles(layers))
+        ship_plans: told_failure(try ship_plans(layers))
         groups: told_failure(move groups), terrain: told_failure(move terrain), module_costs, upgrade_costs
         withheld: layers.unsure(["common/units/equipment"]), sub_units: layers.unsure(["common/units"]), terrain_rules: layers.unsure(["common/terrain"])
         changed: layers.name_doubts().catalogue(["common/doctrines", "common/technologies"])

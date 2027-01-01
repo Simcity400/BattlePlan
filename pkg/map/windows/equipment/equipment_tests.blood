@@ -345,7 +345,7 @@ test "the automatic flag edits this design while Auto Design and Auto Upgrade on
         let given = map.gui.files.Given.of(bench.interface, texts, art)
         let form = map.windows.host.Form.new()
         form.begin(given, "w", map.windows.host.WindowView {})
-        write_automatic(mut form, texts, .Some(.Ok(true)), .Some(false), Edit.default())
+        write_automatic(mut form, texts, .Ok(true), .Some(.Ok(true)), .Some(false), Edit.default())
         let _ = form.finish(given)?
         let .Some(shown) = form.composition() else { assert false; return }
         for (name, title) in [("auto_button", "Draw"), ("auto_upgrade_button", "Raise"), ("auto_upgraded_checkbox_button", "Keep raising")] {
@@ -362,6 +362,20 @@ test "the automatic flag edits this design while Auto Design and Auto Upgrade on
             if name == "auto_button" {
                 assert button.hover is .Some(own) && own.body == .Some("Description") && own.detail is .None && own.later == .Some("Later\n\nHere\nReplace")
             }
+        }
+        let disabled: Vec<Result<bool, str>> = [.Ok(false), .Err("Missing country condition")]
+        for answer in disabled {
+            form.begin(given, "w", map.windows.host.WindowView {})
+            write_automatic(mut form, texts, answer, .Some(.Ok(true)), .Some(false), Edit.default())
+            let _ = form.finish(given)?
+            let .Some(panel) = form.composition() else { assert false; return }
+            let .Some(at) = std.slice.find_index(panel.regions, { own => own.path.ends_with("auto_button") }) else { assert false; return }
+            let gear = panel.regions[at]
+            assert gear.is_disabled && gear.press is .None
+            let .Some(hover) = gear.hover else { assert false; return }
+            assert hover.title == "Draw"
+            if answer is .Err(why) { assert hover.missing == [why.clone()] }
+            else { assert hover.missing.is_empty() }
         }
     }
 }

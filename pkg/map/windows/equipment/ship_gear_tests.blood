@@ -1,0 +1,85 @@
+namespace map.windows.equipment
+
+test "ship plans use the recorded layer and the country's actual module choices" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-ship-plans")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let modules = "equipment_modules = {
+            old = { category = guns forbid_module_categories = { lights } }
+            new_gun = { category = guns parent = old }
+            spare = { category = guns }
+            refit = { category = guns can_convert_from = { module = old } }
+            lamp = { category = lights }
+        }"
+        let hulls = "equipments = { hull = {
+            is_archetype = yes type = armor
+            module_slots = { bow = { required = yes allowed_module_categories = { guns lights } } }
+        } }"
+        let plans = "patrol = {
+            category = naval roles = { watch } available_for = { ONE TWO } blocked_for = { TWO }
+            light = {
+                design_team = Works
+                priority = { factor = 0 }
+                requirements = { module = guns }
+                target_variant = { type = hull modules = { bow = { any_of = { guns } } } }
+            }
+        }"
+        let mount = content.script.sample_mount(folder.path(), [
+            ("common/units/equipment/modules/test.txt", modules), ("common/units/equipment/test.txt", hulls)
+            ("common/ai_equipment/test.txt", plans)
+        ])?
+        defer content.script.close_sample(move mount)
+        let database = content.names.equipment.read(mount.layers(), content.script.sample_names())?
+        database.complete()?
+        let .Some(at) = database.get("hull") else { assert false; return }
+        let groups = ship_plans(mount.layers())?
+        assert groups.len() == 1 && groups[0].plans.len() == 1
+        assert groups[0].admits("one")? && !groups[0].admits("two")? && !groups[0].admits("three")?
+        assert (try groups[0].admits("")) is .Err(_)
+        let current = Fitting { equipment: at, slots: [("bow", .Some("old"))], now: .Some([]) }
+        let plan: view ShipPlan = groups[0].plans[0]
+        assert plan.requirements_met(database, current)
+        assert plan.score(database, current, 20_000)? == SCALE
+        let scored = [ScoredShip { group: 0, index: 0, target: at, score: SCALE }]
+        let sure = content.layers.reach.Catalogue.default()
+        let known: Vec<str> = ["old", "new_gun"]
+        let fit = ShipFit { database, current, unlocked: known, withheld: sure }
+        let categories = database.category(database.equipment[at])
+        assert fit.result(groups, scored, categories, { _, _ => .Some(true) })? == .Changed
+        assert fit.result(groups, scored, categories, { _, _ => .Some(false) })? == .NoFit
+        assert (try fit.result(groups, scored, categories, { _, _ => .None })) is .Err(_)
+        let upgraded = Fitting { equipment: at, slots: [("bow", .Some("new_gun"))], now: .Some([]) }
+        assert ShipFit { current: upgraded, ..fit }.result(groups, scored, categories, { _, _ => .Some(true) })? == .Same(.Some("works"))
+        let old: Vec<str> = ["old"]
+        assert ShipFit { unlocked: old, ..fit }.result(groups, scored, categories, { _, _ => .Some(true) })? == .Same(.Some("works"))
+        let none: Vec<str> = []
+        assert ShipFit { unlocked: none, ..fit }.result(groups, scored, 0, { _, _ => .Some(true) })? == .NoFit
+        assert matches_target(database, [ModuleTarget { name: "old", operator: .Greater }], .Some("new_gun"))
+        assert !matches_target(database, [ModuleTarget { name: "old", operator: .Greater }], .Some("old"))
+        let light = ShipPlan { slots: [("bow", [ModuleTarget { name: "lamp", operator: .Equals }])], ..ShipPlan.default() }
+        let lamps: Vec<str> = ["lamp"]
+        let lighting = ShipFit { unlocked: lamps, ..fit }
+        assert lighting.apply_plan(light)?.slots[0].1 is .None
+        assert ShipFit { current: upgraded, ..lighting }.apply_plan(light)?.slots[0].1 == .Some("lamp")
+        let fill = ShipPlan {
+            slots: [("bow", [ModuleTarget { name: "empty", operator: .Greater }])]
+            allowed: ["spare", "refit", "new_gun"], ..ShipPlan.default()
+        }
+        let choices: Vec<str> = ["spare", "refit"]
+        assert ShipFit { unlocked: choices, ..fit }.apply_plan(fill)?.slots[0].1 == .Some("refit")
+        choices.push("new_gun")
+        assert ShipFit { unlocked: choices, ..fit }.apply_plan(fill)?.slots[0].1 == .Some("new_gun")
+    }
+}
+
+test "ship roles admit three quarters of the best score, with the floor capped by that best" {
+    let groups = [ShipPlans { roles: ["scout"], ..ShipPlans.default() }, ShipPlans { roles: ["escort"], ..ShipPlans.default() }]
+    let a = ScoredShip { group: 0, index: 0, target: 0, score: 75_000 }
+    let b = ScoredShip { group: 1, index: 0, target: 0, score: SCALE }
+    assert ranked_roles(groups, [a, b]) == [("escort", SCALE), ("scout", 75_000)]
+    a.score = 74_999
+    assert ranked_roles(groups, [a, b]) == [("escort", SCALE)]
+    a.score = 32_000
+    b.score = 31_999
+    assert ranked_roles(groups, [a, b]) == [("scout", 32_000)]
+}

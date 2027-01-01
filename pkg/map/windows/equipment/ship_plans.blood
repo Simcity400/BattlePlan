@@ -1,0 +1,111 @@
+/// The naval part of the game's AI equipment database. Priority and match_value
+/// concern production. The designer compares the actual fit of the modules.
+namespace map.windows.equipment
+
+@derive(Default)
+struct ShipPlans {
+    available: Vec<str>
+    blocked: Vec<str>
+    roles: Vec<str>
+    plans: Vec<ShipPlan>
+}
+
+@derive(Default)
+struct ShipPlan {
+    hull: str
+    company: Option<str>
+    enable: Vec<content.parser.Item>
+    slots: Vec<(str, Vec<ModuleTarget>)>
+    requirements: Vec<Vec<ModuleTarget>>
+    allowed: Vec<str>
+    unsupported: Option<str>
+}
+
+struct ModuleTarget { operator: content.parser.Operator, name: str }
+
+fn ship_plans(layers: content.layers.Layers) -> Vec<ShipPlans> needs { content.Reading } fails { content.Failure } {
+    let folder = "common/ai_equipment"
+    layers.unsure([folder.clone()]).whole() catch { content.Refused { why } => fail content.Failure.content(why) }
+    let groups: Vec<ShipPlans> = []
+    for path in layers.directory_files(folder, ".txt")? {
+        let file = content.parser.parse(layers.read_uncovered(path)?)?
+        add_ship_plans(mut groups, file.items)?
+    }
+    groups
+}
+
+fn add_ship_plans(mut groups: Vec<ShipPlans>, items: [content.parser.Item]) fails { content.Failure } {
+    for group in items {
+        let .Some(fields) = group.value.items() else { continue }
+        if !std.slice.any(fields, { field => field.keyword_is("category") && field.value_keyword() == .Some("naval") }) { continue }
+        let own = ShipPlans.default()
+        for field in fields {
+            if field.keyword_is("category") || field.keyword_is("priority") { continue }
+            let parts = plan_block(field)?
+            if field.keyword_is("available_for") { own.available = plan_names(parts)? }
+            else if field.keyword_is("blocked_for") { own.blocked = plan_names(parts)? }
+            else if field.keyword_is("roles") { own.roles = plan_names(parts)? }
+            else { own.plans.push(ship_plan(parts)?) }
+        }
+        if !own.roles.is_empty() { groups.push(own) }
+    }
+}
+
+priv fn plan_key(item: content.parser.Item) -> str fails { content.Failure } {
+    let key = item.key_str() catch { error => fail content.Failure.content("AI equipment key: ${error.why()}") }
+    std.text.ascii_lower_str(key)
+}
+
+priv fn plan_name(item: content.parser.Item) -> str fails { content.Failure } {
+    let name = item.value.read_str() catch { error => fail content.Failure.content("AI equipment name: ${error.why()}") }
+    std.text.ascii_lower_str(name)
+}
+
+priv fn plan_block(item: content.parser.Item) -> [content.parser.Item] from { item } fails { content.Failure } {
+    let .Some(fields) = item.value.items() else { fail content.Failure.content("AI equipment: expected a block at ${plan_key(item)?}") }
+    fields
+}
+
+priv fn plan_names(fields: [content.parser.Item]) -> Vec<str> fails { content.Failure } {
+    let names: Vec<str> = []
+    for field in fields { names.push(plan_name(field)?) }
+    names
+}
+
+priv fn ship_plan(fields: [content.parser.Item]) -> ShipPlan fails { content.Failure } {
+    let plan = ShipPlan.default()
+    for field in fields {
+        match plan_key(field)? {
+            "enable" => { plan.enable = plan_block(field)?.to_vec() }
+            "design_team" => { plan.company = .Some(plan_name(field)?) }
+            "allowed_modules" => { plan.allowed = plan_names(plan_block(field)?)? }
+            "requirements" => for need in plan_block(field)? { plan.requirements.push(targets(need)?) }
+            "target_variant" => for part in plan_block(field)? {
+                match plan_key(part)? {
+                    "type" => { plan.hull = plan_name(part)? }
+                    "modules" => for slot in plan_block(part)? { plan.slots.push((plan_key(slot)?, targets(slot)?)) }
+                    "match_value" => ()
+                    key => { plan.unsupported = .Some("AI equipment target_variant: $key") }
+                }
+            }
+            "priority" | "history" | "role_icon_index" | "name" | "visible" => ()
+            key => { plan.unsupported = .Some("AI equipment design: $key") }
+        }
+    }
+    plan
+}
+
+priv fn targets(item: content.parser.Item) -> Vec<ModuleTarget> fails { content.Failure } {
+    let .Some(fields) = item.value.items() else { return [ModuleTarget { operator: item.operator, name: plan_name(item)? }] }
+    let out: Vec<ModuleTarget> = []
+    for field in fields {
+        match plan_key(field)? {
+            "module" => out.push(ModuleTarget { operator: field.operator, name: plan_name(field)? })
+            "any_of" => for name in plan_names(plan_block(field)?)? { out.push(ModuleTarget { operator: .Equals, name: name.clone() }) }
+            // The refit strategy's relation to the old module is not a match or a fitting rule.
+            "upgrade" => ()
+            key => fail content.Failure.content("AI equipment module rule: $key")
+        }
+    }
+    out
+}
