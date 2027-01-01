@@ -129,17 +129,9 @@ fn arrived(bench: Bench, slot: map.view.HourSlot, mut parts: map.world.Parts, mu
         }
         parts.sprites[0].arrive(move read, mut notes)
     }
-    let is_first = parts.land_counters[0].types_picture is .None
     let asked = parts.land_counters[0].take_asked()
-    if !is_first && asked.is_empty() { return any }
+    if asked.is_empty() { return any }
     let read = asked.read(bench.basis, parts.sprites[0], card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    let uploads = map.base.Uploads.new(card)
-    let refused: Option<str> = .None
-    parts.land_counters[0].arrive(move read, card, mut uploads, mut parts.sprites[0].art) catch {
-        content.Failure { why, .. } => refused = .Some(why)
-        wgpu.CardFault { why, .. } => refused = .Some(why)
-    }
-    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    if refused is .Some(why) { fail Broken { why: why.clone() } }
+    parts.land_counters[0].arrive(move read, mut parts.sprites[0].art)
     true
 }

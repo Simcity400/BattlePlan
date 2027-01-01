@@ -1093,7 +1093,7 @@ priv fn StackRoom.kind_name(room: StackRoom, ground: Ground, paints: Paints, own
     let nato = paints.settings.nato
     if own.is_hidden { return map.base.no_intel_icon(nato).sprite }
     let lead = room.lead_of(own)
-    let types: view map.base.TypeAtlas = paints.part.types
+    let types: view map.base.TypeIcons = paints.part.types
     if own.kind == .Gun { return if ground.guns is .Some(guns) { map.base.type_icon(guns.name_of(guns.guns[lead.at.to_u64()]), -1, nato, { name => types.declares(name) }).sprite } else { "" } }
     let .Some(counters) = ground.counters else { return "" }
     let .Some(plain) = lead.alternate_look else { return "" }
@@ -1262,6 +1262,8 @@ priv fn StackWindows.paint(
         let version = Mixed { own: own.version }
         version.add_two(opacity.to_bits(), if portrait is .Some(sheet) { sheet.picture.at } else { MISSING })
         version.add(if own.is_coarse { flags[1] } else { flags[0] })
+        // A counter that was painted before its kind was there is painted once more when it comes.
+        version.add(if !own.is_coarse && own.kind_shown is .Some(pick) && pick.cell is .Some(cell) && paints.part.kind_picture(cell) is .Some((picture, _)) { picture.at.to_u64() } else { MISSING.to_u64() })
         let is_lit = false
         let touched = windows.room.touch_of(sight, own)
         if touched is .Some(touch) { is_lit = windows.light(sight, files, own, touch, opacity, mut version, mut walk) }

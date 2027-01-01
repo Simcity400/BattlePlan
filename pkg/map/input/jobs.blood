@@ -252,7 +252,7 @@ pub linear struct MapDone {
     passes: Vec<map.view.PassSet>
     targets: Vec<map.view.Targets>
     sprites: Vec<map.gui.sprites.SpriteArrival>
-    portraits: Vec<map.gui.sprites.ShelfDelivery>
+    portraits: Vec<map.counters.land.PortraitsRead>
 }
 enum JobTold {
     Click(map.input.clicks.ClickTold)
@@ -826,7 +826,7 @@ pub fn MapDone.arrive(move done: MapDone, mut parts: map.world.Parts, mut card: 
     arrive_all(move sprites, move portraits, mut parts, mut card)?
     for own in not_done { if own.lost { fail wgpu.CardFault { why: own.why.clone(), lost: true } } }
 }
-fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: Vec<map.gui.sprites.ShelfDelivery>, mut parts: map.world.Parts, mut card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: Vec<map.counters.land.PortraitsRead>, mut parts: map.world.Parts, mut card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     if parts.sprites.is_empty() {
         sprites.drain_with { move own => discard_sprites(move own) }
         for own in portraits { own.discard() }
@@ -853,13 +853,7 @@ fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: 
             own.discard()
             continue
         }
-        let uploads = map.base.Uploads.new(card)
-        parts.land_counters[0].arrive(move own, card, mut uploads, mut parts.sprites[0].art) catch {
-            content.Failure { cause, why } => { broken = .Some(content.Failure { cause, why }) }
-            wgpu.CardFault { why, lost } => { fault = .Some(wgpu.CardFault { why, lost }) }
-        }
-        let sent = try uploads.send(mut card)
-        if sent is .Err(why) { fault = .Some(why.clone()) }
+        parts.land_counters[0].arrive(move own, mut parts.sprites[0].art)
     }
     if broken is .Some(why) { fail why.clone() }
     if fault is .Some(why) { fail why.clone() }
@@ -868,9 +862,8 @@ fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: 
 /// is missing. Not while the one before it has not arrived (`still_waits`). A look at each name that was ever shown.
 pub fn still_job(mut parts: map.world.Parts) -> Option<MapJob> {
     if parts.sprites.is_empty() || parts.land_counters.is_empty() { return .None }
-    let is_first = parts.land_counters[0].types_picture is .None
     let asked = parts.land_counters[0].take_asked()
-    if !is_first && !asked.shelf.is_waiting() { return .None }
+    if asked.is_empty() { return .None }
     .Some(MapJob { lane: .Making, ticket: std.perf.now_ns(), what: .Portraits(move asked) })
 }
 /// Whether somebody looks for a flag or a sprite that the still map doesn't have.
