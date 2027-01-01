@@ -111,17 +111,23 @@ priv fn empty_answer(hour: i32, figures: u64) -> facts.kit.Answer {
     facts.kit.Answer.new(record.file.RunHour { run: 0, hour }, decimals)
 }
 
-priv fn retained_land(run: u32, hour: i32, ended: i32, delayed: bool = false) -> LandBattles {
+/// `beside`: the log names one of other countries before it, which ended in the same place and hour.
+priv fn retained_land(run: u32, hour: i32, ended: i32, delayed: bool = false, beside: bool = false) -> LandBattles {
     let held = battle_tables(BattleScene { hour, is_on: false }, false)
     let pool = held.len()
     let id = COMBAT
-    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLES.field("date"), facts.kit.COMBAT_LOG_BATTLES.field("province")], .Complete, [(facts.kit.key(0, id), [count(ended.to_i64()), count(300)])]))
+    let (named, countries) = ([], [])
+    for (number, attacker) in [(id - 1, 3i64), (id, 1)] {
+        if number != id && !beside { continue }
+        named.push((facts.kit.key(0, number), [count(ended.to_i64()), count(300)]))
+        countries.push((facts.kit.key(0, number << 40), [count(attacker)]))
+        countries.push((facts.kit.key(0, (number << 40) | (1u64 << 32)), [count(2)]))
+    }
+    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLES.field("date"), facts.kit.COMBAT_LOG_BATTLES.field("province")], .Complete, named))
     held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLE_SIDES.field("manpower")], .Complete, [
         (facts.kit.key(0, id << 8), [count(57)]), (facts.kit.key(0, (id << 8) | 1), [count(42)])
     ]))
-    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLE_COUNTRIES.field("country")], .Complete, [
-        (facts.kit.key(0, id << 40), [count(1)]), (facts.kit.key(0, (id << 40) | (1u64 << 32)), [count(2)])
-    ]))
+    held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLE_COUNTRIES.field("country")], .Complete, countries))
     held.push(facts.kit.made_table([facts.kit.COMBAT_LOG_BATTLE_EQUIPMENT.field("variant"), facts.kit.COMBAT_LOG_BATTLE_EQUIPMENT.field("amount_raw")], .Complete, [
         (facts.kit.key(0, id << 48), [count(RIFLES.to_i64()), count(300_000)])
     ]))
@@ -172,6 +178,32 @@ test "a retained land result is counted once across loads without borrowing the 
         let answer = empty_answer(1030, 9)
         let _ = put_battle(all, [0], all_of_row(earlier.log, 0, 0), mut answer)
         assert answer.figures[0].units[0] == 980 && battle_of(answer, 0) is .None
+    }
+}
+
+test "what the log tells once more behind a load is known by its countries, also where the run before saw its end an hour later, in the whole list as in the part of a country" {
+    // The run before saw 5 fight 6 until hour 980. The log of the next one names that battle, and before it one of 8 against 6 that ended in the same place and hour and that nobody saw.
+    for (told, fresh) in [(980, 1u64), (979, 1), (978, 2), (981, 2)] {
+        let before = battles_in(0, [BattleScene { hour: 975 }, BattleScene { hour: 980, is_on: false, won: 1 }], 1030)
+        let behind = retained_land(1, 1050, told, false, true)
+        let bytes = std.bytes.Bytes.new()
+        facts.sweep.Whose.pack(behind, mut bytes)?
+        let at: u64 = 0
+        let packed: LandBattles = facts.sweep.Whose.unpack(bytes.view_of(), mut at)?
+        assert packed.battles == behind.battles
+        provide { facts.kit.Plain(.Ok(12)) } {
+            let all: Vec<facts.all.Found> = [run_with(0, before), run_with(1, behind)]
+            all[0].battle_join = joined_battles(all, 0, 975, .None)
+            let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 975, last: 1030, ends: true }, seam: facts.kit.Seam { first: 1050, last: 1030, handed: 1030 }, shown: 1030 }
+            let .Some(join) = joined_battles(all, 1, 1050, .Some(way)) else { assert false; return }
+            assert join.log.born.len() == fresh
+            assert join.log.chosen.any({ own => own.value == 8 }) && join.log.chosen.any({ own => own.value == 5 }) == (fresh == 2)
+            // Somebody who fought in neither counts as many of them as the whole list does.
+            if fresh == 2 { continue }
+            let part = told_about(before, behind, 1030, [])
+            part[0].battle_join = joined_battles(part, 0, 975, .None)
+            assert joined_battles(part, 1, 1050, .Some(way)) is .Some(few) && few.log.born.len() == fresh
+        }
     }
 }
 
