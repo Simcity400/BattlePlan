@@ -57,7 +57,7 @@ priv fn jobs_of(step: map.world.Step) -> Vec<PassJob> {
     match step {
         .Ground => [PassJob.Ground]
         .Trees => [PassJob.Trees]
-        .Weather => [PassJob.Weather, PassJob.Colours]
+        .Weather => [PassJob.Weather]
         .Borders => [PassJob.Borders]
         .Rivers => [PassJob.Rivers]
         .Rails => [PassJob.Rails, PassJob.Models(.Bridges)]
@@ -71,12 +71,13 @@ priv fn jobs_of(step: map.world.Step) -> Vec<PassJob> {
         .Snow => [PassJob.Snow]
         .Fills => [PassJob.Fills]
         .Intel => [PassJob.Fog]
+        .Kept => [PassJob.Colours]
         _ => []
     }
 }
 
-/// The parts that are there and need passes: for whoever opens a view and has the driver make them before.
-pub fn steps_with_passes(world: map.world.World) -> Vec<map.world.Step> { [map.world.Step.of(at) for at in 0..map.world.STEPS if has_passes(map.world.Step.of(at)) && world.parts.holds(map.world.Step.of(at))] }
+/// The parts that are there and need passes: for whoever opens a view and has the driver make them before. Kept land is not among them, for the first picture would wait for it: a view that is there asks for it (`View.lacks`).
+pub fn steps_with_passes(world: map.world.World) -> Vec<map.world.Step> { [map.world.Step.of(at) for at in 0..map.world.STEPS if map.world.Step.of(at) != .Kept && has_passes(map.world.Step.of(at)) && world.parts.holds(map.world.Step.of(at))] }
 /// Whether a view needs passes for a part, and whether they are others in another quality.
 fn has_passes(step: map.world.Step) -> bool { !jobs_of(step).is_empty() }
 fn follows_quality(step: map.world.Step) -> bool { has_passes(step) && !(step is .Snow | .Fills | .Intel) }
