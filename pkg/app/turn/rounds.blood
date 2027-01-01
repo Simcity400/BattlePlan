@@ -1198,7 +1198,11 @@ fn App.awaits_map_click(a: App, picture: bool = false) -> bool { !a.own.maps.liv
 fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving() && !a.own.windows.is_playing() && !a.own.windows.waiting_for(false).is_empty() }
 /// Under a hand that pulls the memory stays as it is and nobody fills it: behind each step every hour is read once more, and the ground would have to come from the file for the thread that draws. Both go on once the hand rests and all of its
 /// hour is there.
-priv fn App.has_ground_alone(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].has_ground_alone() }
+priv fn App.has_ground_alone(a: App) -> bool {
+    !a.own.maps.live.is_empty() && a.own.maps.live[0].has_ground_alone() && awaits_figures(a.state.playback() is .Scrubbing(_), a.is_hour_moving(), a.lacks_shown_hour())
+}
+/// Whether the rest of an hour whose ground stands alone is still to come: under the hand, and behind it as long as time stands at that very hour. Whoever presses Play before never gets it, and the hours of the play need the memory of their session and its steps: if both waited for that rest, the map would stand while time goes on.
+fn awaits_figures(is_pulled: bool, is_moving: bool, lacks_hour: bool) -> bool { is_pulled || !is_moving && !lacks_hour }
 /// Whether the memories change places. Not under a hand that pulls over a border: the one that comes would have nothing of what is shown, and the map would stand until the hand rests.
 /// Nor while the hour to which somebody has gone is on its way to the screen: it would be thrown away and made once more behind it. The picture waits for the memories only where nobody has gone anywhere (`HourSlot.goal_for`), as at the end of a play, so the two never
 /// wait for each other.

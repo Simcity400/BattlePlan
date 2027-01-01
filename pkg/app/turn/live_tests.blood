@@ -612,6 +612,9 @@ test "the hours of the recording are read behind the first whole picture, but no
     assert may_begin_hours(.Past(0), true, false, false)
     assert !may_begin_hours(.Step(.Ahead), true, false, false) && !may_begin_hours(.Step(.Runs), true, false, false) && !may_begin_hours(.Step(.Columns), true, false, false) && !may_begin_hours(.Step(.Open), true, false, false)
     assert may_begin_hours(.Step(.Ahead), true, false, true) && may_begin_hours(.Step(.Columns), true, false, true)
+    // Behind a drag the memories and their steps wait for the rest of the hour: under the hand, and at rest at that hour. Nobody brings it once time plays, or where the hour on the screen is not the hand's.
+    assert awaits_figures(true, true, false) && awaits_figures(true, true, true) && awaits_figures(false, false, false)
+    assert !awaits_figures(false, true, false) && !awaits_figures(false, true, true) && !awaits_figures(false, false, true)
     // What a play may need later waits for the whole map and the whole page, without an end.
     assert has_all_seen(.Some(whole), false) && !has_all_seen(.Some(whole), true) && !has_all_seen(.Some(seen), false) && !has_all_seen(.None, false)
     assert should_stop_passing(true, false) && !should_stop_passing(true, true) && !should_stop_passing(false, false) && !should_stop_passing(false, true)
