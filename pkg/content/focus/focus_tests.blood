@@ -38,6 +38,51 @@ test "a focus has its texts, its cost and its picture; a later file takes the pl
     }
 }
 
+test "whoever wants names, picture and cost alone gets the same, whatever stands in the rest of a file" {
+    let words = content.script.sample_words()
+    for text in [
+        "focus_tree = { country = { factor = 1 modifier = { add = 2 tag = GER } } focus = { id = one icon = GFX_a cost = 5 prerequisite = { focus = two } ai_will_do = { factor = 1 modifier = { factor = 2 always = yes } } completion_reward = { add_political_power = 5 } } focus = { id = two text = other } }"
+        // A slip of the author changes what follows.
+        "focus_tree = { focus = { id = one available = yes icon = GFX_a completion_reward = 3 cost = 5 } focus = { id = two icon = { GFX_b = { always = yes } } } }"
+        "focus_tree = { focus = { id = one ai_will_do = 1 icon = GFX_a } focus = { id = two } } shared_focus = { id = three bypass = { always = yes } } } icon = GFX_c }"
+        "focus_tree = { focus = { id = one completion_reward = { if = { limit = { always = yes } add_political_power = 5 } icon = GFX_a } focus = { id = two cost = 1 } }"
+        "focus_tree = { initial_show_position = { focus = one } shortcut = { name = a target = one trigger = { always = yes } } inlay_window = { id = a position = { x = 1 y = 2 } } focus = { id = one offset = { x = 1 trigger = { always = yes } } search_filters = { A B } } }"
+        "focus_tree = { focus = { icon = GFX_a completion_reward = { } } }"
+    ] {
+        let whole = try parse_for(words, text, .National, content.script.sample_names(), false)
+        let some = try parse_for(words, text, .National, content.script.sample_names(), true)
+        match move whole {
+            .Ok(told) => assert some is .Ok(own) && own.0 == told.0 && own.1 == told.1
+            .Err(unread) => assert some is .Err(own) && own.kind == unread.kind && own.why == unread.why
+        }
+    }
+}
+
+test "the focus files are read once: the next start makes nothing, and a file that has changed is read again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-focus-kept")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        for (icon, is_made) in [("GFX_one", true), ("GFX_one", false), ("GFX_another", true), ("GFX_another", false)] {
+            let (shown, made) = kept_icon(folder.path().replace("\\", "/"), icon)?
+            assert shown == icon && made.any({ name => name == "focuses" }) == is_made
+        }
+    }
+}
+priv fn kept_icon(root: str, icon: str) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure, content.Refused, content.parser.Gap, std.sys.IoError } {
+    let mount = content.script.sample_mount(root, [("common/national_focus/a.txt", "focus_tree = { focus = { id = one icon = $icon completion_reward = { add_political_power = 5 } } }")])?
+    defer content.script.close_sample(move mount)
+    mount.words.identity = [7u8; 32]
+    mount.keep_in("$root/cache", "test")
+    let _ = mount.layers().kept("names", "1", { _ => .Ok(1i32) })?
+    let all = kept_static(mount.layers(), .National, content.script.sample_names())?
+    let .Some(own) = all.get("one")? else { fail content.Refused { why: "no focus" } }
+    let shown = if own.icon is .Chosen(.Some(name)) { name.clone() } else { "" }
+    let made = mount.made()
+    let faults = mount.keep_made()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    (shown, made)
+}
+
 test "the last cost that is a number counts" {
     let words = content.script.Vocabulary.none()
     for (text, cost) in [("cost = 10", Option<f64>.Some(10.0)), ("cost = 10 cost = 2.5", .Some(2.5)), ("cost = 10 cost = x", .Some(10.0)), ("cost = 10 cost = -1", .None), ("", .None)] {

@@ -74,8 +74,8 @@ fn read_part(given: Given, part: facts.kit.ContentPart) -> Piece needs { Reading
         .Events => given.read_events()
         .AceEvents => match given.listed("air ace on_actions", { names => try content.events.on_actions.AceEvents.load(layers, names) }) { .Ok(own) => .AceEvents(Box.new(own)), .Err(why) => .Refused(why) }
         .Decisions => match given.listed("decisions", { names => try content.politics.decisions.kept_stripped(layers, names) }) { .Ok(own) => .Decisions(Box.new(own)), .Err(why) => .Refused(why) }
-        .Focuses => match given.listed("national focuses", { names => try content.focus.read_static(layers, .National, names) }) { .Ok(own) => .Focuses(Box.new(own)), .Err(why) => .Refused(why) }
-        .ContinuousFocuses => match given.listed("continuous focuses", { names => try content.focus.read_static(layers, .Continuous, names) }) { .Ok(own) => .Focuses(Box.new(own)), .Err(why) => .Refused(why) }
+        .Focuses => match given.listed("national focuses", { names => try content.focus.kept_static(layers, .National, names) }) { .Ok(own) => .Focuses(Box.new(own)), .Err(why) => .Refused(why) }
+        .ContinuousFocuses => match given.listed("continuous focuses", { names => try content.focus.kept_static(layers, .Continuous, names) }) { .Ok(own) => .Focuses(Box.new(own)), .Err(why) => .Refused(why) }
         .Technologies => given.read_technologies()
         .Doctrines => match given.named("The recording's doctrine definitions are unreadable", { products => try content.military.doctrines.read(layers, products.names, products.equipment) }) { .Ok(own) => .Doctrines(Box.new(own)), .Err(why) => .Refused(why) }
         .SpecialProjects => match given.listed("special project definitions", { names => try content.military.special_projects.Catalog.read(layers, names) }) { .Ok(own) => {
