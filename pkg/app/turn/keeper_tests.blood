@@ -209,6 +209,44 @@ test "live recording: the game's files stay open with what was read of them whil
         host.close()
     } }
 }
+test "the keeper opens none of the game's files while the map on the screen is read anew, hears meanwhile that nobody wants him, and opens them behind it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Unsafe, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), window.changes.Callbacks } { provide { std.sys.MemFs, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering } {
+        std.sys.Fs.write("r.battleplan", file)?
+        let (ask, stops) = (an_opening("r.battleplan"), Stops.new())
+        let campaign_ = campaign.open.Campaign.start(ask.opening, stops.recording)?
+        let begun = Begun { known: campaign_.known(), records: if campaign_.records() is .Some(own) { .Some(own.to_owned()) } else { .None }, line: .None }
+        campaign_.close()
+        let hand = campaign.open.Hand.open(begun.known, stops.recording)?
+        let host = app.simulator.host.Host.new()
+        provide { app.simulator.host.Through(host) } {
+            let opened: Vec<bool> = []
+            for is_read in [true, false] {
+                let keeping = Keeping { memory: content.layers.Memory.new(), places: ask.places.clone(), waiting: [], next: [] }
+                let (inbox, orders, works) = (Inbox.new(), std.sync.Channel.unbounded<KeeperWork>(), std.sync.Channel.unbounded<campaign.making.Work>())
+                let lists = LaneLists.new()
+                let (store, artwork, held) = (shade.Store.open(.None), shade.Artwork.open(Option<wgpu.Card>.None), Vec.new_linear<HeldFiles>())
+                inbox.tell_anew(true)
+                if !is_read { inbox.tell_anew(false) }
+                // The files stay open behind this order.
+                let _ = orders.send(.State(begun.clone()))
+                keep_with(ask, begun, hand.recording, mut held, mut keeping, stops, works, orders, lists, Shades { store, artwork }, host, inbox)
+                assert keeping.next.len() == 1
+                opened.push(!held.is_empty())
+                for own in move held { own.close() }
+                lists.close()
+                artwork.close()
+                store.close()
+                works.close_drain { move left => left.discard() }
+                orders.release()
+                inbox.close()
+            }
+            assert opened == [false, true]
+        }
+        hand.close()
+        host.close()
+    } }
+}
 /// A made game with a mod that is another one since it was recorded: what the recording says of it, the pack that it carries, and where it lies.
 fn a_changed_game(root: str) -> (record.identity.Identity, Vec<u8>, content.layers.ResolveOptions) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
     let (identity, bytes, places) = a_made_game(root)?
