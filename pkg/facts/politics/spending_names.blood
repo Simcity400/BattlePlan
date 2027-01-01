@@ -5,7 +5,7 @@
 namespace facts.politics
 
 /// Who or what an item is about, as the recording had it when it was charged first. `how`: 0 nothing was looked up, 1 `text` is the key of
-/// a text of the game, 2 the same with the word `with` in it, 3 `text` is the name itself, 4 it is not known, for `text`, 5 a person without a
+/// a text of the game, 2 the same with the word `with` in it, 3 `text` is what the game keeps as an organisation's name, 4 it is not known, for `text`, 5 a person without a
 /// name, for `text`. `text`, `with`: places in `Spending.texts`.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundSaid { pub how: u8, pub text: u32, pub with: u32 }
@@ -28,7 +28,7 @@ const MODIFIER_WORD: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("arg
 const SPENT_NAMES: [facts.kit.Field; 11] = [ORGANISATION_TOKEN, ORGANISATION_NAME, MODIFIER_KEY, MODIFIER_WORD, CHARACTER_TOKEN, CHARACTER_WORD, COSMETIC, NAME_TAG, ORIGINAL_TAG, IS_RULING, PARTY_TOKEN]
 /// The definition of what a daily cost pays for.
 priv const COST_DEFINITION: u64 = 0x26
-priv const ORGANISATION_OBJECT: u8 = 5
+const ORGANISATION_OBJECT: u8 = 5
 priv const JOIN_WAR: u16 = 10
 priv const WAR_JUSTIFICATION: u16 = 9
 priv const DIPLOMACY_CAUSE: u16 = 8
@@ -231,12 +231,14 @@ priv fn kind_text(word: str, slot: u32, item: Option<FoundItem>) -> value.Value<
 }
 
 priv fn Spending.text(found: Spending, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }
-priv fn Spending.said_text(found: Spending, said: FoundSaid, cause: u16) -> value.Value<value.Text> needs { facts.kit.Content } {
+fn Spending.said_text(found: Spending, item: FoundItem) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let (said, cause) = (item.subject, item.cause)
     let own = found.text(said.text)
+    // An organisation has the name that its country has for it. The game keeps the key of one that a script named, and the name itself of one that a player named.
+    if said.how == 3 || said.how == 1 && item.object_kind == ORGANISATION_OBJECT { return facts.kit.text_for(own, found.payer_tag(item), item.hour).0 }
     match said.how {
         1 => facts.kit.text_of(own)
         2 => facts.shared.text_with(own, [facts.rules.Fill { name: "ARG", with: .Text(found.text(said.with)) }])
-        3 => text_said(own, BLANK_WORDS)
         5 => text_in_part(if cause == ADVISOR || cause == ADVISOR_REMOVAL { "Unnamed Advisor" } else if cause == 17 || cause == 18 { "Unnamed Scientist" } else { "Unnamed Commander" }, own)
         _ => text_missing(own)
     }
@@ -262,7 +264,7 @@ priv fn Spending.item_text(found: Spending, item: FoundItem, currency: Currency)
     let word: Option<str> = if item.worded == 1 { .Some(found.text(item.token)) } else { .None }
     let unworded: str = if item.worded == 2 { found.text(item.token) } else { NOT_SAID_WHAT }
     let is_diplomatic = item.cause == DIPLOMACY_CAUSE
-    if item.subject.how != 0 && !is_diplomatic { return found.said_text(item.subject, item.cause) }
+    if item.subject.how != 0 && !is_diplomatic { return found.said_text(item) }
     if is_personal(item.cause) { return if word is .Some(own) { facts.kit.text_of(own) } else { text_missing(unworded) } }
     let target = found.target_text(item)
     if item.cause == WAR_JUSTIFICATION || item.cause == JOIN_WAR { return if target is .Some(whom) { whom.clone() } else { text_missing("Target country was not recorded") } }
@@ -288,12 +290,13 @@ priv fn Spending.diplomacy_text(found: Spending, item: FoundItem, word: Option<s
         for at in 0..key.len() { if key.byte(at) >= 0x80 { return text_missing("This diplomatic action's name could not be read from the recording") } }
         return facts.kit.text_of(std.text.ascii_upper_str(key))
     }
-    if item.subject.how != 0 { found.said_text(item.subject, item.cause) } else { text_missing("This diplomatic action is not one the recording names") }
+    if item.subject.how != 0 { found.said_text(item) } else { text_missing("This diplomatic action is not one the recording names") }
 }
+priv fn Spending.payer_tag(found: Spending, item: FoundItem) -> Option<str> { if found.looks[item.look.to_u64()].tag is .Some(place) { .Some(found.text(place)) } else { .None } }
 /// The name of what the game's files define: a focus, an idea, a trait, a decision. Nothing for any other cause.
 priv fn Spending.defined_text(found: Spending, item: FoundItem, token: str) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
     let look = found.looks[item.look.to_u64()]
-    let tag: Option<str> = if look.tag is .Some(place) { .Some(found.text(place)) } else { .None }
+    let tag = found.payer_tag(item)
     if item.cause == FOCUS_CAUSE {
         return .Some(match facts.kit.Content.focus(token) {
             .Ok(.Some(key)) => text_by_tag(key, tag, item.hour)
