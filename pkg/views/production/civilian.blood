@@ -52,7 +52,7 @@ fn civilian_spending(options: views.shared.Options, on: views.shared.Ground, for
                 let .Some(name) = text_of_name(building.part.name) else { continue }
                 building.part.title = .Some(if is_repair { "$name Repairs" } else { "$name Construction" })
                 let key = widget.breakdown.child_key(above.text, building.part.key.text).text.clone()
-                if options.drill.kept.opened.contains(key) { if projects_detail(projects, name, is_repair) is .Some(detail) { details.push((key.clone(), detail)) } }
+                if options.drill.kept.opened.contains(key) { details.push((key.clone(), projects_detail(projects, name, is_repair) ?? no_projects())) }
                 if has_projects { openable.push(key) }
             }
         }
@@ -208,6 +208,11 @@ fn projects_detail(listed: [ListedProject], building: str, repairs: bool) -> Opt
         rows.push(widget.breakdown.DetailRow { key: value.RowKey.of("${own.born}-${own.id}"), cells })
     }
     .Some(.Table(widget.breakdown.DetailTable { title: PROJECTS_LIST.clone(), columns: [widget.breakdown.DetailColumn { head: head.clone() } for head in heads], rows }))
+}
+/// What stands there when the log names none of a building that something was spent on.
+priv fn no_projects() -> widget.breakdown.Detail {
+    let row = widget.breakdown.DetailRow { key: value.RowKey.of("none"), cells: [.Words(words("No Projects"))] }
+    .Table(widget.breakdown.DetailTable { title: PROJECTS_LIST.clone(), columns: [widget.breakdown.DetailColumn { head: PROJECTS_LIST.clone() }], rows: [row] })
 }
 priv fn is_known_figure(cell: widget.breakdown.DetailCell) -> bool { if cell is .Figure(own) { !own.is_absent() } else { true } }
 /// The larger amount first, then the later start, then the later number. One that is not known comes last.

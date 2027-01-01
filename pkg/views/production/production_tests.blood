@@ -117,6 +117,8 @@ test "projects stand by what they took, and without a column for factories when 
     let .Some(.Table(table)) = projects_detail(listed, "Bunker", false) else { assert false; return }
     assert [row.key.text.clone() for row in table.rows] == ["20-2", "20-1"] && table.columns.len() == 5 && table.rows[0].cells.len() == 5 && table.rows[0].cells[1] == .Amount(amount(5))
     assert projects_detail(listed, "Bunker", true) is .None
+    // A building that was opened all the same says so.
+    assert no_projects() is .Table(empty) && empty.rows.len() == 1 && empty.rows[0].cells == [widget.breakdown.DetailCell.Words(words("No Projects"))]
 }
 
 test "a share is written with a decimal only below ten" {
