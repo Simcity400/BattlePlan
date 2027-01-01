@@ -266,6 +266,17 @@ fn Flags.take_asked(flags: Flags) -> Vec<u32> {
     }
     places
 }
+/// Those that are here in another size and not in this one, so many at most.
+fn Flags.unread_beside(flags: Flags, others: Flags, most: u64) -> Vec<u32> {
+    let places: Vec<u32> = []
+    for place in others.order {
+        if place == WANTED || places.len() >= most { continue }
+        let key = others.index[place.to_u64()].key
+        let at = std.slice.partition_point(flags.index, { own => own.key.cmp(key) == .Less })
+        if at < flags.index.len() && flags.index[at].key == key && flags.cells[at] == WANTED && !places.contains(at.to_u32()) { places.push(at.to_u32()) }
+    }
+    places
+}
 /// Which flag each of these countries shows, as `resolve` chooses it, and nobody has read yet. Each once.
 fn Flags.unread_of(flags: Flags, countries: [Vec<str>]) -> Vec<u32> {
     let places: Vec<u32> = []

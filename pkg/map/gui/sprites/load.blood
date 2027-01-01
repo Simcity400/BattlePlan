@@ -10,6 +10,8 @@ pub struct Wanted {
     pub textures: std.BTreeSet<Vec<u8>>
     /// Only the pictures of windows that are still closed.
     pub for_later: bool = false
+    /// With some of the large flags whose small ones are here: a window shows its owner's. Only for later.
+    pub large_flags: bool = false
     /// By country the names of a flag, of which the first that there is gets read in every size.
     pub countries: Vec<Vec<str>> = []
 }
