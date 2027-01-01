@@ -107,6 +107,15 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
     pair.swap()
 }
 
+/// Goes to the hour for what every hour of its run needs, its notes and the rows of these columns' tables, and reads no cell of it (`Pair.tells`).
+pub fn Pair.go_for_rows(mut pair: Pair, on: record.file.Recording, history: History, moment: Moment, chosen: Chosen) needs { record.file.Reading, std.tasks.Tasks } {
+    pair.spare.learn(pair.shown, moment.at, history)
+    pair.spare.begin(moment)
+    let lacks = pair.spare.lacks(on, history, pair.spare.left(chosen))
+    read_pieces(on, record.hour.Kept.nothing(), history, [], lacks, mut pair.spare)
+    pair.swap()
+}
+
 /// The same out of the memory alone, for a picture that must not wait for the file. Answers whether it went: it stays where it is as long as the memory lacks one of the chosen columns at that hour
 /// that is still to come (`HourColumns.has_what_comes`). `shares`: whoever draws waits for it, so all threads read, also what lies open. Of the hour that is shown it reads what the memory has got since, and what is lacking is left (`HourColumns.has`).
 pub fn Pair.go_held(mut pair: Pair, on: record.file.Recording, history: History, moment: Moment, chosen: Chosen, shares: bool = false) -> bool needs { record.file.Reading, std.tasks.Tasks } {

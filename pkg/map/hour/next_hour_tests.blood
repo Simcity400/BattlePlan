@@ -105,13 +105,17 @@ test "what one room has read of a run that the history lacks the next room needn
         let history = History.nothing()
         let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run: 0, first: FIRST_WRITTEN, last: FIRST_WRITTEN + HOURS_WRITTEN - 1, read_from: FIRST_WRITTEN, began: FIRST_WRITTEN }], joins: [], gaps: [], live: false }
         let hour = FIRST_WRITTEN + 1
-        let (first, second, alone) = (Pair.of(history, wanted), Pair.of(history, wanted), Pair.of(history, wanted))
+        let (first, second, alone, rows) = (Pair.of(history, wanted), Pair.of(history, wanted), Pair.of(history, wanted), Pair.of(history, wanted))
         let chosen = first.shown.choose(wanted)
         assert first.tells(history, .None) is .None
+        // Without a cell it knows as much.
+        rows.go_for_rows(on, history, Moment.of(line, hour)?, chosen)
+        let known_by_rows = rows.tells(history, .None)
+        assert known_by_rows is .Some(_) && rows.shown.left(chosen).len() == chosen.columns.len()
         first.go(on, history, Near.nothing(), line, hour, chosen)?
         let known = first.tells(history, .None)
-        assert known is .Some(_) && first.tells(history, known) is .None
-        if known is .Some(own) { second.is_told(own) }
+        assert known is .Some(_) && first.tells(history, known) is .None && first.tells(history, known_by_rows) is .None && first.shown.left(chosen).is_empty()
+        if known_by_rows is .Some(own) { second.is_told(own) }
         second.spare.begin(Moment.of(line, hour + 1)?)
         assert second.spare.lacks(on, history, second.spare.left(chosen)).is_empty()
         second.go(on, history, Near.nothing(), line, hour + 1, chosen)?

@@ -320,10 +320,12 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     if source.held.history.run_reaching(next.at.at) is .Some(_) { next.known = .None }
     if next.known is .Some(known) { next.slot.pair.is_told(known) }
     let started = std.perf.now_ns()
-    next.is_made = go_by_state(mut next.slot, source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited(plays), if next.fills { given.state } else { .None })
+    if next.opens {
+        next.slot.choose_under(source.held, ask, limits_in(given.world, source.held), false)
+        next.slot.pair.go_for_rows(source.on, source.held.history, next.at, next.slot.every)
+    } else { next.is_made = go_by_state(mut next.slot, source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited(plays), if next.fills { given.state } else { .None }) }
     if next.slot.pair.tells(source.held.history, next.known) is .Some(known) { next.known = .Some(known) }
     if next.opens {
-        next.is_made = false
         next.made_ns = std.perf.now_ns()
         return
     }
