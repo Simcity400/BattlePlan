@@ -44,9 +44,9 @@ priv fn slot_place(mut slots: Vec<SlotPast>, slot: u32) -> u64 {
     if at == slots.len() { slots.push(SlotPast { slot, runs: [], every: [], open: [], reads: [], now: .None }) }
     at
 }
-/// What the history says of the followed country. One pass over it, in which the spans of all others are dropped by their keys.
-fn research_past(spans: [facts.kit.Span], follower: Follower) -> ResearchPast {
-    let own: Vec<facts.kit.Span> = [span for span in spans if follower.has(facts.research.spot_holder(span.key))]
+/// What the history says of the followed country. One pass over it, in which the spans of all others are dropped by their keys. `has_slots`: also what was read of its slots, for who draws them; else `watched` and `slots` are empty.
+fn research_past(spans: [facts.kit.Span], follower: Follower, has_slots: bool) -> ResearchPast {
+    let own: Vec<facts.kit.Span> = [span for span in spans if (has_slots || !facts.research.is_of_slot(span.key)) && follower.has(facts.research.spot_holder(span.key))]
     let past = ResearchPast { journal: Journal.new(), works: [], watched: [], slots: [] }
     for span in across_loads(shown_from(own, follower.first)) {
         past.journal.note(span)
@@ -125,7 +125,7 @@ fn research_history(options: views.shared.Options, on: views.shared.Ground, mut 
     let follower = followed_country(options, on, mut work)?
     work.has_countries(on)
     let picks = chosen_folders(on, options, research_folders_option(), FOLDERS_ASK, mut work)?
-    let past = research_past(work.spans(0)?.spans, follower)
+    let past = research_past(work.spans(0)?.spans, follower, true)
     let gaps = gaps_from(work.spans(0)?, follower.first)
     let wanted: Vec<u64> = [facts.research.technology_of(span.id) for span in past.works]
     let names = numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, wanted)?
