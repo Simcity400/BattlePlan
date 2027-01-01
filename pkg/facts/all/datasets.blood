@@ -981,17 +981,9 @@ pub fn Dataset.untold(dataset: Dataset) -> Option<Untold> {
 /// What a line has gathered when it comes to a run. `lost`: the runs before could not hand over what they had, so the run tells
 /// only what is its own, and a later run that goes on from it has no more.
 pub struct Entry { pub brought: Brought, pub lost: bool, pub years: YearsLacking = .Nothing }
-/// What a total lacks of the years in earlier recordings of the campaign. It stays so in every later run and recording, and the table says it (`says_lacking`).
+/// What a total lacks of the years in earlier recordings of the campaign. It stays so in every later run and recording. The app says it once for the whole campaign (`Campaign.lacks_years`).
 @derive(Copy, Eq, Ord)
 pub enum YearsLacking { Nothing, SomeOfThem, Unclear, All }
-fn YearsLacking.said(years: YearsLacking) -> Option<str> {
-    match years {
-        .Nothing => .None
-        .SomeOfThem => .Some("Some totals begin after the save with which this recording began: their countries or kinds can\u{2019}t be told apart in the recording before it")
-        .Unclear => .Some("These totals begin with this recording: which of the campaign\u{2019}s other recordings came before it can\u{2019}t be told")
-        .All => .Some("These totals begin with this recording: the one before it can\u{2019}t be read")
-    }
-}
 /// The cases are boxed because a `match` copies what a case holds.
 pub enum Brought {
     /// The dataset takes nothing along.
@@ -1044,7 +1036,8 @@ pub enum Brought {
 
 /// Whether what a line has counted goes on over a save into another file. `Brought.over_save` turns it round for that one.
 pub fn Dataset.goes_over_save(dataset: Dataset) -> bool { dataset is .Scoreboard | .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels | .CasualtyTotals | .CasualtyPairs | .AirLosses | .AirLossCauses | .AirLossRegions | .EquipmentLost { .. }
-        | .ProductionSpending { .. } | .ProductionLines | .EquipmentConversions | .DockyardRepairs | .ConstructionSpending | .CivilianUse | .AirBombing { .. } | .AirBombingTotals }
+        | .ProductionSpending { .. } | .ProductionLines | .EquipmentConversions | .DockyardRepairs | .ConstructionSpending | .CivilianUse | .AirBombing { .. } | .AirBombingTotals
+        | .EquipmentLossesMonths { .. } | .MenLostMonthTotals { .. } }
 /// Whether it is counted by the words of the game's files and not by countries alone, so that these have to be turned round as well (`facts.kit.Numbers.words`).
 pub fn Dataset.goes_by_words(dataset: Dataset) -> bool { dataset is .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels | .ProductionSpending { .. } | .ConstructionSpending | .CivilianUse | .AirBombing { .. } }
 /// The same for the first run of a file that goes on from this one, `run`, whose findings are `found`; and how many counts nobody can place there. None for what is counted within its file.
@@ -1089,6 +1082,10 @@ pub fn Brought.over_save(brought: Brought, dataset: Dataset, numbers: facts.kit.
             let (own, left) = held.view().over_save(numbers)
             .Some((.BombingTotals(Box.new(own)), left))
         }
+        .Losses(held) => {
+            let (own, left) = held.view().over_save(numbers)
+            .Some((.Losses(Box.new(own)), left))
+        }
         .AirLosses(held) => {
             let (own, left) = held.view().over_save(numbers)
             .Some((.AirLosses(Box.new(own)), left))
@@ -1110,7 +1107,7 @@ pub fn Brought.over_save(brought: Brought, dataset: Dataset, numbers: facts.kit.
             .Some((.ModelsProduced(Box.new(own)), left))
         }
         .Nothing | .MonthSpent(_) | .MonthsShown(_)
-            | .TypesNamed(_) | .Losses(_) | .Commanders(_) | .CommandTraits(_) | .CommandNames(_) | .Divisions(_) | .MenMonth(_) | .Spending(_) | .Agencies(_) | .Ciphers(_)
+            | .TypesNamed(_) | .Commanders(_) | .CommandTraits(_) | .CommandNames(_) | .Divisions(_) | .MenMonth(_) | .Spending(_) | .Agencies(_) | .Ciphers(_)
             | .Raids(_) | .Technologies(_) | .Trade(_) | .Licences(_) | .Since(_) | .Aces(_) | .NavalLosses(_) | .NavalRefits(_)
             | .Politics(_) | .Breakdown(_) | .FactionNames(_) | .FactionRules(_) | .Transfers(_) | .Wars(_) => .None
     }

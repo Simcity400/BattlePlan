@@ -387,16 +387,18 @@ fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier
 /// Out of the whole findings, or as long as they are not there out of the part that tells of those whom the question is about.
 priv fn answer_of(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>, mut kept: AnswerKept) -> facts.kit.Answer needs { std.tasks.Tasks, facts.kit.Content } {
     if part_of_ask(found, ask) is .Some(part) && part.entry(ask.dataset, ask.at.run) is .Some(entry) {
-        return says_lacking(answer(tables, desk, fields, part.found, part.entries, of_line, Ask { entry: .Some(entry), ..ask.clone() }, earlier, mut kept), part.entries[entry].years)
+        return unranked(answer(tables, desk, fields, part.found, part.entries, of_line, Ask { entry: .Some(entry), ..ask.clone() }, earlier, mut kept), part.entries[entry].years)
     }
     let own = answer(tables, desk, fields, found, entries, of_line, ask, earlier, mut kept)
-    if ask.entry is .Some(place) { says_lacking(move own, entries[place].years) } else { own }
+    if ask.entry is .Some(place) { unranked(move own, entries[place].years) } else { own }
 }
-/// A total that lacks years says so beside the table, unless that has something of its own to say.
-priv fn says_lacking(move answer: facts.kit.Answer, years: YearsLacking) -> facts.kit.Answer {
-    if years.said() is .Some(why) && answer.missing is .None && answer.population.refused is .None { answer.population.refused = .Some(value.Reason.of(why)) }
+/// Where some countries have their earlier years and others don't, their sums can't be ranked. Where all lack the same years they can, and the app says it once for the whole campaign.
+fn unranked(move answer: facts.kit.Answer, years: YearsLacking) -> facts.kit.Answer {
+    if years != .SomeOfThem || answer.missing is .Some(_) { return answer }
+    answer.population.refused = .Some(value.Reason.of(if answer.population.refused is .Some(own) { "${own.text()}. $SOME_BEFORE" } else { SOME_BEFORE }))
     answer
 }
+const SOME_BEFORE: str = "Some countries\u{2019} totals begin with this recording, for they can\u{2019}t be told apart in the one before it"
 priv fn answering_part(found: [Found], ask: Ask) -> Option<(u64, u64)> {
     let part = part_of_ask(found, ask)?
     let _ = part.entry(ask.dataset, ask.at.run)?

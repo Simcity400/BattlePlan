@@ -198,6 +198,7 @@ fn army_casualties(options: views.shared.Options, on: views.shared.Ground, mut w
     table.spec.density = .Comfortable
     table.spec.bars = .Off
     table.spec.empty = .Some(widget.table.NoRows { message: look.nothing.clone() })
+    if work.answer(0)?.population.refused is .Some(why) { table.spec.end_note = .Some(why.text().to_owned()) }
     let columns = LossColumns.put(is_monthly, mut table)
     let (trail, parts): (Vec<widget.core.Into>, Vec<(str, widget.core.Into)>) = ([], [])
     let months = found.months.clone()

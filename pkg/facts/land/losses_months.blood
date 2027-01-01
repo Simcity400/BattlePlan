@@ -67,6 +67,21 @@ priv fn LossTotals.shows(totals: LossTotals, key: u64) -> Option<Shown> {
 pub struct LossEntry { pub from: i32, pub before: LossTotals, pub joined: bool }
 pub fn LossEntry.first(from: i32) -> LossEntry { LossEntry { from, before: LossTotals.nothing(), joined: false } }
 
+/// For the first run of a recording that goes on from this one, and how many months of countries have no place there. The save holds the game's log, which goes a year back and forgets an army when it is
+/// disbanded; what it doesn't name any more is here alone. Equipment stands here by its word, and armies keep their numbers, for these stand in the save.
+pub fn LossEntry.over_save(entry: LossEntry, numbers: facts.kit.Numbers) -> (LossEntry, u64) {
+    let left: u64 = 0
+    let before: view LossTotals = entry.before
+    let shown: Vec<Shown> = []
+    for own in before.shown {
+        if numbers.slot(slot_in(own.key)) is .Some(slot) { shown.push(Shown { key: month_key(slot, month_in(own.key)), ..own }) } else if own.count > 0 || own.has_unknown_part { left += 1 }
+    }
+    shown.sort_by_key { own => own.key }
+    let marks: Map<u64, Doubt> = Map.new()
+    before.marks.for_each { key, doubt => if numbers.slot(slot_in(key)) is .Some(slot) { marks.insert(month_key(slot, month_in(key)), doubt) } }
+    (LossEntry { from: entry.from, joined: entry.joined, before: LossTotals { since: before.since, marks, shown, amounts: before.amounts.clone(), parts: before.parts.clone(), memory: before.memory.clone() } }, left)
+}
+
 /// What an hour is judged by: when the campaign began, and whether the log keeps a month past its end.
 @derive(Copy)
 priv struct Judge { start: Option<i32>, retention: Doubt }
@@ -376,13 +391,18 @@ priv struct Row { named: Named, units: game.number.Wide, unknown: Unknown }
 const NO_TYPE: u64 = 0
 const WHOLE_MONTH: u64 = std.u64.MAX - 1
 
+/// At the foot of a table with months that had begun before the log was read. The game keeps them for a year, and an army's go with the army. Which months these are the table shows by its dates.
+const FROM_THE_LOG: str = "Some Months From The Game\u{2019}s Log, Without Disbanded Armies"
 priv fn Added.push_rows(added: Added, before: LossTotals, which: facts.kit.Which, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
     let months: Vec<(Shown, u64, u64)> = []
     let amounts: Vec<Amount> = []
+    let is_from_log = false
     added.each(before, which) { month, own =>
+        if month.doubt == .ReadLate && !month.quiet { is_from_log = true }
         months.push((month, amounts.len(), amounts.len() + own.len()))
         for amount in own { amounts.push(amount) }
     }
+    if is_from_log { answer.population.refused = .Some(value.Reason.of(FROM_THE_LOG)) }
     // Each part is asked for once, and only if a month shows it.
     let named: Vec<Option<Named>> = [Option<Named>.None for _ in 0..before.parts.list.len() + added.parts.list.len()]
     let rows: Vec<Row> = []
