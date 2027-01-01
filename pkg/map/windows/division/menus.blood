@@ -416,7 +416,7 @@ fn Menus.show(menus: Menus, mut form: map.windows.host.Form, given: DivisionGive
                 if menus.entries[at].model is .None { row.hide("sprite") }
             }
             if !expanded { return .None }
-            map.windows.equipment.show_drop_down(mut form, given.given, list, "equipment_categories_grid", GROUP_ENTRY, menus.categories, mut portraits) { _, mut _row => () }
+            map.windows.equipment.show_drop_down(mut form, given.given, list, "equipment_categories_grid", GROUP_ENTRY, menus.categories, mut portraits) { at, mut row => row.hover_all(given.given, map.windows.host.Hover { title: menus.categories[at].name.clone() }) }
             return .Some(other.text())
         }
         _ => ()
