@@ -211,7 +211,7 @@ pub struct Source {
     pub on: view record.file.Recording
     pub held: view Held
     pub line: view record.hour.Line
-    /// Another memory that is filled beside `held`, or was left at a border: it may know sessions that this one leaves out (`Held.for_all`, `Held.trade`).
+    /// Another memory that is filled beside `held`, or was left at a border: it knows the session that this one leaves out (`Held.for_session`, `Held.trade`).
     pub next: Option<view Held> = .None
     /// What was found of the shown hour since the hours were lent, with all that they knew before (`Held.read_past_telling`). None: what they know.
     pub past: Option<view HeldPast> = .None

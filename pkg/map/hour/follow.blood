@@ -622,7 +622,7 @@ fn History.fill_beside(history: History, on: record.file.Recording, mut other: H
     let runs: Vec<u32> = [run.directory.run for run in on.runs]
     let packs = record.hour.Kept.of_shared_keys(on, tables, runs)
     for table in other.rows.tables {
-        let keys = table.follow_with(on, packs, on.runs)
+        let keys = table.follow(on, packs, on.runs)
         for held in history.chapters { keys.add_chapter(table, history.runs[held.run].run, .None) }
         news.rows.push(keys)
     }
