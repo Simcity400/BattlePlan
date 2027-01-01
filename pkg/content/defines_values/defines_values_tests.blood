@@ -18,7 +18,7 @@ test "rules that nobody has compared are withheld, also those of how the game lo
         assert defines.as_installed() is .None
         defines.without_index("not compared")
         assert (try defines.int32("NGame", "PART")) is .Err(why) && why.why == "NDefines.NGame.PART is withheld: not compared"
-        assert (try defines.int32("NGraphics", "GMT_OFFSET")) is .Err(_)
+        assert (try defines.int32("NGraphics", "GMT_OFFSET")) is .Err(_) && defines.int32_here("NGame", "PART")? == 7
         assert defines.as_installed() is .Some(drawn) && drawn.int32("NGame", "PART")? == 7 && drawn.int32("NGraphics", "GMT_OFFSET")? == 50
     }
 }

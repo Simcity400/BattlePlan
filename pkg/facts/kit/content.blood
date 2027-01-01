@@ -93,6 +93,8 @@ pub service Content {
     fn idea_icon(_token: str, _character: Option<str>, _tag: Option<str>) -> Result<Option<facts.rules.IconAsset>, str> { .Err(facts.rules.NOT_OPENED) }
     fn decision(_token: str) -> Result<Option<facts.rules.Decision>, str> { .Err(facts.rules.NOT_OPENED) }
     fn decision_name_key(_token: str, _tag: str, _cosmetic: str, _ruling_group: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
+    /// Whether its title may speak of a state.
+    fn decision_names_state(_token: str) -> Result<Option<bool>, str> { .Err(facts.rules.NOT_OPENED) }
     fn decision_icon(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }
     /// The key of its name.
     fn focus(_token: str) -> Result<Option<str>, str> { .Err(facts.rules.NOT_OPENED) }

@@ -29,6 +29,7 @@ test "after an update only names whose definitions are still the campaign's are 
         lay_file("$game/common/characters/game.txt", "characters = { of_game = { name = OF_GAME } twice = { name = \"First Of Two\" } }")?
         lay_file("$game/common/units/a.txt", "sub_units = { infantry = { sprite = a } }")?
         lay_file("$game/common/ideas/a.txt", "ideas = { people = { minister = { } named = { name = known_name } } }")?
+        lay_file("$game/events/game.txt", "add_namespace = made\ncountry_event = { id = made.1 title = made_title desc = made_words option = { name = made_answer } }")?
         lay_file("$first/common/idea_tags/a.txt", "idea_categories = { services = { slot = people type = national_spirit } }")?
         lay_file("$user/settings.txt", "language=\"l_english\"\n")?
         lay_file("$user/dlc_load.json", "{\"enabled_mods\":[\"mod/111.mod\",\"mod/222.mod\"],\"disabled_dlcs\":[]}")?
@@ -94,6 +95,14 @@ test "after an update only names whose definitions are still the campaign's are 
                 // Where nobody noted down the campaign's files a name that is written there is that of today, and the page says so. One that is drawn from lists isn't told.
                 if step == "recorded" { assert name == .Ok(.Some(.Key("minister"))) } else if step == "unseen" { assert name.is_err() }
                 else { assert name is .Err(refused) && refused.why.contains("idea_tags") }
+                let read: Result<content.events.Event, str> = match (try files.events.get(layers, content.script.sample_names(), "made.1")) { .Ok(found) => .Ok(found.clone()), .Err(refused) => .Err(refused.why.clone()) }
+                let events: std.BTreeMap<str, HeldEvent> = std.BTreeMap.new()
+                events.insert("made.1", HeldEvent { event: read })
+                own.parts.put(HeldPart { part: .Events, piece: std.sync.Shared.new(Piece.Events(Box.new(EventsPiece { hidden: .Err("not asked"), events }))) })
+                let .Some(event) = own.event("made.1")? else { fail content.Failure.content("no event") }
+                assert event.title_key == .Ok(.Some("made_title")) && event.description_key == .Ok(.Some("made_words")) && own.event_words("made.1")?.id == std.bytes.of_str("made.1")
+                // The number of an answer may be that of another choice there.
+                assert if step == "unseen" { event.option_keys.len() == 1 && event.option_keys[0].is_err() } else { event.option_keys == [.Ok(.Some("made_answer"))] }
             }
             if step is "updated" | "again" {
                 let counts = own.withheld_counts()

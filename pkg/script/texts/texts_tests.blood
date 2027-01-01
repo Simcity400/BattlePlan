@@ -127,8 +127,10 @@ test "withheld localisation rules refuse only a text with brackets" {
         let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
         defer { let _ = mount.close() }
         mount.words = script.triggers.sample_words()
-        let defines = content.defines_values.Defines.load([("game.lua", std.bytes.of_str("NDefines = {}"))])?
+        let defines = content.defines_values.Defines.load([("game.lua", std.bytes.of_str("NDefines = { NGame = { MAX_SCRIPTED_LOC_RECURSION = 9 } }"))])?
         defines.without_index("recorded index unavailable")
+        // Where names are those of today, so is how deep they may lie.
+        assert (try deepest(defines, false)) is .Err(_) && deepest(defines, true)? == 9
         let key_names = content.script.key_names.KeyNames.default()
         let before = ReadBefore { defines, names: key_names, states: .None }
         let world = script.triggers.sample_world()

@@ -59,6 +59,8 @@ test "a price and a Lua rule need the campaign's definitions even on the first o
             defer own.close()
             own.read(files, [.Decisions, .Defines], stop)?
             let fee = try own.decision("fee")
+            // Where nobody saw the campaign's files its title is that of today, and so is what may stand in it.
+            if step == "pending" { assert (try own.decision_names_state("fee")) is .Err(_) } else if step != "indexed" { assert own.decision_names_state("fee")? == .Some(false) }
             let rate = try own.define_fixed5("Group", "rate")
             if step is "before" | "restored" {
                 if fee is .Err(why) { std.r#test.fail_msg("$step: ${why.why}") }

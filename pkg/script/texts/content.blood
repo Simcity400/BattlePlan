@@ -51,11 +51,12 @@ pub fn Content.read_texts(mut own: Content, layers: content.layers.Layers, names
 }
 /// Reads the rest. `language` is the one the recording was made in. `numeric` and `rules` come from the tables of the game's program.
 pub fn Content.read(layers: content.layers.Layers, before: ReadBefore, language: str, numeric: Result<exe.numeric.Tables, content.Refused>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading } fails { content.Failure } { Content.read_with(layers, before, language, numeric, rules, false)? }
+/// How deep texts may lie in each other. That is a limit for the texts of today, where names are those.
+pub fn deepest(defines: content.defines_values.Defines, are_names_of_today: bool) -> i32 fails { content.Failure } {
+    if are_names_of_today { defines.int32_here("NGame", "MAX_SCRIPTED_LOC_RECURSION")? } else { defines.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")? }
+}
 priv fn Content.read_with(layers: content.layers.Layers, before: ReadBefore, language: str, numeric: Result<exe.numeric.Tables, content.Refused>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, is_sparing: bool) -> Content needs { content.Reading } fails { content.Failure } {
-    // How deep texts may lie in each other is a limit for the texts of today, where names are those.
-    let of_today: Option<content.defines_values.Defines> = if layers.mount.are_names_of_today() { before.defines.as_installed() } else { .None }
-    let limit = if of_today is .Some(own) { try own.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION") } else { try before.defines.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION") }
-    let recursion: Result<i32, str> = match move limit {
+    let recursion: Result<i32, str> = match move (try deepest(before.defines, layers.mount.are_names_of_today())) {
         .Ok(limit) => .Ok(limit)
         .Err(failure) => .Err("NGame.MAX_SCRIPTED_LOC_RECURSION is unavailable: ${failure.why}")
     }

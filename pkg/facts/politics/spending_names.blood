@@ -271,14 +271,16 @@ priv fn Spending.item_text(found: Spending, item: FoundItem, currency: Currency)
     if word is .Some(token) {
         if item.cause == ABILITY && facts.kit.Content.ability_name_key(token) is .Ok(.Some(key)) { return facts.kit.text_of(key) }
         let name = found.defined_text(item, token) ?? facts.kit.text_of(token)
-        if name is .Absent { .. } && item.cause >= IDEA && item.cause <= DECISION_TIMEOUT && facts.kit.Content.spending_breakdown(token, is_decision) is .Err(_) {
-            name = text_said(token, BLANK_WORDS)
-        }
+        if item.cause >= IDEA && item.cause <= DECISION_TIMEOUT && facts.kit.Content.spending_breakdown(token, is_decision) is .Err(_) { name = or_its_key(name, token) }
         return if is_decision { aimed_at(name, target) } else { name }
     }
     if item.worded == 0 && target is .Some(whom) { return if is_decision { aimed_at(whom, target) } else { whom.clone() } }
     let name = text_missing(unworded)
     if is_decision { aimed_at(name, target) } else { name }
+}
+/// The key of what has no name. A name that is still to come stays awaited: whoever gets the key for it never asks again.
+fn or_its_key(name: value.Value<value.Text>, key: str) -> value.Value<value.Text> {
+    match name { .Absent { gap: .Pending, .. } => name.clone(), .Absent { .. } => text_said(key, BLANK_WORDS), _ => name.clone() }
 }
 priv fn Spending.diplomacy_text(found: Spending, item: FoundItem, word: Option<str>) -> value.Value<value.Text> needs { facts.kit.Content } {
     if item.component == .Some(RELATION_COST) { return facts.kit.text_of("DIPLOMACY_IMPROVERELATION_TITLE") }

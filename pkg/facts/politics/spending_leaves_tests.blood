@@ -56,3 +56,7 @@ test "leaves that a part is missing from, or that name what isn't there, are non
     assert facts.sweep.from_leaves<Spending>(rows, 90, 400) is .None
     assert facts.sweep.from_leaves<Spending>(rows_of(all, [5]), 90, 150) is .None
 }
+test "a name that is still to come stays awaited, and only what has none is called by its key" {
+    assert or_its_key(text_missing("localisation film: ${facts.rules.NOT_YET}"), "film") is .Absent { gap: .Pending, .. }
+    assert or_its_key(text_missing("withheld"), "film") == text_said("film", "") && or_its_key(text_said("Films", ""), "film") == text_said("Films", "")
+}

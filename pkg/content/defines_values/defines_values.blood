@@ -40,6 +40,10 @@ pub fn Defines.for_game(mut defines: Defines, notes: content.layers.DefineNotes)
 priv fn Defines.value(defines: Defines, section: str, name: str) -> lua.Value fails { content.Failure } {
     if defines.missing_index is .Some(why) { fail content.Failure.content("NDefines.$section.$name is withheld: $why") }
     if !defines.changed.is_empty() && defines.changed.contains(define_key(section, name)) { fail content.Failure.content("NDefines.$section.$name is withheld: its value changed since the recording") }
+    defines.value_here(section, name)?
+}
+/// What the installed files say, for whoever has to be told nothing of the campaign by it.
+priv fn Defines.value_here(defines: Defines, section: str, name: str) -> lua.Value fails { content.Failure } {
     if defines.global.value is .Table(root) {
         let table = defines.global.tables.get_text(root, section) catch { lua.Error { why } => fail content.Failure.content(why) }
         if table is .Table(own) {
@@ -61,8 +65,11 @@ pub fn Defines.number(defines: Defines, section: str, name: str) -> f64 fails { 
     value.as_number() ?? fail content.Failure.content("NDefines.$section.$name is not a number")
 }
 /// As the game reads a whole number: a missing one is 0, and one out of range keeps the low half of the lowest.
-pub fn Defines.int32(defines: Defines, section: str, name: str) -> i32 fails { content.Failure } {
-    let .Some(number) = defines.value(section, name)?.as_number() else { return 0 }
+pub fn Defines.int32(defines: Defines, section: str, name: str) -> i32 fails { content.Failure } { whole_number(defines.value(section, name)?) }
+/// The same as the installed files have it, whatever the campaign's said (`value_here`).
+pub fn Defines.int32_here(defines: Defines, section: str, name: str) -> i32 fails { content.Failure } { whole_number(defines.value_here(section, name)?) }
+priv fn whole_number(value: lua.Value) -> i32 {
+    let .Some(number) = value.as_number() else { return 0 }
     let whole = number.trunc()
     let wide = if whole >= -9223372036854775808.0 && whole < 9223372036854775808.0 { whole.to_i64() } else { std.i64.MIN }
     wide.to_i32()

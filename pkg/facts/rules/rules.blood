@@ -28,7 +28,7 @@ pub struct Idea { pub name_key: Result<Option<str>, str>, pub place: Result<Idea
 pub struct IdeaPlace { pub slot: str, pub law: bool }
 /// `category`: the key of its name.
 @derive(Eq)
-pub struct Decision { pub category: str, pub state_in_title: bool, pub cost: Option<value.number.Fixed> }
+pub struct Decision { pub category: str, pub cost: Option<value.number.Fixed> }
 @derive(Eq)
 pub struct Goal { pub name: Result<str, str>, pub term: Option<str> }
 @derive(Eq)
