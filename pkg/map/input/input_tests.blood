@@ -3310,6 +3310,28 @@ test "the scripts of an hour that was left hold up the next one, those of the sh
         assert !nothing && !own && other && !playing && !anew
     }
 }
+test "scripts that no lane has begun are not carried on once their hour was left" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        live.rests = true
+        live.view_[0].asked = [view_asked(live, 100)]
+        live.view_[0].scripts.asked = .Some(record.file.RunHour { run: 0, hour: 100 })
+        let (raids, other) = (live.ticket(.Scripts), live.ticket(.Cursors))
+        let left: Vec<MapJob> = [MapLane.Scripts.job(raids, .Cursors), MapLane.Making.job(other, .Cursors)]
+        live.drop_left_hour(mut left)
+        let of_shown = left.len()
+        live.view_[0].asked[0].hour = 140
+        live.drop_left_hour(mut left)
+        let (stays, is_dropped) = (left.len() == 1 && left[0].ticket == other, !live.works_for_left_hour() && !live.is_asked(.Scripts) && live.is_asked(.Cursors))
+        // One that a lane has: it stays asked for until its answer comes.
+        live.view_[0].scripts.asked = .Some(record.file.RunHour { run: 0, hour: 100 })
+        let _ = live.ticket(.Scripts)
+        live.drop_left_hour(mut left)
+        let (waits, count) = (live.is_asked(.Scripts) && live.works_for_left_hour(), left.len())
+        close_test_map(move live)
+        assert of_shown == 2 && stays && is_dropped && waits && count == 1
+    }
+}
 
 test "nobody asks for more of an hour that the next picture leaves, and the first hour of all waits for no task" {
     provide { wgpu.Calls, wgpu.Memory } {

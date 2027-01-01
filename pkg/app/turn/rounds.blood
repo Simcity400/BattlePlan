@@ -798,6 +798,7 @@ priv fn with_scripts(
     let found = std.sync.Channel.unbounded<map.view.HeldPast>()
     let still = MapStill { lent: .Some(lent), source: .Some(source), steps: .Some(steps), found: .Some(found), ..plain }
     let (queue, stop) = (map.input.MapQueue.new(), content.layers.Stop.new())
+    if !a.own.maps.live.is_empty() { a.own.maps.live[0].drop_left_hour(mut left) }
     let jobs = std.mem.replace(mut left, [])
     for job in move jobs { queue.put(move job) }
     let words: view StillWords = with_.base.words
@@ -1554,8 +1555,8 @@ priv fn App.leaves_lent(mut a: App, still: MapStill, signs: MapSigns) -> bool {
     a.begin_hours_step(still)
     // Before the round ends: that may take as long as what its lanes are at.
     if still.found is .Some(found) && found.len() != 0 { return true }
-    // A second jump, by a key: nobody waits any more for the raids of the first one's hour.
-    let has_left_hour = sample is .Some(at) && !at.playing && !a.own.maps.live.is_empty() && a.own.maps.live[0].works_for_left_hour()
+    // A second jump, by a key: nobody waits any more for the raids of the first one's hour. Only a lane that is at them can be stopped: what it has answered since is taken with the next picture, and that comes in no round that ends at once.
+    let has_left_hour = sample is .Some(at) && !at.playing && still.queue is .Some(queue) && !queue.are_others_idle() && !a.own.maps.live.is_empty() && a.own.maps.live[0].works_for_left_hour()
     if !a.own.maps.is_ending && !has_left_hour && !a.has_news_for_still(still, signs) { return false }
     if signs.is_reading() {
         // Nobody waits here but the round: the step gets on first.

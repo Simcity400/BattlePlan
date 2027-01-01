@@ -312,6 +312,17 @@ fn LiveMap.may_work_out_raids(own: LiveMap) -> bool { own.has_room_ahead || own.
 /// Whether the lane of the scripts is still at an hour that was left since: what this one lacks would wait for it. While time plays it works ahead, and nobody is behind.
 /// Held against the hour that the map was asked for and not the playhead: at the newest hour of a recording that is being written the playhead goes ahead of the map.
 pub fn LiveMap.works_for_left_hour(own: LiveMap) -> bool { own.rests && own.view_[0].asked.len() == 1 && own.view_[0].scripts.asked is .Some(at) && at.hour != own.view_[0].asked[0].hour }
+/// Takes such scripts out of what the last round has not begun: nobody is at their hour any more. Carried on, they would end each round for the sake of the hour that is shown, before any picture could come that leaves them behind.
+pub fn LiveMap.drop_left_hour(mut own: LiveMap, mut left: Vec<MapJob>) {
+    if !own.works_for_left_hour() { return }
+    let .Some(at) = own.under_way.find_index({ held => held.asked == .Scripts }) else { return }
+    let (ticket, count) = (own.under_way[at].ticket, left.len())
+    left.retain { job => job.ticket != ticket }
+    // Else a lane has them, and its answer is to come.
+    if left.len() == count { return }
+    own.under_way.retain { held => held.ticket != ticket }
+    own.view_[0].forget_scripts()
+}
 fn LiveMap.ask_for_click(mut own: LiveMap, source: map.view.Source) -> Option<MapJob> {
     if own.is_asked(.Click) { return .None }
     let .Some(held) = own.clicked else { return .None }
