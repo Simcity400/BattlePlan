@@ -170,6 +170,24 @@ test "every hour of a stretch is drawn as it is alone, wherever the stretch begi
     }
 }
 
+/// In how many hours a table has no rows, where the lists of the file say in every hour how it stands for whoever reads its changes.
+priv fn listed_as_read(on: record.file.Recording, first: i32, last: i32, mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let run: view record.file.RunDirectory = on.runs[0].directory
+    let all = facts.kit.Points.new(first, last, .None)
+    draw_run(on, record.hour.Kept.nothing(), run.run, first, last, facts.all.Found.nothing(run.run), no_entry(), mut Twin {}, mut all)?
+    all.settle_single()
+    let dark: u64 = 0
+    for half in 0..2u64 {
+        let stands = listed_stands(on, run, facts.kit.Wanted { table: TWINS[half].table, fields: [TWINS[half]] }, first, last, mut unpacker)?
+        let line = all.line((half << 32) | STANDING)
+        for hour in first..=last {
+            let stand = stands[stands.view_of().partition_point({ own => own.0 <= hour }) - 1].1
+            assert all.held_at(line, hour) == .Value(match stand { .Complete => 0, .InPart => 1, .NotRecorded => 2, .Unavailable => 3 })
+            if !stand.has_rows() { dark += 1 }
+        }
+    }
+    dark
+}
 test "a drawing that looks at some rows of a table draws them as the one that looks at all, and has no others" {
     for name in ["following", "rewritten"] {
         let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
@@ -200,6 +218,8 @@ test "a drawing that looks at some rows of a table draws them as the one that lo
                         for hour in from..=to { assert some.held_at(one, hour) == all.held_at(other, hour) }
                     }
                 }
+                let dark = listed_as_read(on, from, to, mut unpacker)?
+                if from == first && to == last { assert dark > 0 }
             }
             // Damaged leg fallback keeps the range on STOCK while leaving LATER whole.
             let (all_base, everything_base) = (facts.kit.Points.new(first, first + 700, .None), Twin {})

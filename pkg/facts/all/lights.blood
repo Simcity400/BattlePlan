@@ -1,7 +1,10 @@
 /// Which hours of a campaign are known, for a view that draws bars by month out of a table and needs of the lines beside it nothing but where they are broken.
 ///
 /// The lines of the losses of a month go through every change of the game's combat log. Whether they can be told in an hour is decided by how some tables stand then, so this asks for the same
-/// columns without a single row: what is damaged is still found and named, and nothing has to be gone through hour by hour.
+/// columns without a single row: what is damaged is still found and named.
+///
+/// Where a run has the finding that the bars come from in the file, even that is not read. Nobody writes one of a run in which something is damaged (`tables_for`), so the bars are right whatever becomes of the values behind them, and in which
+/// hours there were any is in the lists of the file.
 namespace facts.all
 
 /// `which` of a `LinesQuestion` that asks for no line, only for the hours in which there could be one.
@@ -22,7 +25,37 @@ impl facts.sweep.Drawing for LightsDrawing {
     fn looks_at(drawing: LightsDrawing) -> Vec<facts.kit.Field> { drawing.reads.clone() }
     fn rows_of(_drawing: LightsDrawing, table: u16) -> Option<facts.kit.KeyRange> { .Some(facts.kit.KeyRange { table, first: NO_ROW, last: NO_ROW }) }
     fn put_lines(mut drawing: LightsDrawing, _found: Found, _entry: Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
-        let why = if drawing.of is .MenLostMonths { facts.land.men_refused(past.tables) } else { facts.production.months_refused(past.tables) }
-        if why is .Some(own) { out.blind(own.why) } else { let _ = out.lit() }
+        drawing.light(past.tables, mut out)
     }
+}
+/// Puts in the hours of a run by what the file lists. False, and nothing is put in, where a finding is not in the file or a list can't be read: whoever reads the changes then meets the same and says so. Fails only when the recording was written anew.
+fn LightsDrawing.put_listed(drawing: LightsDrawing, on: record.file.Recording, number: u32, first: i32, last: i32, mut out: facts.kit.Points) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(run) = on.run(number) else { return false }
+    let bars: Vec<Finding> = if drawing.of is .MenLostMonths { [.MenLost, .EquipmentLosses] } else { [.SpendingMonths] }
+    if !bars.all({ finding => facts.sweep.is_named_in(on, run, finding.called()) }) { return false }
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let wanted = facts.kit.wanted(drawing.reads)
+    let tables = facts.kit.Tables.nothing(wanted, first)
+    let turns: Vec<(i32, u64, facts.kit.Stand)> = []
+    for at in 0..wanted.len() {
+        let stands = facts.sweep.listed_stands(on, run.directory, wanted[at], first, last, mut unpacker) catch { why => { if why is .Superseded { .. } { fail why }; return false } }
+        for (hour, stand) in stands { turns.push((hour, at, stand)) }
+    }
+    turns.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    out.run_end = last
+    let next: u64 = 0
+    while next < turns.len() {
+        let hour = turns[next].0
+        while next < turns.len() && turns[next].0 == hour { tables.held[turns[next].1].stand = turns[next].2; next += 1 }
+        out.hour = hour
+        if hour == first { out.start_over() }
+        drawing.light(tables, mut out)
+        out.end_hour()
+    }
+    true
+}
+priv fn LightsDrawing.light(drawing: LightsDrawing, tables: facts.kit.Tables, mut out: facts.kit.Points) {
+    let why = if drawing.of is .MenLostMonths { facts.land.men_refused(tables) } else { facts.production.months_refused(tables) }
+    if why is .Some(own) { out.blind(own.why) } else { let _ = out.lit() }
 }
