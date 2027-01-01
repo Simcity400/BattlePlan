@@ -58,6 +58,19 @@ priv fn Tenures.of(move list: Vec<Tenure>) -> Tenures {
     by_slot.sort_by_key { place => sorted[place.to_u64()].slot }
     Tenures { list: sorted, by_slot, stands: [], refused: .None }
 }
+/// Tells other tenures from these. `is_growing`: those that only go on to a later hour are the same.
+pub fn Tenures.mark(tenures: Tenures, is_growing: bool = false) -> u64 {
+    let (mark, end): (u64, i32) = (14_695_981_039_346_656_037, std.i32.MAX)
+    if is_growing {
+        end = std.i32.MIN
+        for tenure in tenures.list { end = std.num.max(end, tenure.last) }
+    }
+    for tenure in tenures.list {
+        for part in [tenure.slot, tenure.first.to_u32(), (if tenure.last == end { std.i32.MAX } else { tenure.last }).to_u32()] { mark = (mark ^ part.to_u64()).wrapping_mul(1_099_511_628_211) }
+        for letter in std.bytes.of_str(tenure.tag) { mark = (mark ^ letter.to_u64()).wrapping_mul(1_099_511_628_211) }
+    }
+    mark
+}
 pub fn Tenures.list(tenures: Tenures) -> [Tenure] from { tenures } { tenures.list.view_of() }
 /// Why nothing is known at all.
 pub fn Tenures.refused(tenures: Tenures) -> Option<view str> { if tenures.refused is .Some(why) { .Some(why) } else { .None } }
@@ -127,6 +140,12 @@ pub struct TenureRows { pub spans: Vec<TenureSpan>, pub tags: Vec<Vec<u8>> }
 /// `tag`: the place in `tags`. `country`: its number in the game, which is another one where a country follows another under the same tag.
 @derive(Copy, Eq, record.rows.Value)
 pub struct TenureSpan { pub slot: u32, pub tag: u32, pub first: i32, pub last: i32, pub country: u32 = 0 }
+/// The same of an earlier recording, by the slots and numbers that its countries have in the one that goes on from it. Who isn't there any more is left out.
+pub fn TenureRows.turned(found: TenureRows, slots: Map<u32, u32>, countries: Map<u32, u32>) -> TenureRows {
+    let spans: Vec<TenureSpan> = []
+    for span in found.spans { if slots.get_cloned(span.slot) is .Some(slot) { spans.push(TenureSpan { slot, country: countries.get_cloned(span.country) ?? 0, ..span }) } }
+    TenureRows { spans, tags: found.tags.clone() }
+}
 impl facts.sweep.Lasting for TenureRows {
     fn name() -> str { "tenures" }
     fn version() -> u32 { 2 }

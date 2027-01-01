@@ -231,7 +231,7 @@ INNER = """    provide {{ collector.core.Core, collector.core.Rehearsal }} {{
 
 def with_hours_unread(core):
     """The real reader leaves an hour unread behind its clock on demand, and hands over tables that the real writer has to refuse: they are told as of the hour itself, which the recording can't hold yet."""
-    owed, handed = "    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen, .Unreadable) }\n", "    match collector.spool.hand_over(move hour) {\n"
+    owed, handed = "    if capture.loaded == 0 && head.hour.to_i64() != capture.hour { return reader.give_up_in(world, seen, .Unreadable) }\n", "    let handed = collector.spool.hand_over(move hour)\n"
     header = "    let head = collector.spool.Head {\n"
     edit(core / "capture" / "capture.blood",
          (header, "    collector.core.rehearse(.LockedRead)\n" + header),
@@ -249,11 +249,11 @@ def with_hours_unread(core):
     doors = 0
     for path in core.rglob("*.blood"):
         text = path.read_text(encoding="utf-8")
-        text, found = re.subn(r'^(@c_fn\("collector_(?!reading_part|telling_part|pass_part)(\w+)"\)\nfn \w+\(job: u64\) -> u32 \{\n)', lambda door: door[1] + INNER.format(name=door[2], place={"air_errand": "Errand", "construction_part": "Daily"}.get(door[2])).replace("        collector.core.rehearse(.None)\n", ""), text, flags=re.M)
+        text, found = re.subn(r'^(@c_fn\("collector_(?!reading_part|telling_part)(\w+)"\)\nfn \w+\(job: u64\) -> u32 \{\n)', lambda door: door[1] + INNER.format(name=door[2], place={"air_errand": "Errand", "construction_part": "Daily"}.get(door[2])).replace("        collector.core.rehearse(.None)\n", ""), text, flags=re.M)
         if found:
             path.write_text(text, encoding="utf-8", newline="\n")
             doors += found
-    if doors != (named := (core / "workers" / "crew.blood").read_text(encoding="utf-8").count("    @c_symbol(\"collector_") - 3):
+    if doors != (named := (core / "workers" / "crew.blood").read_text(encoding="utf-8").count("    @c_symbol(\"collector_") - 2):
         raise SystemExit(f"{doors} inner doors of {named} can trap")
     reading = core / "capture" / "sampling" / "reading.blood"
     text, found = re.subn(r"^((?:pub |priv )?fn Parts\.read\w*\([^\n]*needs \{ )(?!Behind)", r"\1collector.core.Rehearsal, ", reading.read_text(encoding="utf-8"), flags=re.M)

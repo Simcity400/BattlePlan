@@ -4,23 +4,32 @@ namespace campaign.open
 priv const PRODUCER: u32 = 5
 priv const OTHER_PRODUCER: u32 = 6
 /// One file: from which hour to which, what Germany has produced by each of them beginning with `made`, 10 more an hour, and Italy half of it. `shift`: so many countries a mod has put before the two. `counter`: the game's own one in the
-/// first hour, which goes up by one an hour. `twins`: another country has Germany's tag.
+/// first hour, which goes up by one an hour; of the first file 100, and of each behind it as high as in the one before by then, unless it is said. `player`: whose game it is. `unplayed`: an hour in which nobody says it. `twins`: another country has Germany's tag. `war_until`: before this hour the two have each other's tags, as after a civil war.
 @derive(Copy)
-priv struct Counted { first: i32, last: i32, made: i64, shift: u32 = 0, counter: i64 = 100, twins: bool = false }
+priv struct Counted { first: i32, last: i32, made: i64, shift: u32 = 0, counter: i64 = 0, player: u32 = PRODUCER, unplayed: i32 = std.i32.MIN, twins: bool = false, war_until: i32 = std.i32.MIN }
 
 priv fn country_key(own: Counted, country: u32) -> record.file.Key { record.file.Key { high: 0, low: (country + own.shift).to_u64() } }
+/// Each stands in the slot of its number. `is_war`: its tag is the other one's.
+priv fn holder_key(own: Counted, country: u32, is_war: bool) -> record.file.Key {
+    let holder = (if is_war { PRODUCER + OTHER_PRODUCER - country } else { country }) + own.shift
+    facts.kit.holder(country, holder, holder)
+}
 priv fn produced_key(own: Counted, country: u32) -> record.file.Key { record.file.Key { high: 0, low: ((country + own.shift).to_u64() << 32) | std.u32.MAX.to_u64() } }
 priv fn tables_of(own: Counted, hour: i32) -> Vec<(facts.kit.Table, Vec<(record.file.Key, Vec<(str, i64)>, str)>)> {
     let made = own.made + 10 * (hour - own.first).to_i64()
-    let countries: Vec<(record.file.Key, Vec<(str, i64)>, str)> = [(country_key(own, PRODUCER), [], "GER"), (country_key(own, OTHER_PRODUCER), [], "ITA")]
+    let countries: Vec<(record.file.Key, Vec<(str, i64)>, str)> = [(country_key(own, PRODUCER), [("canonical_slot", (PRODUCER + own.shift).to_i64()), ("political_power_raw", made)], "GER"), (country_key(own, OTHER_PRODUCER), [("canonical_slot", (OTHER_PRODUCER + own.shift).to_i64()), ("political_power_raw", made / 2)], "ITA")]
     if own.twins { countries.push((country_key(own, OTHER_PRODUCER + 1), [], "GER")) }
     [
         (facts.kit.CLOCK, [(record.file.Key { high: 0, low: 0 }, [("hour", hour.to_i64()), ("debug_current_ref_id", own.counter + (hour - own.first).to_i64())], "")])
+        (facts.kit.TAG_HOLDERS, [(holder_key(own, PRODUCER, hour < own.war_until), [], "GER"), (holder_key(own, OTHER_PRODUCER, hour < own.war_until), [], "ITA")])
+        (facts.kit.LOCAL_PLAYER, [(record.file.Key { high: 0, low: 0 }, [("country", if hour == own.unplayed { 0 } else { (own.player + own.shift).to_i64() }), ("observer_country", 0)], "")]), (facts.kit.PLAYERS, [])
+        (facts.kit.COUNTRY_LINKS, [(country_key(own, PRODUCER), [("canonical_slot", PRODUCER.to_i64())], "GER"), (country_key(own, OTHER_PRODUCER), [("canonical_slot", OTHER_PRODUCER.to_i64())], "ITA")])
         (facts.kit.COUNTRIES, countries), (facts.kit.PRODUCED_VALUES, [(produced_key(own, PRODUCER), [("units_without_refits", made)], ""), (produced_key(own, OTHER_PRODUCER), [("units_without_refits", made / 2)], "")])
     ]
 }
 /// `runs`: the first, and what was played when its last save was loaded once more.
-priv fn write_counted(path: str, runs: [Counted]) needs { record.write.Writing } fails { record.write.NotWritten } {
+/// `name`: which campaign the recorder says that it is, or an empty one for a recording that doesn't say it.
+priv fn write_counted(path: str, runs: [Counted], name: str = "made up") needs { record.write.Writing } fails { record.write.NotWritten } {
     let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
     let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
     defer writer.close()
@@ -56,6 +65,12 @@ priv fn write_counted(path: str, runs: [Counted]) needs { record.write.Writing }
                     }
                 }
             }
+            if hour == own.war_until {
+                for place in 0..tables.len() {
+                    if tables[place].0.id != facts.kit.TAG_HOLDERS.id { continue }
+                    for country in [PRODUCER, OTHER_PRODUCER] { if writer.runs[at].states[place].row_of(holder_key(own, country, true))? is .Some(row) { writer.runs[at].states[place].died(row)? } }
+                }
+            }
             writer.end_hour(at, hour)?
         }
         writer.end_run(run.to_u32(), [])?
@@ -69,7 +84,7 @@ priv fn write_counted(path: str, runs: [Counted]) needs { record.write.Writing }
     let encoded = record.session.encode_records(records, started) catch { why => fail .Misused { why: why.why.clone() } }
     writer.chain(record.write.RECORDS_NAME, encoded)?
     // The app shows a recording as it was at its last save, so this one says that it is saved.
-    let state = record.session.RecorderState.outside(b"made up")
+    let state = record.session.RecorderState.outside(std.bytes.of_str(name))
     state.saved = .Now
     let bytes = state.encode()
     let entry = std.bytes.Bytes.new()
@@ -80,13 +95,20 @@ priv fn write_counted(path: str, runs: [Counted]) needs { record.write.Writing }
     writer.put_named(record.write.RESUME_NAME, entry.view_of())?
     writer.commit()?
 }
+/// With the game's counter going on from file to file.
+priv fn counted_on(given: [Counted]) -> Vec<Counted> {
+    let files: Vec<Counted> = given.to_vec()
+    for at in 0..files.len() { if files[at].counter == 0 { files[at].counter = if at == 0 { 100 } else { files[at - 1].counter + (files[at].first - files[at - 1].first).to_i64() } } }
+    files
+}
 /// What has become of the file before since the list named it.
 @derive(Copy, Eq)
-priv enum Harm { Nothing, Broken, AnothersNow, WithoutTheRun, Gone, NobodyKnows }
+priv enum Harm { Nothing, Broken, AnothersNow, NamelessNow, WithoutTheRun, Gone, NobodyKnows, LaterIsAnothers, OtherPlayers }
 /// `again`: what was played in the first file when its last save was loaded once more; the history that is named then goes on with that.
 /// What the last file begins with, by its own numbers: `6:120 7:60`. Each goes on from the hour before it begins in the one that stands before it.
 /// Writes them, and what the list says of those before the last.
-priv fn written(files: [Counted], again: Option<Counted>) -> YearsBefore needs { record.write.Writing } fails { NotOpened } {
+priv fn written(given: [Counted], again: Option<Counted>) -> YearsBefore needs { record.write.Writing } fails { NotOpened } {
+    let files = counted_on(given)
     let paths: Vec<str> = ["/$at.battleplan" for at in 0..files.len()]
     for path in paths { let _ = try std.sys.Fs.remove(path) }
     for at in 0..files.len() { let runs: Vec<Counted> = [files[at]]; if at == 0 && again is .Some(own) { runs.push(own) }; let written = try write_counted(paths[at], runs); if written is .Err(_) { assert false } }
@@ -98,7 +120,7 @@ priv fn written(files: [Counted], again: Option<Counted>) -> YearsBefore needs {
         let on = record.file.Recording.open(paths[last - back], mut unpacker) catch { why => fail NotOpened.File(why) }
         let own = Campaign.of(move on, mut unpacker)?
         defer own.close()
-        before.push(Earlier { path: paths[last - back].clone(), branch: own.lines[own.lines.len() - 1].branch.id, run: 0, hour: std.num.min(files[last - back].last, files[last - back + 1].first - 1), campaign: hex(std.bytes.of_str("made up")) })
+        before.push(Earlier { path: paths[last - back].clone(), branch: own.lines[own.lines.len() - 1].branch.id, run: 0, hour: std.num.min(files[last - back].last, files[last - back + 1].first - 1), campaign: hex(std.bytes.of_str("made up")), first: .Some(files[last - back].first) })
     }
     YearsBefore { files: before }
 }
@@ -111,16 +133,41 @@ priv fn told_by(opened: Campaign) -> str {
     if opened.unsure.contains(.Scoreboard) { words.push("asks again") }
     std.text.join(words, " ")
 }
-priv fn begun_with(files: [Counted], again: Option<Counted>, harm: Harm) -> str needs { record.write.Writing } fails { NotOpened } {
-    let before = written(files, again)?
+/// Does it to the files, and says what the list then tells of them.
+/// `played`: what each file holds, the last one being opened.
+priv fn harmed(move given: YearsBefore, played: [Counted], harm: Harm) -> YearsBefore needs { record.write.Writing } {
+    let (before, files) = (given, counted_on(played))
     match harm {
         .Nothing => {}
         .Broken => { let _ = try std.sys.Fs.write(before.files[0].path, std.bytes.of_str("no recording at all, and longer than the end of one has to be: ${"x".repeat(500)}").to_vec()) }
         .AnothersNow => before.files[0].campaign = "0123"
+        // Another game under the old name, with as many hours and the same first history.
+        .NamelessNow => {
+            let _ = try std.sys.Fs.remove(before.files[0].path)
+            let written = try write_counted(before.files[0].path, [Counted { first: 0, last: 300, made: 777 }], "")
+            assert written is .Ok(_)
+        }
         .WithoutTheRun => before.files[0].run = 7
         .Gone => { let _ = try std.sys.Fs.remove(before.files[0].path) }
+        // Another campaign's file, from the same hour on, under the name of the one that the list knew.
+        .LaterIsAnothers => {
+            let path = "/${before.files.len()}.battleplan"
+            let _ = try std.sys.Fs.remove(path)
+            let written = try write_counted(path, [files[files.len() - 1]], "another one")
+            assert written is .Ok(_)
+        }
+        // The same campaign at the same hours, as the other player recorded it.
+        .OtherPlayers => {
+            let _ = try std.sys.Fs.remove(before.files[0].path)
+            let written = try write_counted(before.files[0].path, [Counted { player: OTHER_PRODUCER, ..files[files.len() - 2] }])
+            assert written is .Ok(_)
+        }
         .NobodyKnows => before = YearsBefore { files: before.files.view_of()[..before.files.len() - 1].to_vec(), is_unclear: true }
     }
+    before
+}
+priv fn begun_with(files: [Counted], again: Option<Counted>, harm: Harm) -> str needs { record.write.Writing } fails { NotOpened } {
+    let before = harmed(written(files, again)?, files, harm)
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let on = record.file.Recording.open("/${files.len() - 1}.battleplan", mut unpacker) catch { why => fail NotOpened.File(why) }
@@ -153,6 +200,8 @@ test "what was produced before a save goes on in the file that was begun from it
         check_begun([first, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 }], "5:120 6:60")
         // From an older save: what was played behind it is not among it.
         check_begun([first, Counted { first: 1_004, last: 1_015, made: 0, counter: 104 }], "5:60 6:30")
+        // Who plays is asked at the hour that the list goes by, and not at the one that is counted with it.
+        check_begun([Counted { unplayed: 1_010, ..first }, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 }], "5:120 6:60")
         // The game's own counter says that this isn't the hour that was saved, so the one before it is the last that is sure.
         check_begun([first, Counted { first: 1_004, last: 1_015, made: 0, counter: 103 }], "5:50 6:25")
         // Nobody recorded the hours between.
@@ -186,7 +235,7 @@ test "where the file before can't tell it, the later one has its own part and sa
         let files: Vec<Counted> = [Counted { first: 1_000, last: 1_010, made: 20 }, Counted { first: 1_010, last: 1_015, made: 0, counter: 110 }]
         check_begun(files, "its own alone", .None, .Broken)
         // The list is about to find out what became of these.
-        for harm in [Harm.AnothersNow, .WithoutTheRun, .Gone] { check_begun(files, "its own alone asks again", .None, harm) }
+        for harm in [Harm.AnothersNow, .NamelessNow, .WithoutTheRun, .Gone, .LaterIsAnothers, .OtherPlayers] { check_begun(files, "its own alone asks again", .None, harm) }
         check_begun(files, "nobody knows what came before", .None, .NobodyKnows)
         // What the second file has counted is known all the same, and what lies before that one isn't.
         check_begun([files[0], Counted { first: 1_010, last: 1_020, made: 0, counter: 110 }, Counted { first: 1_020, last: 1_025, made: 0, counter: 120 }], "5:100 6:50 nobody knows what came before", .None, .NobodyKnows)
@@ -277,5 +326,200 @@ test "the earlier recording is asked once for each total, whoever wants to know 
         assert other is .Some(own) && own.is_unsure
         newer.note_years(other)
         assert newer.years[0].asked.len() == 2
+    }
+}
+
+/// What Germany's line of political power holds at some hours in the last of these files, by the slot that it has there: `12:1010`, `-` where it has nothing.
+/// `zooms`: what the chart shows one after the other, or nothing for all. `way`: who draws it, and whether the recording was written on meanwhile.
+@derive(Copy, Eq)
+priv enum DrawnBy { AJob, TheTurn, AJobAgain }
+priv fn power_over_saves(files: [Counted], hours: [i32], harm: Harm, zooms: [Option<(i32, i32)>] = [Option<(i32, i32)>.None], way: DrawnBy = .AJob) -> str needs { record.write.Writing } fails { NotOpened } {
+    let before = harmed(written(files, .None)?, files, harm)
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let last = files[files.len() - 1]
+    let on = record.file.Recording.open("/${files.len() - 1}.battleplan", mut unpacker) catch { why => fail NotOpened.File(why) }
+    let opened = Campaign.of(move on, mut unpacker)?
+    defer opened.close()
+    let _ = opened.goes_on_from(.Some(before))
+    let board = Board.nothing()
+    if way != .TheTurn { board.lines_beside() }
+    provide { NoNames } {
+        opened.prepare([.PoliticalPower])?
+        if way == .AJobAgain {
+            let newer = Campaign.start_again(opened.known(), record.write.Stop.new()) catch { why => return "doesn't begin again: ${why.text()}" }
+            let old = opened.change_to(move newer)
+            old.close()
+            opened.prepare([.PoliticalPower])?
+        }
+        for zoom in zooms {
+            board.ask([WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { lines: [facts.all.LinesQuestion { dataset: .PoliticalPower, reach: facts.kit.Reach { across: 256, zoom } }] } }])
+            for _ in 0..4 {
+                let _ = opened.turn(0, PageHour { hour: last.last }, mut board)
+                let .Some(job) = move board.lines_job(opened) else { break }
+                let (own, told) = (job, std.sync.Channel.unbounded<facts.all.DrawnChart>())
+                let _ = try own.draw(opened.recording, record.write.Stop.new(), told)
+                while move told.try_recv() is .Ok(chart) { let _ = board.take_lines(opened, DrawnLines.of(own.of_state(), move chart)) }
+                told.release()
+            }
+        }
+    }
+    if board.given.charts.is_empty() { return "no chart" }
+    let lines: view facts.kit.Lines = board.given.charts[0].lines
+    let key = (PRODUCER + last.shift).to_u64()
+    if lines.frame.shift != 0 { return "steps of more than an hour" }
+    let words: Vec<str> = []
+    for hour in hours {
+        let held: Option<i64> = .None
+        if hour < lines.edge { lines.each_step(key, { step, sum, _ => if step.to_i64() == hour.to_i64() - lines.frame.first.to_i64() { held = .Some(sum.extent().1) } }) } else if lines.open.find_index({ own => own.key == key }) is .Some(place) && lines.reading(place, hour) is .Value(units) { held = .Some(units) }
+        words.push(if held is .Some(units) { "$hour:$units" } else { "$hour:-" })
+    }
+    std.text.join(words, " ")
+}
+
+test "a line begins with the campaign, over three recordings in which its country has another number each time" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        // Each was played on behind the save that the next one goes on from, and that part is another past.
+        let files = [Counted { first: 0, last: 14, made: 100 }, Counted { first: 11, last: 24, made: 1000, shift: 1, counter: 111 }, Counted { first: 21, last: 30, made: 5000, shift: 3, counter: 121 }]
+        assert power_over_saves(files, [0, 10, 11, 20, 21, 30], .Nothing)? == "0:100 10:200 11:1000 20:1090 21:5000 30:5090"
+        // Nobody recorded the two hours between the end of the first and the save.
+        let apart = [Counted { first: 0, last: 8, made: 100 }, Counted { first: 11, last: 20, made: 1000, shift: 1 }]
+        assert power_over_saves(apart, [0, 8, 9, 10, 11, 20], .Nothing)? == "0:100 8:180 9:- 10:- 11:1000 20:1090"
+    }
+}
+
+test "where the earlier recording can't tell its hours a line begins with its own, and nothing stands before it" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let files = [Counted { first: 0, last: 10, made: 100 }, Counted { first: 11, last: 20, made: 1000, shift: 1 }]
+        assert power_over_saves(files, [0, 10, 11, 20], .Nothing)? == "0:100 10:200 11:1000 20:1090"
+        for harm in [Harm.Broken, .AnothersNow, .NamelessNow, .WithoutTheRun, .Gone, .NobodyKnows, .LaterIsAnothers, .OtherPlayers] { assert power_over_saves(files, [0, 10, 11, 20], harm)? == "0:- 10:- 11:1000 20:1090" }
+    }
+}
+
+/// As a shown page asks for it: also where the dataset itself is made already.
+/// `before`: what was known to whoever made them last, one or none.
+priv fn make_holders(mut opened: Campaign, move before: Vec<Missing> = []) -> Missing needs { record.file.Reading, std.tasks.Tasks } {
+    opened.want([facts.all.Dataset.Holders { by_look: false }], [])
+    let missing = opened.missing()
+    for own in move before { missing.go_on_from(move own) }
+    provide { NoNames } {
+        loop { match move (try next_piece(opened.recording, mut missing, record.write.Stop.new(), { _ => true })) { .Ok(.Some(own)) => { let _ = opened.take(move own) }, _ => break } }
+    }
+    missing
+}
+test "who held a slot before a save is told by the recording of that time, also where a tag had changed its country" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let files = [Counted { first: 0, last: 14, made: 100, war_until: 5 }, Counted { first: 11, last: 20, made: 1000, shift: 1, counter: 111 }]
+        let before = written(files, .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open("/1.battleplan", mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let _ = opened.goes_on_from(.Some(before))
+        provide { NoNames } { opened.prepare([facts.all.Dataset.Holders { by_look: false }])? }
+        let told: Vec<str> = ["${own.tag} in ${own.slot} ${own.first}-${own.last}" for own in opened.of_line(0).tenures.list() if own.tag == "GER"]
+        assert told == ["GER in 7 0-4", "GER in 6 5-20"]
+        // While its drive is away nobody knows it, and when the list is read again with the drive back it is asked for once more.
+        let apart = Campaign.of(record.file.Recording.open("/1.battleplan", mut unpacker)?, mut unpacker)?
+        defer apart.close()
+        let bytes = std.sys.Fs.read(before.files[0].path)?
+        std.sys.Fs.remove(before.files[0].path)?
+        let _ = apart.goes_on_from(.Some(before))
+        provide { NoNames } { apart.prepare([facts.all.Dataset.Holders { by_look: false }])? }
+        let alone: Vec<i32> = [own.first for own in apart.of_line(0).tenures.list() if own.tag == "GER"]
+        std.sys.Fs.write(before.files[0].path, bytes)?
+        assert alone == [11]
+        assert apart.goes_on_from(.Some(before)) && apart.awaits_tenures()
+        let missing = make_holders(mut apart)
+        let back: Vec<i32> = [own.first for own in apart.of_line(0).tenures.list() if own.tag == "GER"]
+        assert back == [0, 5] && !apart.goes_on_from(.Some(before))
+        // While the recorder writes on, nobody opens it again for what it has told.
+        std.sys.Fs.remove(before.files[0].path)?
+        let .Ok(newer) = move (try Campaign.start_again(apart.known(), record.write.Stop.new())) else { assert false; return }
+        let old = apart.change_to(move newer)
+        old.close()
+        apart.has_tenures = false
+        let _ = make_holders(mut apart, [move missing])
+        let grown: Vec<i32> = [own.first for own in apart.of_line(0).tenures.list() if own.tag == "GER"]
+        assert grown == [0, 5] && !apart.may_learn_holders
+        std.sys.Fs.write(before.files[0].path, bytes)?
+        // Another file takes the place of the first one, from the same hour on: what that one told counts no more.
+        let written = try write_counted("/other.battleplan", [Counted { first: 0, last: 14, made: 100 }])
+        assert written is .Ok(_)
+        let other = before.clone()
+        other.files[0].path = "/other.battleplan"
+        assert opened.goes_on_from(.Some(other)) && opened.awaits_tenures()
+        let _ = make_holders(mut opened)
+        assert ["${own.tag} in ${own.slot} ${own.first}-${own.last}" for own in opened.of_line(0).tenures.list() if own.tag == "GER"] == ["GER in 6 0-20"]
+    }
+}
+
+test "whoever looks just behind a save first and then further back finds the hours before it" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        // The block of 64 hours that the first look draws begins before the save, and ends behind it.
+        let files = [Counted { first: 0, last: 80, made: 100 }, Counted { first: 81, last: 200, made: 2000, shift: 1 }]
+        assert power_over_saves(files, [65, 80, 81, 95, 160], .Nothing, [Option<(i32, i32)>.Some((95, 160)), .Some((65, 160))])? == "65:750 80:900 81:2000 95:2140 160:2790"
+        assert power_over_saves(files, [0, 64, 80, 81, 200], .Nothing)? == "0:100 64:740 80:900 81:2000 200:3190"
+        // Away from the right edge and back again: the hours of the last step are drawn anew, and lie before the save.
+        let long = [Counted { first: 0, last: 179, made: 100 }, Counted { first: 180, last: 200, made: 5000, shift: 1 }]
+        let there_and_back = [Option<(i32, i32)>.Some((65, 160)), .Some((65, 95)), .Some((65, 160))]
+        assert power_over_saves(long, [65, 95, 127, 128, 159, 160], .Nothing, there_and_back)? == "65:750 95:1050 127:1370 128:1380 159:1690 160:1700"
+    }
+}
+
+test "the years before a save stay when the recorder writes on, and stand in an export, which draws for itself" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let files = [Counted { first: 0, last: 80, made: 100 }, Counted { first: 81, last: 200, made: 2000, shift: 1 }]
+        for way in [DrawnBy.AJob, .AJobAgain, .TheTurn] { assert power_over_saves(files, [0, 64, 80, 81, 200], .Nothing, [Option<(i32, i32)>.None], way)? == "0:100 64:740 80:900 81:2000 200:3190" }
+        // One that can't be read leaves its hours dark there as well.
+        assert power_over_saves(files, [0, 80, 81, 200], .Gone, [Option<(i32, i32)>.None], .TheTurn)? == "0:- 80:- 81:2000 200:3190"
+    }
+}
+
+test "a chart that only asks which hours are known has nothing made ready in the earlier recording" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let before = written([Counted { first: 0, last: 80, made: 100 }, Counted { first: 81, last: 200, made: 2000 }], .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open("/1.battleplan", mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let _ = opened.goes_on_from(.Some(before))
+        let lights = facts.all.LinesQuestion { dataset: .MenLostMonths, reach: facts.kit.Reach { across: 256 }, which: facts.all.no_line() }
+        let power = facts.all.LinesQuestion { dataset: .PoliticalPower, reach: facts.kit.Reach { across: 256 } }
+        provide { NoNames } { opened.prepare([.PoliticalPower])? }
+        for (questions, made_ready) in [([lights.clone(), power].to_vec(), [facts.all.Dataset.PoliticalPower].to_vec()), ([lights].to_vec(), Vec.new<facts.all.Dataset>())] {
+            // In a turn, and in the job beside the frames that the app has for it.
+            let out = facts.all.Answers.nothing()
+            assert out.hours_lacked(questions, opened.lines[0], 200) is .Some(own) && own.from == 0 && own.datasets == made_ready
+            let board = Board.nothing()
+            board.lines_beside()
+            board.ask([WidgetAsk { key: 1, time: .Follow, questions: facts.all.Questions { lines: questions.clone() } }])
+            provide { NoNames } { let _ = opened.turn(0, PageHour { hour: 200 }, mut board) }
+            let .Some(job) = move board.lines_job(opened) else { assert false; return }
+            assert job.count() == questions.len() && job.lacked_before() is .Some(own) && own.from == 0 && own.datasets == made_ready
+        }
+    }
+}
+test "of two copies of one chart at different hours each finds the years before a save, also where nobody draws beside the frames" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let before = written([Counted { first: 0, last: 80, made: 100 }, Counted { first: 81, last: 300, made: 2000, shift: 1 }], .None)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.of(record.file.Recording.open("/1.battleplan", mut unpacker)?, mut unpacker)?
+        defer opened.close()
+        let _ = opened.goes_on_from(.Some(before))
+        // One stands still at hour 200, the other follows. At 300 that one has steps of two hours, at 160 of one.
+        let follows = facts.all.LinesQuestion { dataset: .PoliticalPower, reach: facts.kit.Reach { across: 256 } }
+        let questions = facts.all.Questions { lines: [facts.all.LinesQuestion { hour: .Some(200), ..follows.clone() }, follows.clone()] }
+        let out = facts.all.Answers.nothing()
+        provide { NoNames } {
+            opened.prepare([.PoliticalPower])?
+            for hour in [300i32, 160] { let _ = try opened.answers(0, hour, questions, mut out) }
+        }
+        for chart in out.charts {
+            let seen: Vec<i64> = []
+            chart.lines.each_step((PRODUCER + 1).to_u64(), { step, sum, _ => if step == 0 || step == 80 || step == 81 { seen.push(sum.extent().1) } })
+            assert chart.lines.frame.shift == 0 && seen == [100i64, 900, 2000]
+        }
     }
 }

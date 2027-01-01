@@ -216,7 +216,7 @@ fn part_told(on: record.file.Recording, hours: record.hour.HoursShelf, due: Part
         left.push(dataset)
     }
     let which: facts.kit.Which = if due.focus() is .Slots(slots) { .Of(slots) } else { .All }
-    let Joined { loads, entries, histories, years, .. } = join_runs(on, lines, due.line.id, datasets, left, false, due.loads, hours, due.beside, stop, mut parts, due.before, due.years, which)?
+    let Joined { loads, entries, histories, years, .. } = join_runs(on, lines, due.line.id, datasets, left, false, due.loads, hours, due.beside, stop, mut parts, due.before, due.years, .None, which)?
     let of_run: Vec<(facts.all.Dataset, u32, u64)> = []
     for dataset in datasets { for stretch in 0..due.line.stretches.len() { if entries.place(due.line.id, stretch, dataset) is .Some(place) { of_run.push((dataset, due.line.stretches[stretch].run, place)) } } }
     let Entries { of, .. } = move entries

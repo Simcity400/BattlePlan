@@ -19,6 +19,8 @@ pub struct Campaign {
     /// made in this state of the campaign. `orders`: for which lines the other one was.
     of_lines: Vec<facts.all.LineFacts>
     has_tenures: bool
+    /// Who held which slot before a save couldn't be read for them, and may be the next time.
+    may_learn_holders: bool = false
     orders: Vec<OrdersHeld>
     /// Columns that stay in memory for as long as their page is shown, and which they are.
     kept: record.hour.Kept
@@ -190,13 +192,7 @@ fn state_of(at: record.file.RevisionPlace, lines: [record.hour.Line], renewed: u
     for number in [at.number, at.length, at.digest.0, at.digest.1, renewed] { bytes.push_u64_le(number) }
     for line in lines { bytes.push_u64_le(line.id) }
     if before.is_unclear { bytes.push(1) }
-    for own in before.files {
-        bytes.append_copy(std.bytes.of_str(own.path))
-        bytes.append_copy(std.bytes.of_str(own.campaign))
-        bytes.push_u64_le(own.branch)
-        bytes.push_u64_le(own.run.to_u64())
-        bytes.push_u64_le(own.hour.to_i64().to_u64())
-    }
+    before.name_files(mut bytes)
     std.bytes.load_u64_le(std.hash.blake3(bytes), 0)
 }
 

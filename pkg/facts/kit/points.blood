@@ -38,6 +38,10 @@ pub struct Points {
     is_damaged: bool
     /// The slots whose lines are drawn (`look_only_at`). None: all.
     only: Option<Vec<u32>> = .None
+    /// While an earlier recording draws: where its countries stand in this one (`drawn_before`).
+    turned: Option<Map<u32, u32>> = .None
+    /// The key of a line is the slot alone, and not the slot and a part.
+    has_whole_keys: bool = false
     /// Whether the step that the hours break off in counts as one of theirs, for whoever goes on with the hours behind them.
     keeps_rest: bool = false
 }
@@ -81,6 +85,22 @@ pub fn Points.put(mut points: Points, key: u64, reading: Reading) {
 /// From now on only the lines of these slots are taken in, whatever is put: whoever draws need not know that one country is asked for alone. The upper half of a key is
 /// the slot. What stands for every country (the largest number) stays.
 fn Points.look_only_at(mut points: Points, slots: [u32]) { points.only = .Some(slots.to_vec()) }
+/// From now on an earlier recording puts in the lines, whose countries stand in other slots: each goes by the one that it has here, and a country that isn't here any more has no line. `slots`: where those of the earlier one stand
+/// in this one. `asked`: whom a chart of this one shows, by its own slots, or nothing for everybody. `is_whole`: the key of a line is the slot alone. Gives those slots of the earlier one.
+fn Points.drawn_before(mut points: Points, slots: Map<u32, u32>, asked: Option<[u32]>, is_whole: bool) -> Vec<u32> {
+    let theirs: Vec<u32> = []
+    slots.for_each { there, here => if asked is .Some(own) { if own.any({ one => one == here }) { theirs.push(there) } } else { theirs.push(there) } }
+    theirs.sort()
+    points.only = .Some(theirs.clone())
+    points.turned = .Some(slots.clone())
+    points.has_whole_keys = is_whole
+    theirs
+}
+/// This recording goes on from there, by its own slots.
+fn Points.drawn_here(mut points: Points, asked: Option<[u32]>) {
+    points.only = if asked is .Some(own) { .Some(own.to_vec()) } else { .None }
+    points.turned = .None
+}
 @inline
 fn Points.draws(points: Points, slot: u32) -> bool { if points.only is .Some(slots) { slot == std.u32.MAX || slots.any({ own => own == slot }) } else { true } }
 /// All lines are put in anew in this hour: those that are not are gone.
@@ -113,6 +133,12 @@ pub fn Points.blind(mut points: Points, why: str) {
     let reason = points.why(why)
     points.light(.Blind(reason))
 }
+/// From this hour on nobody recorded anything, in the words of `why`.
+fn Points.say_gap(mut points: Points, hour: i32, why: str) {
+    points.hour = hour
+    let reason = points.why(why)
+    points.light(.Gap(reason))
+}
 /// The last hour that is drawn.
 pub fn Points.through(points: Points) -> i32 { points.last }
 /// The next hour, behind `hour`, in which a line that only rises has to be put in for all that is made of it to be right: the first and the last hour
@@ -128,8 +154,13 @@ pub fn Points.next_told(points: Points, hour: i32) -> i32 {
     let due = std.num.min(edge, points.single_from)
     if hour < last { std.num.min(due, last) } else { due }
 }
+fn Points.turned_key(points: Points, slots: Map<u32, u32>, key: u64) -> u64 {
+    if points.has_whole_keys { return if slots.get_cloned(key.to_u32()) is .Some(slot) { slot.to_u64() } else { key } }
+    if slots.get_cloned((key >> 32).to_u32()) is .Some(slot) { (slot.to_u64() << 32) | (key & 0xffff_ffff) } else { key }
+}
 /// The place of a line, which is there from now on.
-fn Points.line(mut points: Points, key: u64) -> u64 {
+fn Points.line(mut points: Points, given: u64) -> u64 {
+    let key = if points.turned is .Some(slots) { points.turned_key(slots, given) } else { given }
     if points.places.get_cloned(key) is .Some(at) { return at.to_u64() }
     let at = points.keys.len()
     points.places.insert(key, at.to_u32())

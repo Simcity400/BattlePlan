@@ -7,15 +7,15 @@ namespace campaign.open
 
 /// `reads`: findings by the place of their run in the recording. `at_hand`: copies of those that lie there already, one for each run, or none. `datasets`: those that are told with them; none where something else of theirs has to
 /// be swept first or where they wait for the game's files, for then the findings are only read. `beside`: all that are told in the same wave. `tenures`: whether the tenures of the lines are told too. `line`: the one that is shown, by its id.
-struct HeldDue { reads: Vec<(u64, facts.all.Finding)>, at_hand: Vec<facts.all.Found> = [], datasets: Vec<facts.all.Dataset> = [], tenures: bool = false, lines: Vec<record.hour.Line> = [], line: u64 = 0, loads: Vec<LoadTold> = [], beside: Vec<facts.all.Dataset> = [], before: YearsBefore = YearsBefore {}, years: Vec<BeforeSave> = [] }
+struct HeldDue { reads: Vec<(u64, facts.all.Finding)>, at_hand: Vec<facts.all.Found> = [], datasets: Vec<facts.all.Dataset> = [], tenures: bool = false, lines: Vec<record.hour.Line> = [], line: u64 = 0, loads: Vec<LoadTold> = [], beside: Vec<facts.all.Dataset> = [], before: YearsBefore = YearsBefore {}, years: Vec<BeforeSave> = [], holders: Option<Vec<facts.all.HeldBefore>> = .None }
 /// `found`: one for each run of the recording, in their order. `lacking`: what could not be read although the recording names it. `joined`: nothing where something is lacking or no dataset was asked.
 struct HeldCargo { found: Vec<facts.all.Found>, lacking: Vec<(u32, facts.all.Finding)>, joined: Option<Joined> }
 /// What the runs hand on for some datasets whose findings are already at hand, joined as a job beside the others.
-struct JoinDue { datasets: Vec<facts.all.Dataset>, tenures: bool = false, findings: Vec<facts.all.Finding> = [], lines: Vec<record.hour.Line> = [], line: u64 = 0, loads: Vec<LoadTold> = [], beside: Vec<facts.all.Dataset> = [], found: Vec<facts.all.Found> = [], before: YearsBefore = YearsBefore {}, years: Vec<BeforeSave> = [] }
+struct JoinDue { datasets: Vec<facts.all.Dataset>, tenures: bool = false, findings: Vec<facts.all.Finding> = [], lines: Vec<record.hour.Line> = [], line: u64 = 0, loads: Vec<LoadTold> = [], beside: Vec<facts.all.Dataset> = [], found: Vec<facts.all.Found> = [], before: YearsBefore = YearsBefore {}, years: Vec<BeforeSave> = [], holders: Option<Vec<facts.all.HeldBefore>> = .None }
 /// `found`: always returned so findings moved into the job are never lost on stop or state change.
 struct JoinCargo { found: Vec<facts.all.Found>, joined: Result<Joined, Unmade> }
 /// What the runs hand on for some datasets. `loads`: what was looked at for it and nobody had looked at before.
-struct Joined { loads: Vec<LoadTold>, entries: Entries, unsure: Vec<facts.all.Dataset>, histories: Vec<facts.all.LineHistory>, tenures: Vec<facts.shared.Tenures>, years: Option<BeforeSave> = .None }
+struct Joined { loads: Vec<LoadTold>, entries: Entries, unsure: Vec<facts.all.Dataset>, histories: Vec<facts.all.LineHistory>, tenures: Vec<facts.shared.Tenures>, may_learn_holders: bool, holders: Option<Vec<facts.all.HeldBefore>> = .None, years: Option<BeforeSave> = .None }
 
 /// The same without what only whoever does it needs.
 fn HeldDue.brief(due: HeldDue) -> HeldDue { HeldDue { reads: due.reads.clone(), datasets: due.datasets.clone(), tenures: due.tenures } }
@@ -171,6 +171,7 @@ priv fn Missing.held_for(missing: Missing, on: record.file.Recording, findings: 
     due.loads = missing.loads.clone()
     due.before = missing.before.clone()
     due.years = missing.years_for(datasets)
+    if tenures { due.holders = missing.holders.clone() }
     due
 }
 
@@ -202,12 +203,12 @@ priv fn Missing.join_for(mut missing: Missing, findings: [facts.all.Finding], da
         if !to_copy.is_empty() { part.take_in(own.only(to_copy)) }
         found.push(move part)
     }
-    JoinDue { datasets: datasets.to_vec(), tenures, findings: findings.to_vec(), lines: missing.lines.clone(), line: missing.line, loads: missing.loads.clone(), found, before: missing.before.clone(), years: missing.years_for(datasets) }
+    JoinDue { datasets: datasets.to_vec(), tenures, findings: findings.to_vec(), lines: missing.lines.clone(), line: missing.line, loads: missing.loads.clone(), found, before: missing.before.clone(), years: missing.years_for(datasets), holders: if tenures { missing.holders.clone() } else { .None } }
 }
 /// Joins the runs of a `JoinDue` on a worker, always returning its findings so nothing swept is lost on stop or state change.
 fn JoinDue.tell(move due: JoinDue, on: record.file.Recording, hours: record.hour.HoursShelf, stop: record.write.Stop) -> JoinCargo needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    let JoinDue { datasets, tenures, lines, line, loads, beside, found, before, years, .. } = move due
-    let joined = try join_runs(on, lines, line, datasets, datasets, tenures, loads, hours, beside, stop, mut found, before, years)
+    let JoinDue { datasets, tenures, lines, line, loads, beside, found, before, years, holders, .. } = move due
+    let joined = try join_runs(on, lines, line, datasets, datasets, tenures, loads, hours, beside, stop, mut found, before, years, holders)
     JoinCargo { found: move found, joined }
 }
 /// Takes in what a `JoinDue` returned, always restoring its findings before propagating any failure.
@@ -257,11 +258,11 @@ fn HeldDue.tell(due: HeldDue, on: record.file.Recording, hours: record.hour.Hour
     on.container.answered(since) catch { why => fail unread(why) }
     if !lacking.is_empty() || due.datasets.is_empty() && !due.tenures { return HeldCargo { found: move found, lacking, joined: .None } }
     if stop.is_asked() { fail Unmade.Stopped }
-    let joined = join_runs(on, due.lines, due.line, due.datasets, due.datasets, due.tenures, due.loads, hours, due.beside, stop, mut found, due.before, due.years)?
+    let joined = join_runs(on, due.lines, due.line, due.datasets, due.datasets, due.tenures, due.loads, hours, due.beside, stop, mut found, due.before, due.years, due.holders)?
     HeldCargo { found: move found, lacking, joined: .Some(move joined) }
 }
 /// Works out what the runs hand on to each other for some datasets, now that all their findings are at hand. `found`: one for each run of the recording; the remaining `logs` are put together there. `loads`: what is known of the hours of loads. `hours`, `beside`: where the hours of joins lie, and all who ask them now.
-fn join_runs(on: record.file.Recording, lines: Vec<record.hour.Line>, shown: u64, datasets: [facts.all.Dataset], logs: [facts.all.Dataset], tenures: bool, loads: Vec<LoadTold>, hours: record.hour.HoursShelf, beside: [facts.all.Dataset], stop: record.write.Stop, mut found: Vec<facts.all.Found>, before: YearsBefore, known_years: [BeforeSave], which: facts.kit.Which = .All) -> Joined needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+fn join_runs(on: record.file.Recording, lines: Vec<record.hour.Line>, shown: u64, datasets: [facts.all.Dataset], logs: [facts.all.Dataset], tenures: bool, loads: Vec<LoadTold>, hours: record.hour.HoursShelf, beside: [facts.all.Dataset], stop: record.write.Stop, mut found: Vec<facts.all.Found>, before: YearsBefore, known_years: [BeforeSave], known_holders: Option<Vec<facts.all.HeldBefore>>, which: facts.kit.Which = .All) -> Joined needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
     if stop.is_asked() { fail Unmade.Stopped }
     let (kept, since, known) = (record.hour.Kept.nothing(), on.container.asked(), loads.clone())
     let shared = if beside.is_empty() { datasets } else { beside }
@@ -289,8 +290,17 @@ fn join_runs(on: record.file.Recording, lines: Vec<record.hour.Line>, shown: u64
         for line in lines { if line.id == shown && history_over(line, found, entries, dataset) is .Some(own) { histories.push(own) } }
     }
     if stop.is_asked() { fail Unmade.Stopped }
-    let of_lines: Vec<facts.shared.Tenures> = if tenures { tenures_of(found, lines) } else { [] }
-    Joined { loads: news, entries: move entries, unsure, histories: move histories, tenures: move of_lines, years: move earlier }
+    let of_lines: Vec<facts.shared.Tenures> = []
+    let (holders, may_learn_holders): (Option<Vec<facts.all.HeldBefore>>, bool) = (known_holders.clone(), false)
+    if tenures {
+        if holders is .None {
+            let (told, is_unsure) = holders_before(before, on, lines, stop)?
+            may_learn_holders = is_unsure
+            holders = .Some(told)
+        }
+        of_lines = tenures_of(found, lines, holders ?? [])
+    }
+    Joined { loads: news, entries: move entries, unsure, histories: move histories, tenures: move of_lines, may_learn_holders, holders: move holders, years: move earlier }
 }
 
 /// Takes in what a job has read, and hands on what it told.
@@ -307,9 +317,10 @@ fn Missing.take_held(mut missing: Missing, due: HeldDue, move cargo: HeldCargo) 
 }
 /// A piece with what the runs hand on for some datasets, and with the findings that they rest on.
 fn Missing.handed(mut missing: Missing, datasets: [facts.all.Dataset], tenures: bool, move joined: Joined) -> Made {
-    let Joined { loads, entries, unsure, histories, tenures: of_lines, years } = move joined
+    let Joined { loads, entries, unsure, histories, tenures: of_lines, may_learn_holders, holders, years } = move joined
     missing.note_loads(loads)
     missing.note_years(years)
+    if tenures && !may_learn_holders { missing.holders = holders }
     let findings = findings_of(datasets)
     let all: Vec<Given> = [.Dataset(own) for own in datasets]
     if tenures {
@@ -318,7 +329,7 @@ fn Missing.handed(mut missing: Missing, datasets: [facts.all.Dataset], tenures: 
     }
     let made = missing.piece(all)
     let (found, swept) = missing.hand_over(findings)
-    Made { found: move found, swept: move swept, datasets: datasets.to_vec(), entries: move entries, unsure, histories: move histories, tenures: move of_lines, ..move made }
+    Made { found: move found, swept: move swept, datasets: datasets.to_vec(), entries: move entries, unsure, histories: move histories, tenures: move of_lines, may_learn_holders, ..move made }
 }
 /// Two jobs may have looked at the same load.
 fn Missing.note_loads(mut missing: Missing, loads: [LoadTold]) { for told in loads { if look_told(missing.loads, told.join, told.check) is .None { missing.loads.push(told) } } }

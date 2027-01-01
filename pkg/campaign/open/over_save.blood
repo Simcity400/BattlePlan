@@ -2,15 +2,25 @@
 /// that has counted by then; its first run begins with it. So whoever waits for a dataset waits for this too, and a third file is the same once more.
 namespace campaign.open
 
-/// A file before, and the last hour of a run in one of its histories that the later one can go on from. Of several the latest stands first, and each goes on from the one behind it. `campaign`: by its name in the list, empty where
+/// A file before, and the last hour of a run in one of its histories that the later one can go on from. Of several the latest stands first, and each goes on from the one behind it. `campaign`: by its name in the list. `first`: the first hour of that history. The name is empty where
 /// nobody knows it.
 @derive(Eq)
-pub struct Earlier { pub path: str, pub branch: u64, pub run: u32, pub hour: i32, pub campaign: str = "" }
+pub struct Earlier { pub path: str, pub branch: u64, pub run: u32, pub hour: i32, pub campaign: str = "", pub first: Option<i32> = .None }
 
 /// All of them. `is_unclear`: before the last of these, or before the file itself where there is none, lie years that nobody can place: two histories have the hour of the save, or the file is gone.
 /// `is_guess`: the folder or one of its files doesn't answer, so this is only for who knows nothing yet.
 @derive(Eq)
 pub struct YearsBefore { pub files: Vec<Earlier> = [], pub is_unclear: bool = false, pub is_guess: bool = false }
+/// Which files they are, and where the history leaves each.
+fn YearsBefore.name_files(before: YearsBefore, mut bytes: Vec<u8>) {
+    for own in before.files {
+        bytes.append_copy(std.bytes.of_str(own.path))
+        bytes.append_copy(std.bytes.of_str(own.campaign))
+        bytes.push_u64_le(own.branch)
+        bytes.push_u64_le(own.run.to_u64())
+        bytes.push_u64_le(own.hour.to_i64().to_u64())
+    }
+}
 /// Whether somebody has said it to a campaign. One that is opened for questions alone is told nothing.
 @derive(Copy, Eq)
 enum YearsKnown { Untold, Awaited, Told }
@@ -89,15 +99,15 @@ fn told_before(before: YearsBefore, known: [BeforeSave], later: record.file.Reco
     }
     let nothing = match refused {
         .Stopped => fail Unmade.Stopped
-        // One that is damaged or of another build stays so. A drive, the memory or another program may let it be read the next time.
-        .File(why) => BeforeSave.nothing(run, !why.is_damage() || why is .Unopened { .. })
-        .Gone => BeforeSave.nothing(run, true)
+        _ => BeforeSave.nothing(run, refused.may_come())
     }
     // What it told before is known all the same.
     .Some(if known.is_empty() { nothing } else { nothing.with(known[0]) })
 }
 /// `Gone`: it is another campaign's by now, or lacks the history or the run that the list named. The list is about to find that out.
 priv enum Refusing { Stopped, File(record.file.Refused), Gone }
+/// One that is damaged or of another build stays so. A drive, the memory or another program may let it be read the next time.
+priv fn Refusing.may_come(why: Refusing) -> bool { match why { .File(refused) => !refused.is_damage() || refused is .Unopened { .. }, _ => true } }
 priv fn Refusing.of(why: record.file.NotOpened) -> Refusing { match why { .File(refused) | .Contents(refused) => .File(refused.clone()) } }
 priv fn Refusing.of_making(why: NotOpened) -> Refusing {
     match why {
@@ -110,13 +120,35 @@ priv fn Refusing.of_unmade(why: Unmade) -> Refusing { match why { .Stopped => .S
 
 priv fn counted_before(years: YearsBefore, later: record.file.Recording, begun: u64, crossing: [facts.all.Dataset], stop: record.write.Stop) -> BeforeSave needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Refusing } {
     let before: view Earlier = years.files[0]
-    if !before.campaign.is_empty() {
-        // The name can belong to another campaign's file by now. One that can't be read says so when it is opened below.
-        if (try campaign_of(before.path)) is .Ok(named) && named.text != before.campaign { fail .Gone }
-    }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
+    let own = opened_before(before, later, mut unpacker)?
+    defer own.close()
+    // Not `goes_on_from`: what it has counted goes over by tags, and for its holders it would open all files before it once more.
+    own.years = .Told
+    own.before = YearsBefore { files: years.files.view_of()[1..].to_vec(), is_unclear: years.is_unclear }
+    own.told_by_save(before, later, begun, crossing, stop, mut unpacker)?
+}
+/// Whose recording it says it is, or nothing.
+priv fn named_in(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> str needs { record.file.Reading } fails { record.file.Refused } {
+    let named = on.container.campaign(mut unpacker)?
+    if named is .Some(own) { hex(own) } else { "" }
+}
+/// An earlier recording with the history that leads to the save, and nothing of what was played behind it. `later`: the one that goes on from it.
+priv fn opened_before(before: Earlier, later: record.file.Recording, mut unpacker: record.file.Unpacker) -> Campaign needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Refusing } {
+    // Either name can belong to another campaign's file by now. So the files that are open are asked, and one that doesn't say whose it is isn't taken.
+    if !before.campaign.is_empty() {
+        let own = named_in(later, mut unpacker) catch { why => fail .File(why) }
+        if own != before.campaign { fail .Gone }
+    }
     let on = record.file.Recording.open(before.path, mut unpacker) catch { why => fail Refusing.of(why) }
+    if !before.campaign.is_empty() {
+        let named = named_in(on, mut unpacker) catch { why => {
+            on.close()
+            fail .File(why)
+        } }
+        if named != before.campaign { on.close(); fail .Gone }
+    }
     let histories = record.hour.Histories.of(on, mut unpacker) catch { why => {
         on.close()
         fail .File(why)
@@ -129,10 +161,92 @@ priv fn counted_before(years: YearsBefore, later: record.file.Recording, begun: 
         lines.push(line)
     }
     let own = Campaign.new(move on, move histories, move lines)
-    defer own.close()
-    if own.lines.is_empty() { fail .Gone }
-    let _ = own.goes_on_from(.Some(YearsBefore { files: years.files.view_of()[1..].to_vec(), is_unclear: years.is_unclear }))
-    own.told_by_save(before, later, begun, crossing, stop, mut unpacker)?
+    if own.lines.is_empty() { own.close(); fail .Gone }
+    own
+}
+
+/// The earlier recordings, opened for lines that begin before this one (`facts.all.DrawnBefore`), the latest first. As many as can be read: behind one that can't nobody knows how the countries of those before it stand here. `is_unsure`: that may be another time.
+struct LinesBefore { campaigns: Vec<Campaign>, through: Vec<i32>, slots: Vec<Map<u32, u32>>, countries: Vec<Map<u32, u32>>, is_unsure: bool = false }
+fn LinesBefore.nothing() -> LinesBefore { LinesBefore { campaigns: [], through: [], slots: [], countries: [] } }
+/// For each of them, by chart, the entries of its dataset there, for each stretch of the history.
+fn LinesBefore.brought_for(own: LinesBefore, questions: [facts.all.LinesQuestion]) -> Vec<Vec<Vec<Option<u64>>>> {
+    let out: Vec<Vec<Vec<Option<u64>>>> = []
+    for at in 0..own.campaigns.len() {
+        let line = own.campaigns[at].lines[0].id
+        out.push([[own.campaigns[at].entry(line, stretch, question.dataset) for stretch in 0..own.campaigns[at].lines[0].stretches.len()] for question in questions])
+    }
+    out
+}
+fn LinesBefore.close(move own: LinesBefore) needs { std.sys.Fs } { for one in move own.campaigns { one.close() } }
+/// `datasets`: of the charts that go so far back. `from`: the first hour that they show.
+fn lines_before(years: YearsBefore, later: record.file.Recording, from: i32, datasets: [facts.all.Dataset], stop: record.write.Stop) -> LinesBefore needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, std.sys.Fs } fails { Unmade } {
+    let out = LinesBefore.nothing()
+    let .Some(begun) = first_run(later) else { return out }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    for at in 0..years.files.len() {
+        let before: view Earlier = years.files[at]
+        let first = if at == 0 { later.runs[begun].directory.first } else { out.campaigns[at - 1].lines[0].stretches[0].first }
+        if first <= from { break }
+        match move (try opened_before(before, if at == 0 { later } else { out.campaigns[at - 1].recording }, mut unpacker)) {
+            .Err(.Stopped) => { out.close(); fail .Stopped }
+            .Err(why) => { out.is_unsure = why.may_come(); break }
+            .Ok(campaign) => {
+                let own = move campaign
+                match move (try own.stands_before(before, if at == 0 { later } else { out.campaigns[at - 1].recording }, mut unpacker)) {
+                    .Ok(.Some(there)) => {
+                        let (through, slots, countries) = move there
+                        if (try own.prepare_until(datasets, stop)) is .Err(why) { own.close(); if stop.is_asked() { out.close(); fail .Stopped }; out.is_unsure = Refusing.of_unmade(why).may_come(); break }
+                        out.slots.push(if at == 0 { slots } else { through_both(slots, out.slots[at - 1]) })
+                        out.countries.push(if at == 0 { countries } else { through_both(countries, out.countries[at - 1]) })
+                        // The hour of the save stands in both. Whole steps that a recording holds begin with its own first hour, so the later one tells it at every width.
+                        out.through.push(std.num.min(through, first - 1))
+                        out.campaigns.push(move own)
+                    }
+                    .Ok(.None) => { own.close(); out.is_unsure = true; break }
+                    .Err(why) => { own.close(); out.is_unsure = Refusing.File(why).may_come(); break }
+                }
+            }
+        }
+    }
+    out
+}
+/// Who held which slot before the save, as the recordings before know it: in a civil war a tag changes its country, and a line goes by the tag. Of one that can't be read nobody knows it, and its hours aren't drawn either. And whether that may be another time.
+fn holders_before(years: YearsBefore, on: record.file.Recording, lines: [record.hour.Line], stop: record.write.Stop) -> (Vec<facts.all.HeldBefore>, bool) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
+    let out: Vec<facts.all.HeldBefore> = []
+    if years.files.is_empty() || !lines.any({ line => line.before is .Some(_) }) { return (out, false) }
+    let held = lines_before(years, on, std.i32.MIN, [facts.all.Dataset.Holders { by_look: false }], stop)?
+    defer held.close()
+    let left = held.campaigns.len()
+    while left > 0 {
+        left -= 1
+        for at in 0..held.campaigns[left].lines[0].stretches.len() {
+            let stretch = held.campaigns[left].lines[0].stretches[at]
+            let last = std.num.min(stretch.last, held.through[left])
+            let .Some(rows) = facts.all.tenures_of(held.campaigns[left].found, stretch.run) else { continue }
+            if stretch.first <= last { out.push(facts.all.HeldBefore { first: stretch.first, last, rows: rows.turned(held.slots[left], held.countries[left]) }) }
+        }
+    }
+    (out, held.is_unsure)
+}
+/// For whoever draws lines: this one with its only history. None of the lines that go so far back rests on what belongs to a line as a whole.
+fn Campaign.as_before(own: Campaign, through: i32, slots: view Map<u32, u32>, brought: view Vec<Vec<Option<u64>>>) -> facts.all.DrawnBefore from { own, slots, brought } {
+    facts.all.DrawnBefore { on: own.recording, found: own.found, entries: own.entries, of_line: own.of_lines[0], line: own.lines[0], through, slots, brought }
+}
+/// Up to which hour it tells for the one that goes on from it, where its countries stand there, and which numbers they have.
+priv fn Campaign.stands_before(own: Campaign, before: Earlier, later: record.file.Recording, mut unpacker: record.file.Unpacker) -> Option<(i32, Map<u32, u32>, Map<u32, u32>)> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(begun) = first_run(later) else { return .None }
+    let .Some(hour) = own.recording.hour_taken(before.run, later, later.runs[begun], before.hour, mut unpacker)? else { return .None }
+    let numbers = numbers_over(own.recording, record.file.RunHour { run: before.run, hour }, later, record.file.RunHour { run: later.runs[begun].directory.run, hour: later.runs[begun].directory.first }, false)?
+    let slots: Map<u32, u32> = Map.new()
+    numbers.stood.for_each { slot, _ => if numbers.slot(slot) is .Some(there) { slots.insert(slot, there) } }
+    .Some((hour, slots, numbers.countries.clone()))
+}
+/// Where the countries of a recording stand two recordings later.
+priv fn through_both(first: Map<u32, u32>, second: Map<u32, u32>) -> Map<u32, u32> {
+    let out: Map<u32, u32> = Map.new()
+    first.for_each { slot, next => if second.get_cloned(next) is .Some(there) { out.insert(slot, there) } }
+    out
 }
 /// This one, which ends with the run that was saved, tells the later file what it has counted.
 priv fn Campaign.told_by_save(mut own: Campaign, before: Earlier, later: record.file.Recording, begun: u64, crossing: [facts.all.Dataset], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> BeforeSave needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Refusing } {
@@ -169,16 +283,18 @@ priv fn Campaign.told_by_save(mut own: Campaign, before: Earlier, later: record.
 priv const NO_RUN: u32 = std.u32.MAX
 /// A save holds the end of its hour, and the later file reads that hour first and counts from nothing in it. So the file before is asked for that very hour where it has it and the game's own counters go on from there, and else
 /// for the one before it.
-priv fn record.file.Recording.hour_taken(on: record.file.Recording, run: u32, later: record.file.Recording, begun: record.file.Run, before: i32, mut unpacker: record.file.Unpacker) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn record.file.Recording.hour_taken(on: record.file.Recording, run: u32, later: record.file.Recording, begun: record.file.Run, before: i32, mut unpacker: record.file.Unpacker) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(parent) = on.run(run) else { return .None }
     let first = begun.directory.first
-    let hour = before
-    if first == before + 1 && parent.directory.through >= first {
-        let then = record.hour.Counters.of_run(on.container, parent, first, mut unpacker)?
-        let now = record.hour.Counters.of_run(later.container, begun, first, mut unpacker)?
-        if then is .Some(from) && now is .Some(to) && record.hour.follows(from, to) { hour = first }
-    }
-    if hour < parent.directory.first || hour > parent.directory.through { .None } else { .Some(hour) }
+    if before < parent.directory.first || before > parent.directory.through { return .None }
+    // At the hour that the list names, and by its own rule, for the files may be others by now than those that it has read.
+    let .Some(now) = record.hour.Counters.of_run(later.container, begun, first, mut unpacker)? else { return .None }
+    let .Some(then) = record.hour.Counters.of_run(on.container, parent, before, mut unpacker)? else { return .None }
+    if !record.hour.follows(then, now) { return .None }
+    if !has_same_player(on, record.file.RunHour { run, hour: before }, later, record.file.RunHour { run: begun.directory.run, hour: first }, mut unpacker)? { return .None }
+    if first != before + 1 || parent.directory.through < first { return .Some(before) }
+    let saved = record.hour.Counters.of_run(on.container, parent, first, mut unpacker)?
+    .Some(if saved is .Some(own) && record.hour.follows(own, now) { first } else { before })
 }
 
 /// `has_words`: whether somebody asks for more than countries.

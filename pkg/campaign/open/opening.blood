@@ -421,17 +421,45 @@ pub fn Campaign.choose_joins(mut campaign: Campaign, joins: std.BTreeMap<str, st
     campaign.forget_line_facts()
     for found in mut campaign.found { found.newest = [] }
     campaign.lines = lines
+    campaign.note_beginning()
     campaign.choices = choices
     campaign.joins = joins.clone()
     campaign.enter_state()
+}
+/// Tells the histories that this recording began with from which hour on the recordings before have them.
+fn Campaign.note_beginning(mut campaign: Campaign) {
+    let count = campaign.before.files.len()
+    let first: Option<i32> = if count > 0 { campaign.before.files[count - 1].first } else { .None }
+    let .Some(begun) = first_run(campaign.recording) else { return }
+    let run = campaign.recording.runs[begun].directory.run
+    let named: Vec<u8> = []
+    campaign.before.name_files(mut named)
+    let files = std.bytes.load_u64_le(std.hash.blake3(named), 0)
+    for at in 0..campaign.lines.len() {
+        let is_first = !campaign.lines[at].stretches.is_empty() && campaign.lines[at].stretches[0].run == run
+        let before: Option<i32> = if is_first { first } else { .None }
+        let mark: u64 = if is_first { files } else { 0 }
+        // Who held which slot before the save is told by the recordings before. Until then the list stays as it was.
+        if campaign.lines[at].before != before || campaign.lines[at].before_mark != mark { campaign.has_tenures = false }
+        campaign.lines[at].before = before
+        campaign.lines[at].before_mark = mark
+    }
 }
 /// Says which files its first years lie in, and `.None` where nobody knows it yet. What had been counted without them is made again, and a total that goes over a save waits until it is known, for its own file's part alone would
 /// be taken for the whole. What was known once stays while somebody looks anew, also when nobody answers: the list is read again at every write into the folder. True when that is news. In a frame: some microseconds.
 pub fn Campaign.goes_on_from(mut campaign: Campaign, before: Option<view YearsBefore>) -> bool {
     if before is .Some(own) {
-        if campaign.years == .Told && (own.is_guess || (campaign.before.files == own.files && campaign.before.is_unclear == own.is_unclear)) { return false }
+        if campaign.years == .Told && own.is_guess { return false }
+        if campaign.years == .Told && campaign.before.files == own.files && campaign.before.is_unclear == own.is_unclear {
+            // The list is also read anew when a drive comes back: who held the slots is asked of the same files once more, and nothing else is made again.
+            if !campaign.has_tenures || !campaign.may_learn_holders { return false }
+            campaign.has_tenures = false
+            campaign.enter_state()
+            return true
+        }
         campaign.years = .Told
         campaign.before = own.to_owned()
+        campaign.note_beginning()
     } else {
         if campaign.years != .Untold { return false }
         campaign.years = .Awaited

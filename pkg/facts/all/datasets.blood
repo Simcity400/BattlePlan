@@ -1460,6 +1460,12 @@ pub enum AnyDrawing {
 pub fn Dataset.draws_countries(dataset: Dataset) -> bool {
     dataset is .EquipmentStockpile | .AirSuperiority | .Naval(.Convoys | .Supremacy) | .SpendingMonths { .. } | .Army { .. } | .Factories | .FuelBranches | .ResourceSeries | .ArmyExperience | .Supply | .Politics(.Parties | .PowerBalance | .Stability | .CommandPower)
 }
+/// Whether its lines go on before the first hour of a recording that goes on from another one: those of countries, whose parts are numbers of our own or of the game's program. What goes by a number of the game's files, as resources and
+/// equipment do, begins with its recording.
+pub fn Dataset.draws_before(dataset: Dataset) -> bool {
+    dataset is .Army { .. } | .Factories | .FuelBranches | .Fuel | .ArmyExperience | .Supply | .PoliticalPower | .Score | .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } | .Politics(.Stability | .CommandPower)
+        | .SpendingMonths { .. } | .MenLostMonths
+}
 /// Whether its lines can be drawn for some parts alone (`LinesQuestion.parts`): those whose measures rest on tables of their own.
 pub fn Dataset.draws_parts(dataset: Dataset) -> bool { dataset is .Army { .. } | .Factories | .EquipmentProduced { .. } | .AirForceParts { .. } }
 /// The lines of a question that stand in columns.
