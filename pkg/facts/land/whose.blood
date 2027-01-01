@@ -7,8 +7,9 @@ namespace facts.land
 ///
 /// `own`: which rows of the run those are that are held. `hours`, `places`: of every row of the run, `places` as numbers of the texts. `needed`: what everybody needs of the battles of this run (`THIS_RUN`)
 /// and of the ones from which it goes on. `stands`: for each of `log.amended` where the state is: a place in `LandBattles.changes`, and from there on in `more`. Without it they stand as in any finding.
+/// `slot`: the country whose battles are held, where they were read for one.
 @derive(Eq)
-pub struct Crowd { own: Vec<u32>, hours: Vec<i32>, places: Vec<u32>, needed: Vec<BattlesNeeded>, stands: Vec<u32>, more: Vec<BattleSaid> }
+pub struct Crowd { own: Vec<u32>, hours: Vec<i32>, places: Vec<u32>, needed: Vec<BattlesNeeded>, stands: Vec<u32>, more: Vec<BattleSaid>, slot: Option<u32> = .None }
 priv const THIS_RUN: u32 = std.u32.MAX
 /// `rows`, `log`, `battles`, `changes`, `texts`: as in `LandBattles` and its `Crowd.own`. `left`: the hour at which the later run left it, only known while leaves are made.
 @derive(Eq)
@@ -29,6 +30,8 @@ impl record.rows.Value for Crowd {
     fn put(x: Crowd, mut out: std.bytes.Bytes) fails { record.Invalid } { let _ = x; let _ = out }
     fn take(bytes: [u8], mut at: u64) -> Crowd fails { record.Invalid } { let _ = bytes; let _ = at; Crowd.nothing() }
 }
+/// Says for which country they were read.
+pub fn LandBattles.is_of(mut found: LandBattles, slot: u32) { found.crowd.slot = .Some(slot) }
 /// How many battles the run saw begin, held or not.
 fn LandBattles.rows_seen(found: LandBattles) -> u64 { if found.crowd.hours.is_empty() { found.battles.len() } else { found.crowd.hours.len() } }
 /// The hour in which a row of the run began.
@@ -189,10 +192,12 @@ priv fn take_battles(bytes: [u8], mut at: u64) -> LandBattles fails { record.Inv
     let (columns, battles, numbers): (Vec<Vec<i64>>, Vec<FoundBattle>, Vec<i64>) = (facts.sweep.take_columns(bytes, mut at, BATTLE_PARTS + parts)?, [], Vec.filled(parts, 0i64))
     for row in 0..columns[0].len() {
         for part in 0..parts { numbers[part] = columns[BATTLE_PARTS + part][row] }
-        battles.push(FoundBattle {
+        let own = FoundBattle {
             combat: columns[0][row].to_u64(), start: facts.sweep.hour_of(columns[1][row])?, result_hour: if columns[2][row] == 0 { .None } else { .Some(facts.sweep.hour_of(columns[2][row] - 1 + std.i32.MIN.to_i64())?) }
             closed: facts.sweep.hour_of(columns[3][row])?, there_until: facts.sweep.hour_of(columns[4][row])?, said: facts.kit.Parted.of<BattleSaid>(numbers)
-        })
+        }
+        // The file has no word for it. One that only the game's log tells of has the hour of its result for its beginning and nobody who won (`recover_results`); one that was seen was fought for an hour at least.
+        battles.push(FoundBattle { from_log: own.result_hour == .Some(own.start) && own.closed == own.start && own.said.result == RESULT_UNTOLD, ..own })
     }
     let changes = facts.kit.HeldList.take_as_held<BattleSaid>(bytes, mut at)?
     let crowd = Crowd.nothing()

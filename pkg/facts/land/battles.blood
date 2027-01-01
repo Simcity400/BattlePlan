@@ -335,13 +335,15 @@ priv fn runs_before_spans(found: [facts.all.Found], way: facts.all.GoesOn) -> Ve
     }
     runs
 }
-/// An old result may appear for the first time after loading. Only skip as many
-/// results as the line already showed at that province and hour.
+/// How many hours a run may see the end of a battle behind the hour that the game's log has for it.
+priv const SEEN_LATE: i32 = 1
+/// An old result may appear for the first time after loading. One that the line already showed is known again by its province, by who fought and by its hour, which the game's log often puts one hour before the one in which a run
+/// saw the end. Two battles can end in one place in one hour, so who is the same on both sides and ended in that very hour goes before who only may be.
 priv fn find_retained(found: [facts.all.Found], own: LandBattles, runs: [(u64, i32, i32)], through: i32, mut fates: [BattleFate]) {
     let dates: Set<i32> = Set.new()
-    for battle in own.battles { if battle.from_log && battle.start <= through { let _ = dates.insert(battle.start) } }
+    for battle in own.battles { if battle.from_log && battle.start <= through { for late in 0..=SEEN_LATE { let _ = dates.insert(battle.start + late) } } }
     if dates.is_empty() { return }
-    let seen: Map<(i32, u32), u32> = Map.new()
+    let seen: Map<(i32, u32), Vec<BattleMark>> = Map.new()
     for (at, _, shown) in runs {
         let (.Some(earlier), .Some(join)) = (facts.all.lent(found[at].land_battles), facts.all.lent(found[at].battle_join)) else { continue }
         for row in 0..earlier.battles.len() {
@@ -349,18 +351,72 @@ priv fn find_retained(found: [facts.all.Found], own: LandBattles, runs: [(u64, i
             let battle = earlier.battles[row]
             if battle.closed > shown || !dates.contains(battle.closed) { continue }
             if join.origin_of(found[at].run, earlier.row_of(row)) is .None { continue }
+            let mark = earlier.mark(earlier.said_at(found[at].run, row.to_u32(), shown))
             let key = (battle.closed, province_kept(earlier.texts, battle.said.place))
-            let count = seen.get_cloned(key) ?? 0
-            seen.insert(key, count + 1)
+            let marks = seen.get_cloned(key) ?? []
+            marks.push(move mark)
+            seen.insert(key, marks)
         }
     }
+    for is_exact in [true, false] {
+        for late in 0..=SEEN_LATE {
+            for row in 0..own.battles.len() {
+                let battle = own.battles[row]
+                if !battle.from_log || fates[row] == .Known { continue }
+                let (key, mark) = ((battle.start + late, province_kept(own.texts, battle.said.place)), own.mark(battle.said))
+                let .Some(marks) = seen.get_cloned(key) else { continue }
+                let .Some(place) = marks.find_index({ held => if is_exact { mark.is_same(held) } else { mark.is_of(held) } }) else { continue }
+                let _ = try marks.remove(place)
+                seen.insert(key, marks)
+                fates[row] = .Known
+            }
+        }
+    }
+    find_retained_in_crowd(found, own, runs, through, mut fates)
+}
+/// The same where a run is told about one country: of the battles of others it has the hour and the place, and not when they ended. What the log tells once more of such a one is the last that began there by then and is not taken yet.
+priv fn find_retained_in_crowd(found: [facts.all.Found], own: LandBattles, runs: [(u64, i32, i32)], through: i32, mut fates: [BattleFate]) {
+    if own.crowd.hours.is_empty() { return }
+    // Of the country's own the run before holds every one.
+    let named: Set<u32> = Set.new()
+    for chosen in own.log.chosen { if own.crowd.slot is .Some(slot) && chosen.value != slot.to_u64() && chosen.value != facts.kit.joined_later(slot.to_u64()) { continue }; let _ = named.insert(chosen.row) }
+    let left: Map<u32, Vec<u64>> = Map.new()
     for row in 0..own.battles.len() {
         let battle = own.battles[row]
-        if !battle.from_log { continue }
-        let key = (battle.start, province_kept(own.texts, battle.said.place))
-        if seen.get_cloned(key) is .Some(count) && count > 0 {
+        if !battle.from_log || fates[row] != .New || battle.start > through || named.contains(row.to_u32()) { continue }
+        let province = province_kept(own.texts, battle.said.place)
+        if province == 0 { continue }
+        let rows = left.get_cloned(province) ?? []
+        rows.push(row)
+        left.insert(province, rows)
+    }
+    if left.is_empty() { return }
+    // By province when the battles there began that no part holds.
+    let began: Map<u32, Vec<i32>> = Map.new()
+    for (at, _, shown) in runs {
+        let (.Some(earlier), .Some(join)) = (facts.all.lent(found[at].land_battles), facts.all.lent(found[at].battle_join)) else { continue }
+        if earlier.crowd.hours.is_empty() { continue }
+        let provinces: Map<u32, u32> = Map.new()
+        for row in join.rows {
+            let hour = earlier.hour_of_row(row.to_u64())
+            if hour > shown || earlier.held_at(row) is .Some(_) { continue }
+            let place = earlier.place_of_row(row)
+            let province = provinces.get_cloned(place) ?? province_kept(earlier.texts, place)
+            provinces.insert(place, province)
+            if !left.contains(province) { continue }
+            let hours = began.get_cloned(province) ?? []
+            hours.push(hour)
+            began.insert(province, hours)
+        }
+    }
+    left.for_each { province, rows =>
+        let hours = began.get_cloned(province) ?? []
+        hours.sort()
+        for row in rows {
+            let count = hours.view_of().partition_point({ hour => hour <= own.battles[row].start })
+            if count == 0 { continue }
+            let _ = try hours.remove(count - 1)
             fates[row] = .Known
-            seen.insert(key, count - 1)
         }
     }
 }

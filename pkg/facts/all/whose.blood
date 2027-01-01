@@ -106,7 +106,7 @@ pub fn leaves_read(on: record.file.Recording, runs: [u32], findings: [Finding], 
     let all: Vec<Found> = [Found.nothing(run) for run in runs]
     for finding in findings {
         match finding.cut_from()? {
-            .LandBattles => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.land.LandBattles>(on, runs, slot)? { all[next].land_battles = .Some(move own); next += 1 } }
+            .LandBattles => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.land.LandBattles>(on, runs, slot)? { let held = own; held.is_of(slot); all[next].land_battles = .Some(move held); next += 1 } }
             .DivisionEvents => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.land.DivisionEvents>(on, runs, slot)? { all[next].division_events = .Some(move own); next += 1 } }
             .EventChoices => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.politics.ChoiceEvents>(on, runs, slot)? { all[next].choices = .Some(move own); next += 1 } }
             .Decisions => { let next: u64 = 0; for own in move facts.sweep.leaves_read<facts.politics.FoundDecisions>(on, runs, slot)? { all[next].decisions = .Some(move own); next += 1 } }
