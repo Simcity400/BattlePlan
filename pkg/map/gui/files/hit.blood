@@ -121,6 +121,11 @@ pub fn Layout.hit_area(layout: Layout, hit_region: Region, origin: [i32; 2]) -> 
     .Some(HitArea { form: own.form, world, pivot, scale: chain.scale, shape: own.shape, clip, alpha: own.alpha })
 }
 
+/// Where the element stands, in whole pixels. A scaled picture is drawn from its lower edge, so its rectangle can begin a part of a pixel higher.
+pub fn Region.corner(own: Region) -> [i32; 2] {
+    if own.hit is .Some(shape) && shape.shape is .Sprite { .. } { shape.position } else { [own.rect[0].to_i32(), own.rect[1].to_i32()] }
+}
+
 /// The rectangle around it on the screen, one pixel wider on each side as the game has it. None if its clip leaves nothing.
 pub fn HitArea.bounds(area: HitArea) -> Option<[f32; 4]> {
     let size: [f32; 2] = match area.shape { .Sprite { frame, .. } => frame, .Text { size, .. } | .Rectangle(size) => [size[0].to_f32(), size[1].to_f32()] }

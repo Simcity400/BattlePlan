@@ -657,3 +657,20 @@ test "a loss flag's overlay does not extend its hover onto the number below" {
         assert held.parts.any({ part => part.kind is .MaskedFlag { flag: cell, flag_coords, rect, .. } && cell.at == 19 && flag_coords == [0.25f32, 0.5, 0.5, 0.125] && rect == [12.0f32, 8.0, 21.0, 15.0] })
     }
 }
+
+test "a scaled picture stands where its file puts it, though it is drawn from its lower edge" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let interface = sample_interface("containerWindowType = { name = w size = { width = 100 height = 50 } iconType = { name = icon spriteType = GFX_plain scale = 0.75 position = { x = 5 y = 6 } } }")
+        let given = Given.of(interface, bench.texts, bench.art)
+        let window = Window.new(given, b"w")?
+        let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
+        instance.gui_show(window, window.root())
+        let _ = instance.lay(given, window, PLAIN, mut bench.walk)
+        let .Some(layout) = instance.layout() else { assert false }
+        let icon = at_name(window, "icon")
+        let .Some(at) = std.slice.find_index(layout.regions, { own => own.path == icon }) else { assert false }
+        // Ten rows are seven and a half now, and seven of them count.
+        assert layout.regions[at].rect[1] == 5.5f32 && layout.regions[at].corner() == [5, 6]
+    }
+}
