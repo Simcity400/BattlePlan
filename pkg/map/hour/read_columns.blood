@@ -7,7 +7,6 @@ namespace map.hour
 pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } { read_pieces(on, kept, history, columns, [], mut out) }
 
 /// What is read for an hour, one piece beside the others.
-@derive(Copy)
 enum Piece {
     /// The cells of all tables that are no logs, but for what lies as pages.
     States
@@ -17,8 +16,8 @@ enum Piece {
     Log(u64)
     /// The recorder's notes of the run at this place. In a long run they take longer than all keys.
     Notes(u64)
-    /// The keys that the table at this place of the view has in the run at that place.
-    Keys { table: u64, run: u64 }
+    /// The keys that the tables at these places of the view have in the run at that place. Those of many lie in one pack, which takes longer to unpack than they to read: one piece has all of them.
+    Keys { tables: Vec<u64>, run: u64 }
     /// The looks of the map in the run at this place.
     Looks(u64)
 }
@@ -29,7 +28,7 @@ priv enum PieceRead {
     Pages(Vec<PageColumn>)
     Log(u64, record.hour.LogAt)
     Notes(u64, Result<Option<record.hour.ReadMarks>, record.file.Refused>)
-    Keys(u64, RowsNews)
+    Keys(Vec<(u64, RowsNews)>)
 }
 
 /// A table whose columns are read, and where the view has them.
@@ -40,7 +39,7 @@ priv struct TableAsked {
 }
 
 /// The same, and beside it what else is lacking.
-fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], lacks: [Piece], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], move lacks: Vec<Piece>, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     let .At(moment) = out.shown else { return }
     let asked: Vec<TableAsked> = []
     let (looks, look_places): (Vec<record.looks.Look>, Vec<u64>) = ([], [])
@@ -64,7 +63,7 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     let left = paged.left_by(asked, states, paged.is_page)
     let wishes = wishes_of(left, out.tables, history, chapter, moment.at.run)
     let log_tables: Vec<record.file.TableId> = [out.tables[asked[i].table].table for i in logs]
-    let pieces = lacks.to_vec()
+    let pieces = lacks
     if !paged.wishes.is_empty() { pieces.push(.Pages) }
     if !wishes.is_empty() { pieces.push(.States) }
     for i in 0..logs.len() { pieces.push(.Log(i)) }
@@ -103,7 +102,10 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
                 let (none, unheld): (History, Vec<Unheld>) = (History.nothing(), [])
                 out.own = none.begin_run(on, on.runs[at], on.container.runs[at].clone(), notes, mut unheld)
             }
-            .Keys(table, rows) => out.tables[table].own_rows.take(rows, [])
+            .Keys(own) => for one in move own {
+                let (table, rows) = move one
+                out.tables[table].own_rows.take(rows, [])
+            }
             .Looks(planes, told) => {
                 unpacked.join(move told)
                 let next: u64 = 0
@@ -265,7 +267,11 @@ priv fn read_piece(on: record.file.Recording, moment: Moment, logs: [record.file
     match piece {
         .Log(at) => .Log(at, read_log(on, logs[at], moment))
         .Notes(at) => .Notes(at, notes_of(on, at))
-        .Keys { table, run } => .Keys(table, tables[table].own_rows.follow(on, on.runs.view_of()[run..run + 1]))
+        .Keys { tables: own, run } => {
+            let named: Vec<record.file.TableId> = [tables[table].table for table in own]
+            let kept = if own.len() > 1 { record.hour.Kept.of_shared_keys(on, named, [on.runs[run].directory.run]) } else { record.hour.Kept.nothing() }
+            .Keys([(table, tables[table].own_rows.follow(on, kept, on.runs.view_of()[run..run + 1])) for table in own])
+        }
         .States | .Pages | .Looks(_) => .Looks([], record.file.Unpacked.nothing())
     }
 }
@@ -279,6 +285,7 @@ fn HourColumns.lacks(mut out: HourColumns, on: record.file.Recording, history: H
     if is_known && columns.is_empty() { return lacks }
     let .Some(run) = on.runs.find_index({ held => held.directory.run == moment.at.run }) else { return lacks }
     if !is_known && !(out.own.place is .Some(place) && place == on.container.runs[run]) { lacks.push(.Notes(run)) }
+    let packs: Vec<(Option<record.file.Extent>, Vec<u64>)> = []
     let last = std.u64.MAX
     for at in columns {
         let table = out.columns[at].table
@@ -286,8 +293,12 @@ fn HourColumns.lacks(mut out: HourColumns, on: record.file.Recording, history: H
         last = table
         if is_known && history.rows.has(out.tables[table].table) { continue }
         let .Some(held) = on.runs[run].directory.table(out.tables[table].table) else { continue }
-        if held.shape == .State && out.tables[table].own_rows.turn_to(moment.at.run, held.key_blocks) { lacks.push(.Keys { table, run }) }
+        if held.shape == .State && out.tables[table].own_rows.turn_to(moment.at.run, held.key_blocks) {
+            let pack: Option<record.file.Extent> = if !held.key_blocks.is_empty() && held.key_blocks[0].section.slot is .Some(_) { .Some(held.key_blocks[0].section.extent) } else { .None }
+            if pack is .Some(_) && packs.find_index({ one => one.0 == pack }) is .Some(place) { packs[place].1.push(table) } else { packs.push((pack, [table])) }
+        }
     }
+    for one in move packs { lacks.push(.Keys { tables: one.1, run }) }
     lacks
 }
 

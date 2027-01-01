@@ -47,6 +47,16 @@ test "a key has one number in all runs, and a run that cannot be read spoils no 
     assert (try in_run(rows, .Recorded(201), 1)) is .Err(why) && why.why.ends_with(" is not known to the history, so nobody knows its rows")
 }
 
+test "a key that stands twice in the first run has one number all the same, and the next run finds it" {
+    let table = record.file.TableId.Recorded(200)
+    for first in [[5u64, 9, 5, 7], [5, 7, 7, 9]] {
+        let made = grown(RowsOfTable { table, keys: [], runs: [], chapters: [] }, [(1, .Ok(keys(first))), (2, .Ok(keys([7, 5, 8])))])
+        let numbers = made.runs[0].numbers.view_of()
+        for at in 0..first.len() { assert made.keys[numbers[at].to_u64()] == keys(first)[at] }
+        assert made.keys.len() == 4 && [made.keys[number.to_u64()] for number in made.runs[1].numbers] == keys([7, 5, 8])
+    }
+}
+
 test "a division at sea keeps its movement when a new chapter reuses the row" {
     let all = keys([10, 20, 30])
     let before = RunRows { keys: all, numbers: [0, 1, 2], rising: true, order: [] }
@@ -97,6 +107,26 @@ test "rows keep their numbers while a run grows, and stand in the order of their
     let rows = MapRows { tables: [made] }
     let .Some(one) = in_run(rows, table, 1)? else { assert false; return }
     assert one.numbers.to_vec() == [0u32, 3, 2] && one.key(1).low == 25
+}
+
+test "thousands of rows stand in the order of their keys, whichever bytes those differ in, and equal keys in the order of their rows" {
+    let table = record.file.TableId.Recorded(200)
+    // In all bytes, in some of both halves, and in none.
+    for (high, low) in [(0xffff_ffff_ffff_ffffu64, 0xffff_ffff_ffff_ffffu64), (0xff00_0000_0000_00ff, 0x00ff_0000_ff00), (0, 0xff), (0, 0)] {
+        let (seed, all): (u64, Vec<record.file.Key>) = (7, [])
+        for _ in 0..3_000u64 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            all.push(record.file.Key { high: (seed ^ seed >> 29) & high, low: (seed.rotate_left(23) ^ seed >> 31) & low })
+        }
+        let rows = MapRows { tables: [grown(RowsOfTable { table, keys: [], runs: [], chapters: [] }, [(1, .Ok(all.clone()))])] }
+        let .Some(one) = in_run(rows, table, 1)? else { assert false; return }
+        assert one.len() == all.len()
+        for place in 1..one.len() {
+            let (before, here) = (one.by_key(place - 1), one.by_key(place))
+            assert all[before] < all[here] || all[before] == all[here] && before < here
+        }
+        for row in 0..all.len() { assert one.key(row) == all[row] && one.find(all[row]) is .Some(found) && all[found] == all[row] }
+    }
 }
 
 test "a chapter has the rows that it names, in its own order" {

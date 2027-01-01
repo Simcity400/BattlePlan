@@ -421,7 +421,7 @@ pkg/record/hour/log.blood read_parts: a Result for each block
 pkg/record/derive/frame/read.blood keys_or_why: NoKeys.unread has the refusal itself
 pkg/facts/kit/read.blood make_tables: TableMade.put has the refusal of each table
 pkg/map/hour/read_columns.blood read_states: the standing of each plane (HourColumns.take_tables)
-pkg/map/hour/rows.blood RowsOfTable.follow_with RowsOfTable.go_on: TableInRun.refused, and the run is read again the next time
+pkg/map/hour/rows.blood RowsOfTable.go_on: TableInRun.refused, and the run is read again the next time
 pkg/dash/page/side_by_side.blood run_all Bench.run: Bench.done, with which make_round fails
 pkg/campaign/content/content.blood pack_of: content.Refused with its words
 pkg/campaign/content/windows.blood aircraft_of read_aircraft: content.Refused with its words
