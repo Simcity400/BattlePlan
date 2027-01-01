@@ -187,6 +187,15 @@ test "new buildings grow, a few in each picture, and a ruin stays one between tw
     more.build(buildings.lot(1, 7) ?? NO_ROW, row(9, 6, 6, 0))
     fresh.take(buildings, more, true)
     assert sleeps && wakes_one && fresh.is_settled == [false, false]
+    // Behind an hour that shows none, as under a hand that drags, each group still wakes for what it hangs on.
+    fresh.withdraw()
+    assert fresh.memories.is_empty() && !fresh.hanging.owners.is_empty()
+    fresh.take(buildings, again, false)
+    fresh.is_still = true
+    for number in 0u64..2 { fresh.go_through(buildings, again, number, true, mut allowed) }
+    let stands_again = fresh.is_settled == [true, true] && fresh.memories[2].model == 22
+    fresh.take(buildings, ruined, true)
+    assert stands_again && fresh.is_settled == [true, false]
     fresh.take(buildings, hour, false)
     fresh.near = 0
     fresh.go_through(buildings, hour, 1, true, mut allowed)

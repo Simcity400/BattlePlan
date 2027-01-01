@@ -43,10 +43,11 @@ priv struct HourBefore {
     fog: Vec<u8> = []
     harbours: Vec<Option<bool>> = []
     ports: Vec<bool> = []
-    /// The groups of each lot, behind them those of each place of the fog and those of each harbour's sea: where the stretch of each begins in `owners`, and the end.
-    starts: Vec<u32> = []
-    owners: Vec<u32> = []
 }
+
+/// Which groups hang on each lot, behind them those of each place of the fog and those of each harbour's sea: where the stretch of each begins in `owners`, and the end. The still map alone says it, so it
+/// outlives an hour that says nothing of buildings, as under a hand that drags. `counts`: of how many of each, of how many places and of how many groups.
+priv struct Hanging { counts: [u64; 5] = [0; 5], starts: Vec<u32> = [], owners: Vec<u32> = [] }
 
 /// The stretch of the map whose figures were handed to the crowd.
 @derive(Copy, Eq)
@@ -62,6 +63,7 @@ pub struct BuildingsShown {
     is_near: Vec<bool> = []
     is_settled: Vec<bool> = []
     before: HourBefore = HourBefore {}
+    hanging: Hanging = Hanging {}
     near: u64 = 0
     /// The groups of which anything is remembered.
     is_touched: Vec<bool> = []
@@ -148,6 +150,8 @@ priv fn BuildingsShown.wake(mut shown: BuildingsShown, buildings: Buildings, hou
     let (lots, fogs, seas) = (hour.lots.len(), hour.fog.len(), hour.harbours.len())
     if shown.before.built.len() != lots || shown.before.fog.len() != fogs || shown.before.harbours.len() != seas || shown.before.ports.len() != buildings.groups.len() {
         shown.before = HourBefore.of(buildings, hour)
+        let counts = [lots, fogs, seas, buildings.stands.len(), buildings.groups.len()]
+        if shown.hanging.counts != counts { shown.hanging = Hanging.of(buildings, counts) }
         return shown.unsettle()
     }
     for at in 0..lots {
@@ -175,10 +179,15 @@ priv fn BuildingsShown.wake(mut shown: BuildingsShown, buildings: Buildings, hou
         shown.is_settled[number] = false
     }
 }
-priv fn BuildingsShown.let_go(mut shown: BuildingsShown, piece: u64) { for at in shown.before.starts[piece]..shown.before.starts[piece + 1] { shown.is_settled[shown.before.owners[at.to_u64()].to_u64()] = false } }
+priv fn BuildingsShown.let_go(mut shown: BuildingsShown, piece: u64) { for at in shown.hanging.starts[piece]..shown.hanging.starts[piece + 1] { shown.is_settled[shown.hanging.owners[at.to_u64()].to_u64()] = false } }
 
 priv fn HourBefore.of(buildings: Buildings, hour: BuildingsHour) -> HourBefore {
-    let (lots, fogs, seas) = (hour.lots.len(), hour.fog.len(), hour.harbours.len())
+    HourBefore {
+        built: [BuiltLot { turn: if own.turn == hour.turn && own.row.level > 0 { 1 } else { 0 }, row: own.row } for own in hour.lots], fog: hour.fog.clone(), harbours: hour.harbours.clone(), ports: [hour.has_port(group.province) for group in buildings.groups]
+    }
+}
+priv fn Hanging.of(buildings: Buildings, counts: [u64; 5]) -> Hanging {
+    let (lots, fogs, seas) = (counts[0], counts[1], counts[2])
     let owners: Vec<(u32, u32)> = []
     for number in 0..buildings.groups.len() {
         let group = buildings.groups[number]
@@ -193,9 +202,7 @@ priv fn HourBefore.of(buildings: Buildings, hour: BuildingsHour) -> HourBefore {
         }
     }
     owners.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
-    let out = HourBefore {
-        built: [BuiltLot { turn: if own.turn == hour.turn && own.row.level > 0 { 1 } else { 0 }, row: own.row } for own in hour.lots], fog: hour.fog.clone(), harbours: hour.harbours.clone(), ports: [hour.has_port(group.province) for group in buildings.groups]
-    }
+    let out = Hanging { counts }
     let next: u64 = 0
     for piece in 0..lots + fogs + seas {
         out.starts.push(out.owners.len().to_u32())
@@ -492,7 +499,7 @@ pub fn BuildingsShown.is_growing(shown: BuildingsShown) -> bool { shown.grows }
 /// Shows no building: the layer is refused at this hour.
 pub fn BuildingsShown.withdraw(mut shown: BuildingsShown) {
     let version = shown.crowd.version
-    shown = BuildingsShown {}
+    shown = BuildingsShown { hanging: std.mem.replace(mut shown.hanging, Hanging {}) }
     // Whoever compares versions sees that others stand there now.
     shown.crowd.version = version + 1
 }
