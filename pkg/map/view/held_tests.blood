@@ -3002,7 +3002,8 @@ priv fn Guest.look_in(mut guest: Guest, on: record.file.Recording, held: Held, a
     // What stays with the file nobody has read yet.
     let told = map.hour.Wanted.nothing()
     for place in chosen.columns { if guest.room.shown.columns[place].is_read { told.add(guest.room.shown.columns[place].column) } }
-    assert guest.room.shown.differences(held.history, on, guest.room.shown.choose(told), mut guest.cells).is_empty()
+    let wrong = guest.room.shown.differences(held.history, on, guest.room.shown.choose(told), mut guest.cells)
+    if !wrong.is_empty() { fail map.hour.Withheld { why: "session ${at.run}, hour ${at.hour}, ${told.tables.len()} tables: ${std.text.join(wrong, "; ")}" } }
     let hour = guest.room.shown.look(held.history)
     while guest.reads.len() < guest.room.shown.tables.len() { guest.reads.push(map.hour.RowsRead.nothing()) }
     if guest.since is .Some(since) {
