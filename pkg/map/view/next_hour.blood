@@ -108,6 +108,7 @@ pub struct NextHour {
     /// What is told of its hour in the marks, and that: of the hour that it made last.
     check: map.layers.run.LayerCheck = .Nothing
     checked: str = ""
+    pictures: Option<map.layers.run.PictureCheck> = .None
     /// The ground that the picture itself showed when this was asked for, without the room around it, and what the hour before had on it.
     seen_ground: map.layers.run.Ground = map.layers.run.Ground { west: 0.0f32, east: 0.0f32, south: 0.0f32, north: 0.0f32 }
     things: map.layers.run.ThingsBefore = map.layers.run.ThingsBefore {}
@@ -264,8 +265,12 @@ fn NextLane.leaves(mut lane: NextLane) {
     lane.stores = []
 }
 
-/// What the check says of the hour that was made last in its room, for the marks. Empty where nobody checks.
-pub fn NextHour.told(next: NextHour) -> str { next.checked.clone() }
+/// What the check says of the hour that was made last in its room, for the marks, and of all pictures until it was asked for. Empty where nobody checks.
+pub fn NextHour.told(next: NextHour) -> str {
+    let .Some(own) = next.pictures else { return next.checked.clone() }
+    let others = std.text.join([ "${one.0}: ${one.1}" for one in own.others ], "; ")
+    "${next.checked} | pictures alike ${own.alike}, others ${own.others.len()} $others"
+}
 /// Whether a picture sleeps until it is there (`SoughtWait`): then it goes before everything else, as the picture itself does.
 pub fn NextHour.is_awaited(next: NextHour) -> bool { next.is_sought }
 /// Works it out, on a task beside the pictures. All threads help.
@@ -347,6 +352,8 @@ priv fn NextHour.work_texts(mut next: NextHour, source: Source, given: MapGiven)
     let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world }
     for of in next.passes { next.texts.push(next.passed.work(source, ask, of)) }
 }
+/// How many pieces of ground each layer that leaves something out is tried at in an hour.
+priv const BORDERS: u64 = 8
 priv fn NextHour.tell_check(mut next: NextHour, source: Source, ask: HourAsk, world: map.world.World) needs { SlotWork } {
     let (hour, things) = (next.at.at.hour, next.slot.layers.things_told(world.basis(), next.seen_ground, mut next.things))
     if next.check == .Counted {
@@ -354,7 +361,7 @@ priv fn NextHour.tell_check(mut next: NextHour, source: Source, ask: HourAsk, wo
         return
     }
     let edges: u64 = 0
-    let others = next.slot.layers.against_nothing(scene_beside(next.slot.pair, source, ask, next.is_awaited()), mut edges)
+    let others = next.slot.layers.against_nothing(scene_beside(next.slot.pair, source, ask, next.is_awaited()), BORDERS, mut edges)
     next.checked = if others.is_empty() { "built twice $hour, alike: at $edges borders, $things" } else { "built twice $hour, OTHER ${std.text.join(others, ", ")}: $things" }
 }
 /// The columns of the hour. Answers whether the memory had all of it that will come there, but for what the picture itself goes without (`NextHour.without`).
@@ -508,6 +515,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.fills = !is_near && !next.is_sought
     next.starts_from = if rests && !is_near { .Some(before.at) } else { .None }
     next.check = lane.check
+    next.pictures = slot.picture_check.clone()
     next.seen_ground = ask.ground
     next.start_speed = thousandths(ask.sets ?? 0.0)
     next.hour_ns = if ask.plays is .Some(plays) && plays.speed > 0.0 { (1.0e9 / plays.speed).to_u64() } else { std.u64.MAX }

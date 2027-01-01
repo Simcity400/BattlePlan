@@ -394,8 +394,11 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn
     if sent is .Some(own) { .Half(own) } else { .Draw }
 }
 
-/// From now on the marks say of each hour that is made ahead what this asks (`map.layers.run.LayerCheck`).
-pub fn View.check_layers(mut view_: View, check: map.layers.run.LayerCheck) { view_.next.check = check }
+/// From now on the marks say of each hour that is made ahead what this asks (`map.layers.run.LayerCheck`), and with it of the pictures until then.
+pub fn View.check_layers(mut view_: View, check: map.layers.run.LayerCheck) {
+    view_.next.check = check
+    view_.slot.picture_check = if check == .Twice { .Some(map.layers.run.PictureCheck {}) } else { .None }
+}
 
 /// The picture has gone to its hour. `hand`: the one that was asked for.
 fn View.note_turned(mut view_: View, turn: ViewTurn, line: u64, hand: i32) {

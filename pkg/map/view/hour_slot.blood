@@ -61,6 +61,8 @@ pub struct HourSlot {
     lacks_next: bool = false
     /// Whether the hour that was worked out ahead in it was read from the file (`fill_ahead`).
     was_read: bool = false
+    /// Where somebody checks what the pictures show (`View.check_layers`).
+    picture_check: Option<map.layers.run.PictureCheck> = .None
     /// The ground that its layers are made for (`ground_ahead.blood`).
     ground: Option<map.layers.run.Ground> = .None
     /// Whether layers that the camera newly comes near are left to whoever works beside the pictures (`HourSlot.turn_on`).
@@ -385,6 +387,11 @@ fn HourSlot.turn_later(mut slot: HourSlot, source: Source, asked: map.hour.Momen
     if part != .Front { slot.lacks_layers = false }
     if part != .Front && slot.layers.waits() && !slot.is_helped && !slot.has_ground_alone() { slot.build_waiting(source, now, ask)? }
     if part != .Front { slot.layers.count_missing() }
+    if part != .Front && slot.picture_check is .Some(check) {
+        let own = check.clone()
+        slot.layers.check_picture(map.layers.run.Scene { ground: seen.ground, ..scene_of(slot.pair, source, ask, false) }, mut own)
+        slot.picture_check = .Some(own)
+    }
     slot.show_later(source.line, now)
 }
 
