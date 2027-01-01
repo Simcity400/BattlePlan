@@ -112,53 +112,68 @@ fn Desk.occupied_lines(desk: Desk, state: u32, marker: bool, mut out: map.base.T
     match found {
         .Err(refusal) => out.refuse("province state resistance", refusal.why)
         .Ok(read) => {
-            let shown = if read is .Some(row) { marker || row.active != 0 } else { false }
-            let .Some(row) = read else {
-                put_line(mut out, "state resistance", 0, try desk.say("RESISTANCE_NOT_OPERATIONAL", []))
-                return
-            }
-            if !shown {
-                put_line(mut out, "state resistance", 0, try desk.say("RESISTANCE_NOT_OPERATIONAL", []))
-                return
-            }
-            let lines = Lines.new()
-            let whole: Option<record.tables.base.OccupationHover> = if row.hover is .Value(own) { own.clone() } else { .None }
-            let text: Result<str, content.Refused> = if whole is .Some(hover) && row.modifier_sources is .Value(sources) { try desk.resistance_sections(row, hover, sources, marker, mut lines) } else if marker {
-                .Err(refused("occupation marker resistance description is not recorded"))
-            } else { try desk.resistance_outline(row, mut lines) }
-            put_line(mut out, "occupied state", 0, text)
-            for (key, why) in lines.refused { out.refuse("state resistance", "$key: $why") }
+            if read is .Some(row) && (marker || row.active != 0) {
+                let lines = Lines.new()
+                put_line(mut out, "occupied state", 0, try desk.occupied_text(row, marker, mut lines))
+                for (key, why) in lines.refused { out.refuse("state resistance", "$key: $why") }
+            } else { put_line(mut out, "state resistance", 0, try desk.say("RESISTANCE_NOT_OPERATIONAL", [])) }
         }
     }
 }
+/// A mark tells of the resistance alone.
+priv fn Desk.occupied_text(desk: Desk, row: record.tables.domains.politics.StateResistanceRow, marker: bool, mut lines: Lines) -> str fails { content.Refused } {
+    if marker {
+        let is_recorded = row.hover is .Value(.Some(_)) && row.modifier_sources is .Value(_)
+        if !is_recorded { fail refused("occupation marker resistance description is not recorded") }
+        desk.rows.resistance_lines(row, mut lines)?
+        return lines.joined()
+    }
+    lines.text.push("\u{11}H${desk.named_state(row.state)?}\u{11}!")
+    lines.text.push("")
+    desk.rows.resistance_lines(row, mut lines)?
+    lines.gap()
+    desk.rows.compliance_lines(row, mut lines)?
+    lines.joined()
+}
+/// How strong the resistance is, where it goes, and what it does. The window of a state tells the same.
+fn RowsGiven.resistance_lines(rows: RowsGiven, row: record.tables.domains.politics.StateResistanceRow, mut lines: Lines) fails { content.Refused } {
+    if row.hover is .Value(.Some(hover)) && row.modifier_sources is .Value(sources) { rows.resistance_sections(row, hover, sources, mut lines)? } else { rows.resistance_outline(row, mut lines)? }
+}
+/// The same of the compliance.
+fn RowsGiven.compliance_lines(rows: RowsGiven, row: record.tables.domains.politics.StateResistanceRow, mut lines: Lines) fails { content.Refused } {
+    if row.hover is .Value(.Some(hover)) && row.modifier_sources is .Value(sources) { rows.compliance_sections(row, hover, sources, mut lines)? } else { rows.compliance_outline(row, mut lines)? }
+}
 
-fn Desk.state_row(desk: Desk, state: u32) -> record.tables.domains.world.StateRow fails { content.Refused } { desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "state row absent")? }
-fn Desk.named_state(desk: Desk, state: u32) -> str fails { content.Refused } { desk.state_name(desk.state_row(state)?, "state content name absent")? }
+fn Desk.state_row(desk: Desk, state: u32) -> record.tables.domains.world.StateRow fails { content.Refused } { desk.rows.state_row(state)? }
+fn Desk.named_state(desk: Desk, state: u32) -> str fails { content.Refused } { desk.rows.named_state(state)? }
+fn Desk.province_slot(desk: Desk, raw: u32) -> u32 fails { content.Refused } { desk.rows.province_slot(raw)? }
+priv fn RowsGiven.state_row(rows: RowsGiven, state: u32) -> record.tables.domains.world.StateRow fails { content.Refused } { rows.row<record.tables.domains.world.StateRow>(state.to_u64(), "state row absent")? }
+priv fn RowsGiven.named_state(rows: RowsGiven, state: u32) -> str fails { content.Refused } { rows.state_name(rows.state_row(state)?, "state content name absent")? }
 /// The slot of a country in the words of the cards of provinces.
-fn Desk.province_slot(desk: Desk, raw: u32) -> u32 fails { content.Refused } { present(desk.links().slot(raw), "CountryLinks lacks $raw")? }
+priv fn RowsGiven.province_slot(rows: RowsGiven, raw: u32) -> u32 fails { content.Refused } { present(rows.links.slot(raw), "CountryLinks lacks $raw")? }
 /// Whether the holder claims the state.
-priv fn Desk.has_claim(desk: Desk, state: u32) -> bool fails { content.Refused } {
-    let holder = desk.state_row(state)?.controller
-    let slot = desk.province_slot(holder)?
-    let row = desk.row<record.tables.domains.politics.StateCoreRow>(state.to_u64(), "the state's core and claim row is absent")?
+priv fn RowsGiven.has_claim(rows: RowsGiven, state: u32) -> bool fails { content.Refused } {
+    let holder = rows.state_row(state)?.controller
+    let slot = rows.province_slot(holder)?
+    let row = rows.row<record.tables.domains.politics.StateCoreRow>(state.to_u64(), "the state's core and claim row is absent")?
     let .Value(claims) = row.claims else { fail refused("the state's claims are not recorded") }
-    for claim in claims { if claim == holder || (claim != 0 && holder != 0 && desk.province_slot(claim)? == slot) { return true } }
+    for claim in claims { if claim == holder || (claim != 0 && holder != 0 && rows.province_slot(claim)? == slot) { return true } }
     false
 }
-priv fn Desk.holder_stability(desk: Desk, state: u32) -> record.tables.domains.politics.CountryStabilityInputRow fails { content.Refused } {
-    let slot = desk.province_slot(desk.state_row(state)?.controller)?
-    for row in desk.all<record.tables.domains.politics.CountryStabilityInputRow>()? { if desk.links().slot(row.country) == .Some(slot) { return row.clone() } }
+priv fn RowsGiven.holder_stability(rows: RowsGiven, state: u32) -> record.tables.domains.politics.CountryStabilityInputRow fails { content.Refused } {
+    let slot = rows.province_slot(rows.state_row(state)?.controller)?
+    for row in rows.all<record.tables.domains.politics.CountryStabilityInputRow>()? { if rows.links.slot(row.country) == .Some(slot) { return row.clone() } }
     fail refused("the controller's stability inputs are absent")
 }
 /// Whether a country has land of its own and holds none of any.
-priv fn Desk.has_capitulated(desk: Desk, country: u32) -> bool fails { content.Refused } {
-    let slot = desk.province_slot(country)?
-    for row in desk.all<record.tables.domains.presentation.CountryCounterInputRow>()? { if desk.links().slot(row.country) == .Some(slot) { return row.owned_state_count >= 1 && row.controlled_state_count == 0 } }
+priv fn RowsGiven.has_capitulated(rows: RowsGiven, country: u32) -> bool fails { content.Refused } {
+    let slot = rows.province_slot(country)?
+    for row in rows.all<record.tables.domains.presentation.CountryCounterInputRow>()? { if rows.links.slot(row.country) == .Some(slot) { return row.owned_state_count >= 1 && row.controlled_state_count == 0 } }
     fail refused("the occupied country has no CountryCounterInputs row")
 }
-priv fn Desk.victory_points(desk: Desk, state: u32) -> i64 fails { content.Refused } {
-    let states = column_in(desk.frame(), .Provinces, "state")?
-    let points = column_in(desk.frame(), .Provinces, "victory_points")?
+priv fn RowsGiven.victory_points(rows: RowsGiven, state: u32) -> i64 fails { content.Refused } {
+    let states = column_in(rows.frame, .Provinces, "state")?
+    let points = column_in(rows.frame, .Provinces, "victory_points")?
     let sum = 0i64
     for at in 0..states.len() { if states.number(at) == state.to_i64() { sum += points.number(at) } }
     sum
@@ -168,76 +183,77 @@ priv fn known_population(state: record.tables.domains.world.StateRow) -> i32 fai
     own
 }
 
-priv fn Desk.value_line(desk: Desk, key: str, value: i64) -> str fails { content.Refused } { desk.say(key, [("VALUE", .Fixed5(value))])? }
+priv fn RowsGiven.value_line(rows: RowsGiven, key: str, value: i64) -> str fails { content.Refused } { rows.say(key, [("VALUE", .Fixed5(value))])? }
 fn base_value(value: i64, colour: str) -> str { "\u{11}$colour${game.values.fixed5.fixed5_to_string(value, 3)}%\u{11}!" }
-priv fn Desk.base_line(desk: Desk, value: i64, colour: str) -> str fails { content.Refused } { desk.say("MODIFIER_BASE_VALUE_STR", [("VALUE", .Text(base_value(value, colour)))])? }
+priv fn RowsGiven.base_line(rows: RowsGiven, value: i64, colour: str) -> str fails { content.Refused } { rows.say("MODIFIER_BASE_VALUE_STR", [("VALUE", .Text(base_value(value, colour)))])? }
 /// A value, and beside it what it would be without its bounds.
-priv fn Desk.capped_line(desk: Desk, key: str, value: i64, raw: i64) -> str fails { content.Refused } { desk.say(if value == raw { key.clone() } else { "${key}_CAPPED" }, [("VALUE", .Fixed5(value)), ("VALUE_NON_CAPPED", .Fixed5(raw))])? }
+priv fn RowsGiven.capped_line(rows: RowsGiven, key: str, value: i64, raw: i64) -> str fails { content.Refused } { rows.say(if value == raw { key.clone() } else { "${key}_CAPPED" }, [("VALUE", .Fixed5(value)), ("VALUE_NON_CAPPED", .Fixed5(raw))])? }
 
 // Recordings that do not have the sources of the modifiers
 
 priv const TARGET_UNRECORDED: str = "the resistance target is not recorded (its modifier, claim, population and spread terms)"
 /// A line about an amount of points that may be unknown or nothing. Points that are too few to show still have their line.
-priv fn Desk.amount_line(desk: Desk, mut lines: Lines, key: str, points: Result<i64, content.Refused>) fails { content.Refused } {
+priv fn RowsGiven.amount_line(rows: RowsGiven, mut lines: Lines, key: str, points: Result<i64, content.Refused>) fails { content.Refused } {
     match points {
-        .Ok(own) => if own != 0 { lines.text.push(desk.value_line(key, share_of_points(own))?) }
+        .Ok(own) => if own != 0 { lines.text.push(rows.value_line(key, share_of_points(own))?) }
         .Err(refusal) => lines.refuse(key, refusal.why)
     }
 }
-priv fn Desk.stability_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } {
-    let own = present(record.tables.country.stability(desk.holder_stability(state)?).value, "the controller's stability modifier read was refused")?
+priv fn RowsGiven.stability_term(rows: RowsGiven, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } {
+    let own = present(record.tables.country.stability(rows.holder_stability(state)?).value, "the controller's stability modifier read was refused")?
     rules.of_stability(own)
 }
-priv fn Desk.peace_term(desk: Desk, state: u32, points: i64) -> i64 fails { content.Refused } { if desk.holder_stability(state)?.at_war == 0 { points } else { 0 } }
-priv fn Desk.claim_term(desk: Desk, state: u32, points: i64) -> i64 fails { content.Refused } { if desk.has_claim(state)? { points } else { 0 } }
-priv fn Desk.population_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } { rules.of_population(known_population(desk.state_row(state)?)?) }
-priv fn Desk.points_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } { rules.of_points(desk.victory_points(state)?) }
+priv fn RowsGiven.peace_term(rows: RowsGiven, state: u32, points: i64) -> i64 fails { content.Refused } { if rows.holder_stability(state)?.at_war == 0 { points } else { 0 } }
+priv fn RowsGiven.claim_term(rows: RowsGiven, state: u32, points: i64) -> i64 fails { content.Refused } { if rows.has_claim(state)? { points } else { 0 } }
+priv fn RowsGiven.population_term(rows: RowsGiven, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } { rules.of_population(known_population(rows.state_row(state)?)?) }
+priv fn RowsGiven.points_term(rows: RowsGiven, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } { rules.of_points(rows.victory_points(state)?) }
 
 /// What can be told from the levels and the rules alone.
-priv fn Desk.resistance_outline(desk: Desk, row: record.tables.domains.politics.StateResistanceRow, mut lines: Lines) -> str fails { content.Refused } {
-    let rules = lent(desk.cards.occupation)?
+priv fn RowsGiven.resistance_outline(rows: RowsGiven, row: record.tables.domains.politics.StateResistanceRow, mut lines: Lines) fails { content.Refused } {
+    let rules = lent(cards_of(rows.world)?.occupation)?
     let state = row.state
-    lines.text.push("\u{11}H${desk.named_state(state)?}\u{11}!")
-    lines.text.push("")
-    lines.text.push(desk.say("RESISTANCE_STRENGTH", [("TOT", .Fixed5(share_of_points(row.level)))])?)
+    lines.text.push(rows.say("RESISTANCE_STRENGTH", [("TOT", .Fixed5(share_of_points(row.level)))])?)
     lines.text.push("")
     lines.refuse("RESISTANCE_TARGET_VALUE", TARGET_UNRECORDED)
-    lines.text.push(desk.value_line("MODIFIER_BASE_VALUE_PERCENTAGE", share_of_points(rules.target_base))?)
-    desk.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_HAS_CLAIM", try desk.claim_term(state, rules.claim))?
-    desk.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_POP_LOW", try desk.population_term(rules, state))?
-    desk.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_IS_AT_PEACE", try desk.peace_term(state, rules.peace))?
-    desk.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_PER_STABILITY_LOSS", try desk.stability_term(rules, state))?
-    let fallen = try desk.has_capitulated(row.country)
+    lines.text.push(rows.value_line("MODIFIER_BASE_VALUE_PERCENTAGE", share_of_points(rules.target_base))?)
+    rows.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_HAS_CLAIM", try rows.claim_term(state, rules.claim))?
+    rows.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_POP_LOW", try rows.population_term(rules, state))?
+    rows.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_IS_AT_PEACE", try rows.peace_term(state, rules.peace))?
+    rows.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_PER_STABILITY_LOSS", try rows.stability_term(rules, state))?
+    let fallen = try rows.has_capitulated(row.country)
     match fallen {
-        .Ok(yes) => if yes { lines.text.push(desk.value_line("RESISTANCE_TARGET_MODIFIER_OCCUPIED_CAPITULATED", share_of_points(rules.occupied_capitulated))?) }
+        .Ok(yes) => if yes { lines.text.push(rows.value_line("RESISTANCE_TARGET_MODIFIER_OCCUPIED_CAPITULATED", share_of_points(rules.occupied_capitulated))?) }
         .Err(refusal) => lines.refuse("RESISTANCE_TARGET_MODIFIER_OCCUPIED_CAPITULATED", refusal.why)
     }
     lines.refuse("RESISTANCE_TARGET_MODIFIER_OCCUPIED_IS_EXILE", "the government in exile's host and legitimacy are not recorded")
-    desk.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_STATE_VP", try desk.points_term(rules, state))?
+    rows.amount_line(mut lines, "RESISTANCE_TARGET_MODIFIER_STATE_VP", try rows.points_term(rules, state))?
     lines.refuse("resistance target modifiers", "the controller's, state's and relation's modifier totals are not recorded")
     lines.refuse("added resistance targets", "the state's scripted target additions are not recorded")
     lines.refuse("RESISTANCE_TARGET_FLOW", "the resistance spread caches are not recorded")
     lines.refuse("RESISTANCE_TARGET_CAP_FOR_NON_COMPLIANCE", TARGET_UNRECORDED)
     let points = times(row.compliance, rules.per_compliance) / ONE
-    if points != 0 { lines.text.push(desk.value_line("RESISTANCE_TARGET_MODIFIER_PER_COMPLIANCE", points * ONE / 100)?) }
+    if points != 0 { lines.text.push(rows.value_line("RESISTANCE_TARGET_MODIFIER_PER_COMPLIANCE", points * ONE / 100)?) }
     lines.refuse("RESISTANCE_GROWTH_VALUE, RESISTANCE_DECAY_VALUE, RESISTANCE_DISABLED_INFO", TARGET_UNRECORDED)
-    lines.refuse("RESISTANCE_EFFECTS, COMPLIANCE_EFFECTS", "the effect blocks' modifier lines are not built")
-    lines.text.push("")
-    lines.text.push(desk.say("COMPLIANCE_STRENGTH", [("TOT", .Fixed5(share_of_points(row.compliance)))])?)
+    lines.refuse("RESISTANCE_EFFECTS", "what the resistance does is not recorded")
+}
+priv fn RowsGiven.compliance_outline(rows: RowsGiven, row: record.tables.domains.politics.StateResistanceRow, mut lines: Lines) fails { content.Refused } {
+    let rules = lent(cards_of(rows.world)?.occupation)?
+    let state = row.state
+    lines.text.push(rows.say("COMPLIANCE_STRENGTH", [("TOT", .Fixed5(share_of_points(row.compliance)))])?)
     lines.text.push("")
     lines.refuse("COMPLIANCE_GROWTH_VALUE, COMPLIANCE_DECAY_VALUE", "the compliance gain modifiers are not recorded")
-    lines.text.push(desk.base_line(rules.compliance_growth_base, "G")?)
-    desk.amount_line(mut lines, "COMPLIANCE_GROWTH_HAS_CLAIM", try desk.claim_term(state, rules.compliance_claim))?
-    desk.amount_line(mut lines, "COMPLIANCE_GROWTH_IS_AT_PEACE", try desk.peace_term(state, rules.compliance_peace))?
+    lines.text.push(rows.base_line(rules.compliance_growth_base, "G")?)
+    rows.amount_line(mut lines, "COMPLIANCE_GROWTH_HAS_CLAIM", try rows.claim_term(state, rules.compliance_claim))?
+    rows.amount_line(mut lines, "COMPLIANCE_GROWTH_IS_AT_PEACE", try rows.peace_term(state, rules.compliance_peace))?
     lines.refuse("compliance growth modifiers", "the controller's, state's and relation's modifier totals are not recorded")
     let decay = times(share_of_points(row.compliance), rules.decay_at_max_compliance)
     if decay != 0 {
-        lines.text.push(desk.say("COMPLIANCE_DECAY_INFO", [])?)
-        lines.text.push(desk.value_line("COMPLIANCE_DECAY_DUE_TO_COMPLIANCE", decay)?)
+        lines.text.push(rows.say("COMPLIANCE_DECAY_INFO", [])?)
+        lines.text.push(rows.value_line("COMPLIANCE_DECAY_DUE_TO_COMPLIANCE", decay)?)
     } else { lines.refuse("COMPLIANCE_DECAY_INFO", "whether a later decay term shows is not recorded") }
     lines.refuse("COMPLIANCE_DECAY_PER_EXILE_LEGITIMACY", "the government in exile's legitimacy is not recorded")
     lines.refuse("compliance gain modifiers, COMPLIANCE_GAIN_IS_DISABLED, COMPLIANCE_GAIN_IS_SCALED", "the compliance gain modifier totals are not recorded")
-    std.text.join(lines.text, "\n")
+    lines.refuse("COMPLIANCE_EFFECTS", "what the compliance does is not recorded")
 }
 
 // Recordings that have them
@@ -299,62 +315,61 @@ fn OccupationDefines.pace(rules: OccupationDefines, level: i64, target: i64, cla
     Pace { value: std.num.min(bounded(raw, rules.decay_min, rules.decay_max), level.wrapping_sub(target)), raw, low }
 }
 
-/// Everything of the resistance, and unless `resistance_only` of the compliance.
-priv fn Desk.resistance_sections(desk: Desk, row: record.tables.domains.politics.StateResistanceRow, hover: record.tables.base.OccupationHover, sources: [record.tables.base.OccupationModifierSource], resistance_only: bool, mut lines: Lines) -> str fails { content.Refused } {
-    check_sources(sources, resistance_only)?
-    let rules = lent(desk.cards.occupation)?
-    let state = desk.state_row(row.state)?
-    let claim = desk.has_claim(row.state)?
-    let holder = desk.holder_stability(row.state)?
+/// The legitimacy of a government in exile as a share of the highest.
+priv fn OccupationDefines.legitimacy(rules: OccupationDefines, hover: record.tables.base.OccupationHover) -> i64 {
+    if rules.max_legitimacy == 0 || !map.reads.air.is_finite(hover.legitimacy) { NO_QUOTIENT } else { hover.legitimacy.wrapping_mul(ONE) / rules.max_legitimacy }
+}
+priv fn RowsGiven.resistance_sections(rows: RowsGiven, row: record.tables.domains.politics.StateResistanceRow, hover: record.tables.base.OccupationHover, sources: [record.tables.base.OccupationModifierSource], mut lines: Lines) fails { content.Refused } {
+    check_sources(sources, true)?
+    let rules = lent(cards_of(rows.world)?.occupation)?
+    let state = rows.state_row(row.state)?
+    let claim = rows.has_claim(row.state)?
+    let holder = rows.holder_stability(row.state)?
     let peace = holder.at_war == 0
     let stability = present(record.tables.country.stability(holder).value, "controller stability was refused")?
     let .Value(population) = state.population else { fail refused("state population is not recorded") }
-    let legitimacy = if rules.max_legitimacy == 0 || !map.reads.air.is_finite(hover.legitimacy) { NO_QUOTIENT } else { hover.legitimacy.wrapping_mul(ONE) / rules.max_legitimacy }
+    let legitimacy = rules.legitimacy(hover)
     // The parts of the target stand below its line, so they are gathered first.
     let terms = Lines.new()
-    terms.text.push(desk.value_line("MODIFIER_BASE_VALUE_PERCENTAGE", share_of_points(rules.target_base))?)
+    terms.text.push(rows.value_line("MODIFIER_BASE_VALUE_PERCENTAGE", share_of_points(rules.target_base))?)
     let known = rules.target_base
     let parts: [(str, i64); 7] = [
         ("RESISTANCE_TARGET_MODIFIER_HAS_CLAIM", if claim { rules.claim } else { 0 }), ("RESISTANCE_TARGET_MODIFIER_POP_LOW", rules.of_population(population))
         ("RESISTANCE_TARGET_MODIFIER_IS_AT_PEACE", if peace { rules.peace } else { 0 }), ("RESISTANCE_TARGET_MODIFIER_PER_STABILITY_LOSS", rules.of_stability(stability))
-        ("RESISTANCE_TARGET_MODIFIER_OCCUPIED_CAPITULATED", if desk.has_capitulated(row.country)? { rules.occupied_capitulated } else { 0 })
+        ("RESISTANCE_TARGET_MODIFIER_OCCUPIED_CAPITULATED", if rows.has_capitulated(row.country)? { rules.occupied_capitulated } else { 0 })
         ("RESISTANCE_TARGET_MODIFIER_OCCUPIED_IS_EXILE", if hover.exile_host > 0 { rules.exile_min.wrapping_add(times(rules.exile_max.wrapping_sub(rules.exile_min), legitimacy)) } else { 0 })
-        ("RESISTANCE_TARGET_MODIFIER_STATE_VP", rules.of_points(desk.victory_points(row.state)?))
+        ("RESISTANCE_TARGET_MODIFIER_STATE_VP", rules.of_points(rows.victory_points(row.state)?))
     ]
     for (key, value) in parts {
         known = known.wrapping_add(value)
-        if value != 0 { terms.text.push(desk.value_line(key, share_of_points(value))?) }
+        if value != 0 { terms.text.push(rows.value_line(key, share_of_points(value))?) }
     }
     let modifiers = try section_total(sources, TARGET)
     let unknown = why_of(modifiers)
     if modifiers is .Ok(own) { known = known.wrapping_add(own.wrapping_mul(100)) }
-    desk.source_texts(sources, TARGET, 2, mut terms)
+    rows.source_texts(sources, TARGET, 2, mut terms)
     for added in hover.added {
-        if !desk.selects(added.controller, state.controller)? || !desk.selects(added.occupied, row.country)? { continue }
+        if !rows.selects(added.controller, state.controller)? || !rows.selects(added.occupied, row.country)? { continue }
         known = known.wrapping_add(added.value)
         if added.localisation.is_empty() { continue }
         let key = std.text.from_utf8_slice(content.parser.c_string(added.localisation)) catch { std.Malformed { .. } => fail refused("added resistance target localisation key is not UTF-8") }
-        terms.text.push(desk.value_line(key, share_of_points(added.value))?)
+        terms.text.push(rows.value_line(key, share_of_points(added.value))?)
     }
     if hover.flow > 0 {
         known = known.wrapping_add(hover.flow)
-        let from_ = if hover.flow_from == 0 { "" } else { desk.named_state(hover.flow_from)? }
-        terms.text.push(desk.say("RESISTANCE_TARGET_FLOW", [("FLOW", .Fixed5(share_of_points(hover.flow))), ("STATE", .Text(from_))])?)
+        let from_ = if hover.flow_from == 0 { "" } else { rows.named_state(hover.flow_from)? }
+        terms.text.push(rows.say("RESISTANCE_TARGET_FLOW", [("FLOW", .Fixed5(share_of_points(hover.flow))), ("STATE", .Text(from_))])?)
     }
     if unknown is .None && known < rules.target_floor && rules.target_floor > 0 {
-        terms.text.push(desk.say("RESISTANCE_TARGET_CAP_FOR_NON_COMPLIANCE", [("CUR_TARGET", .Fixed5(share_of_points(known))), ("CAP", .Fixed5(share_of_points(rules.target_floor)))])?)
+        terms.text.push(rows.say("RESISTANCE_TARGET_CAP_FOR_NON_COMPLIANCE", [("CUR_TARGET", .Fixed5(share_of_points(known))), ("CAP", .Fixed5(share_of_points(rules.target_floor)))])?)
         known = rules.target_floor
     }
     let from_compliance = (row.compliance.wrapping_mul(rules.per_compliance) / 10_000_000_000).to_i32().to_i64().wrapping_mul(ONE)
     if from_compliance != 0 {
         known = known.wrapping_add(from_compliance)
-        terms.text.push(desk.value_line("RESISTANCE_TARGET_MODIFIER_PER_COMPLIANCE", share_of_points(from_compliance))?)
+        terms.text.push(rows.value_line("RESISTANCE_TARGET_MODIFIER_PER_COMPLIANCE", share_of_points(from_compliance))?)
     }
-    if !resistance_only {
-        lines.text.push("\u{11}H${desk.named_state(row.state)?}\u{11}!")
-        lines.text.push("")
-    }
-    lines.text.push(desk.say("RESISTANCE_STRENGTH", [("TOT", .Fixed5(share_of_points(row.level)))])?)
+    lines.text.push(rows.say("RESISTANCE_STRENGTH", [("TOT", .Fixed5(share_of_points(row.level)))])?)
     lines.text.push("")
     for (key, why) in terms.refused { lines.refuse(key, why) }
     if unknown is .Some(why) {
@@ -362,24 +377,19 @@ priv fn Desk.resistance_sections(desk: Desk, row: record.tables.domains.politics
         if rules.target_floor > 0 { lines.refuse("RESISTANCE_TARGET_CAP_FOR_NON_COMPLIANCE", why) }
         lines.refuse("RESISTANCE_GROWTH_VALUE, RESISTANCE_DECAY_VALUE, RESISTANCE_DISABLED_INFO", why)
     } else {
-        lines.text.push(desk.capped_line("RESISTANCE_TARGET_VALUE", share_of_points(bounded(known, 0, game.values.native.resistance.MAX_LEVEL)), share_of_points(known))?)
+        lines.text.push(rows.capped_line("RESISTANCE_TARGET_VALUE", share_of_points(bounded(known, 0, game.values.native.resistance.MAX_LEVEL)), share_of_points(known))?)
     }
     for own in terms.text { lines.text.push(own.clone()) }
     lines.gap()
-    if unknown is .None { desk.pace_lines(rules, sources, row.level, bounded(known, 0, game.values.native.resistance.MAX_LEVEL), claim, mut lines)? }
+    if unknown is .None { rows.pace_lines(rules, sources, row.level, bounded(known, 0, game.values.native.resistance.MAX_LEVEL), claim, mut lines)? }
     lines.gap()
-    desk.effect_lines("RESISTANCE_EFFECTS", hover.resistance_effects, hover.resistance_extra, mut lines)
-    if !resistance_only {
-        lines.gap()
-        desk.compliance_lines(rules, row, hover, sources, claim, peace, legitimacy, mut lines)?
-    }
-    lines.joined()
+    rows.effect_lines("RESISTANCE_EFFECTS", hover.resistance_effects, hover.resistance_extra, mut lines)
 }
 
 /// Whether and how fast the resistance grows or falls.
-priv fn Desk.pace_lines(desk: Desk, rules: OccupationDefines, sources: [record.tables.base.OccupationModifierSource], level: i64, target: i64, claim: bool, mut lines: Lines) fails { content.Refused } {
+priv fn RowsGiven.pace_lines(rows: RowsGiven, rules: OccupationDefines, sources: [record.tables.base.OccupationModifierSource], level: i64, target: i64, claim: bool, mut lines: Lines) fails { content.Refused } {
     if level == 0 && target < rules.reenable {
-        lines.text.push(desk.say("RESISTANCE_DISABLED_INFO", [("LIMIT", .Fixed5(share_of_points(rules.reenable)))])?)
+        lines.text.push(rows.say("RESISTANCE_DISABLED_INFO", [("LIMIT", .Fixed5(share_of_points(rules.reenable)))])?)
         return
     }
     if level == target { return }
@@ -390,41 +400,46 @@ priv fn Desk.pace_lines(desk: Desk, rules: OccupationDefines, sources: [record.t
     match modifier {
         .Ok(own) => {
             let pace = rules.pace(level, target, claim, own)
-            lines.text.push(desk.capped_line(key, pace.value, pace.raw)?)
+            lines.text.push(rows.capped_line(key, pace.value, pace.raw)?)
         }
         .Err(refusal) => lines.refuse(key, refusal.why)
     }
-    lines.text.push(desk.base_line(if grows { rules.growth_base } else { rules.decay_base }, if grows { "R" } else { "G" })?)
+    lines.text.push(rows.base_line(if grows { rules.growth_base } else { rules.decay_base }, if grows { "R" } else { "G" })?)
     if !grows {
-        if claim && rules.decay_claim != 0 { lines.text.push(desk.value_line("RESISTANCE_DECAY_MODIFIER_HAS_CLAIM", share_of_points(rules.decay_claim))?) }
-        if low is .Some(own) { lines.text.push(desk.value_line("RESISTANCE_DECAY_MODIFIER_LOW_RESISTANCE", own)?) }
+        if claim && rules.decay_claim != 0 { lines.text.push(rows.value_line("RESISTANCE_DECAY_MODIFIER_HAS_CLAIM", share_of_points(rules.decay_claim))?) }
+        if low is .Some(own) { lines.text.push(rows.value_line("RESISTANCE_DECAY_MODIFIER_LOW_RESISTANCE", own)?) }
     }
-    desk.source_texts(sources, section, 2, mut lines)
+    rows.source_texts(sources, section, 2, mut lines)
 }
 
-priv fn Desk.compliance_lines(desk: Desk, rules: OccupationDefines, row: record.tables.domains.politics.StateResistanceRow, hover: record.tables.base.OccupationHover, sources: [record.tables.base.OccupationModifierSource], claim: bool, peace: bool, legitimacy: i64, mut lines: Lines) fails { content.Refused } {
-    lines.text.push(desk.say("COMPLIANCE_STRENGTH", [("TOT", .Fixed5(share_of_points(row.compliance)))])?)
+priv fn RowsGiven.compliance_sections(rows: RowsGiven, row: record.tables.domains.politics.StateResistanceRow, hover: record.tables.base.OccupationHover, sources: [record.tables.base.OccupationModifierSource], mut lines: Lines) fails { content.Refused } {
+    check_sources(sources, false)?
+    let rules = lent(cards_of(rows.world)?.occupation)?
+    let claim = rows.has_claim(row.state)?
+    let peace = rows.holder_stability(row.state)?.at_war == 0
+    let legitimacy = rules.legitimacy(hover)
+    lines.text.push(rows.say("COMPLIANCE_STRENGTH", [("TOT", .Fixed5(share_of_points(row.compliance)))])?)
     lines.gap()
     let growth = Lines.new()
-    growth.text.push(desk.base_line(rules.compliance_growth_base, "G")?)
+    growth.text.push(rows.base_line(rules.compliance_growth_base, "G")?)
     let factor = ONE
     let parts: [(str, i64); 2] = [("COMPLIANCE_GROWTH_HAS_CLAIM", if claim { share_of_points(rules.compliance_claim) } else { 0 }), ("COMPLIANCE_GROWTH_IS_AT_PEACE", if peace { share_of_points(rules.compliance_peace) } else { 0 })]
     for (key, value) in parts {
         factor = factor.wrapping_add(value)
-        if value != 0 { growth.text.push(desk.value_line(key, value)?) }
+        if value != 0 { growth.text.push(rows.value_line(key, value)?) }
     }
     let modifiers = try section_total(sources, COMPLIANCE)
-    desk.source_texts(sources, COMPLIANCE, 2, mut growth)
+    rows.source_texts(sources, COMPLIANCE, 2, mut growth)
     let decay = times(share_of_points(row.compliance), rules.decay_at_max_compliance)
     let exile = times(legitimacy, rules.exile_decay)
     let gain = try section_total(sources, GAIN)
     let extra = Lines.new()
-    if decay != 0 { extra.text.push(desk.value_line("COMPLIANCE_DECAY_DUE_TO_COMPLIANCE", decay)?) }
-    if exile != 0 { extra.text.push(desk.value_line("COMPLIANCE_DECAY_PER_EXILE_LEGITIMACY", exile)?) }
-    desk.source_texts(sources, GAIN, 3, mut extra)
+    if decay != 0 { extra.text.push(rows.value_line("COMPLIANCE_DECAY_DUE_TO_COMPLIANCE", decay)?) }
+    if exile != 0 { extra.text.push(rows.value_line("COMPLIANCE_DECAY_PER_EXILE_LEGITIMACY", exile)?) }
+    rows.source_texts(sources, GAIN, 3, mut extra)
     for (key, why) in extra.refused { growth.refuse(key, why) }
     if !extra.text.is_empty() {
-        growth.text.push(desk.say("COMPLIANCE_DECAY_INFO", [])?)
+        growth.text.push(rows.say("COMPLIANCE_DECAY_INFO", [])?)
         for own in extra.text { growth.text.push(own.clone()) }
     }
     // The first of the sums that is not known says why there is no value.
@@ -435,8 +450,8 @@ priv fn Desk.compliance_lines(desk: Desk, rules: OccupationDefines, row: record.
     match stop {
         .Ok(own) => if own > rules.no_gain_limit {
             raw = std.num.min(raw, 0)
-            growth.text.push(desk.say("COMPLIANCE_GAIN_IS_DISABLED", [])?)
-        } else if own > 0 { growth.text.push(desk.say("COMPLIANCE_GAIN_IS_SCALED", [("RATIO", .Fixed5(hover.gain_ratio))])?) }
+            growth.text.push(rows.say("COMPLIANCE_GAIN_IS_DISABLED", [])?)
+        } else if own > 0 { growth.text.push(rows.say("COMPLIANCE_GAIN_IS_SCALED", [("RATIO", .Fixed5(hover.gain_ratio))])?) }
         .Err(refusal) => {
             unknown = .Some(refusal.why.clone())
             growth.refuse("COMPLIANCE_GAIN_IS_DISABLED, COMPLIANCE_GAIN_IS_SCALED", refusal.why)
@@ -445,60 +460,60 @@ priv fn Desk.compliance_lines(desk: Desk, rules: OccupationDefines, row: record.
     for (key, why) in growth.refused { lines.refuse(key, why) }
     if unknown is .Some(why) { lines.refuse("COMPLIANCE_GROWTH_VALUE, COMPLIANCE_DECAY_VALUE", why) } else {
         let value = bounded(raw, rules.compliance_min, rules.compliance_max)
-        lines.text.push(desk.capped_line(if value >= 0 { "COMPLIANCE_GROWTH_VALUE" } else { "COMPLIANCE_DECAY_VALUE" }, value, raw)?)
+        lines.text.push(rows.capped_line(if value >= 0 { "COMPLIANCE_GROWTH_VALUE" } else { "COMPLIANCE_DECAY_VALUE" }, value, raw)?)
     }
     for own in growth.text { lines.text.push(own.clone()) }
     lines.gap()
-    desk.effect_lines("COMPLIANCE_EFFECTS", hover.compliance_effects, hover.compliance_extra, mut lines)
+    rows.effect_lines("COMPLIANCE_EFFECTS", hover.compliance_effects, hover.compliance_extra, mut lines)
 }
 
 /// Whether what a script added counts for the country: 0 stands for all.
-priv fn Desk.selects(desk: Desk, selector: i32, country: u32) -> bool fails { content.Refused } { selector < 1 || selector.to_u32() == country || (country != 0 && desk.province_slot(selector.to_u32())? == desk.province_slot(country)?) }
-priv fn Desk.modifier_value(desk: Desk, row: record.tables.domains.politics.ModifierDefinitionRow, value: i64, precision: i32, invert: bool) -> str fails { content.Refused } {
-    script.texts.value_text(row, value, precision, false, invert, { key, _ => map.base.drawn_text(desk.texts(), key, [], { name => desk.icon(name) })? })?
+priv fn RowsGiven.selects(rows: RowsGiven, selector: i32, country: u32) -> bool fails { content.Refused } { selector < 1 || selector.to_u32() == country || (country != 0 && rows.province_slot(selector.to_u32())? == rows.province_slot(country)?) }
+priv fn RowsGiven.modifier_value(rows: RowsGiven, row: record.tables.domains.politics.ModifierDefinitionRow, value: i64, precision: i32, invert: bool) -> str fails { content.Refused } {
+    script.texts.value_text(row, value, precision, false, invert, { key, _ => map.base.drawn_text(rows.texts(), key, [], { name => rows.icon(name) })? })?
 }
 /// Where the modifiers of a section come from, a line for each source that is not nothing.
-priv fn Desk.source_texts(desk: Desk, sources: [record.tables.base.OccupationModifierSource], section: u8, precision: i32, mut lines: Lines) {
+priv fn RowsGiven.source_texts(rows: RowsGiven, sources: [record.tables.base.OccupationModifierSource], section: u8, precision: i32, mut lines: Lines) {
     for own in sources {
         if own.section != section || own.total == .Some(0) { continue }
-        let text = try desk.source_text(own, if section == GAIN && own.source == 1 { 2 } else { precision })
+        let text = try rows.source_text(own, if section == GAIN && own.source == 1 { 2 } else { precision })
         match text {
             .Ok(shown) => if !shown.is_empty() { lines.text.push(without_ends(shown)) }
             .Err(refusal) => lines.refuse("occupation modifier source", "section $section, source ${own.source}, key ${own.key}: ${refusal.why}")
         }
     }
 }
-priv fn Desk.source_text(desk: Desk, source: record.tables.base.OccupationModifierSource, precision: i32) -> str fails { content.Refused } {
+priv fn RowsGiven.source_text(rows: RowsGiven, source: record.tables.base.OccupationModifierSource, precision: i32) -> str fails { content.Refused } {
     let _ = total_of(source)?
     if !source.failure.is_empty() { fail refused(std.text.from_utf8_lossy(source.failure)) }
-    let row = desk.definition_of(source.key, "modifier definition ${source.key} is absent")?
-    script.texts.breakdown(source.nodes, -1, "", "", { node => desk.source_node(row, node, precision, source.source == OF_OCCUPIED)? }) catch {
+    let row = rows.definition_of(source.key, "modifier definition ${source.key} is absent")?
+    script.texts.breakdown(source.nodes, -1, "", "", { node => rows.source_node(row, node, precision, source.source == OF_OCCUPIED)? }) catch {
         record.Invalid { why } => fail refused(why)
         content.Refused { why } => fail refused(why)
     }
 }
-priv fn Desk.source_node(desk: Desk, row: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node, precision: i32, invert: bool) -> str fails { content.Refused } {
-    let label = desk.cards.labels.text(desk.texts(), node.name, "occupation modifier source")?
-    "${if label.is_empty() { "" } else { "$label: " }}${desk.modifier_value(row, node.value, precision, invert)?}"
+priv fn RowsGiven.source_node(rows: RowsGiven, row: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node, precision: i32, invert: bool) -> str fails { content.Refused } {
+    let label = cards_of(rows.world)?.labels.text(rows.texts(), node.name, "occupation modifier source")?
+    "${if label.is_empty() { "" } else { "$label: " }}${rows.modifier_value(row, node.value, precision, invert)?}"
 }
 
 /// A modifier with this flag is shown also when it is nothing.
 priv const SHOWN_AT_ZERO: u32 = 1 << 8
 /// What the resistance or the compliance does.
-priv fn Desk.effect_lines(desk: Desk, key: str, effects: [record.tables.base.OccupationEffect], extra: game.values.occupation.EffectExtra, mut lines: Lines) {
+priv fn RowsGiven.effect_lines(rows: RowsGiven, key: str, effects: [record.tables.base.OccupationEffect], extra: game.values.occupation.EffectExtra, mut lines: Lines) {
     if effects.is_empty() && extra.child_sources == 0 && extra.custom_tooltips == 0 { return }
     if extra.custom_tooltips != 0 { lines.refuse(key, "${extra.custom_tooltips} custom modifier tooltip keys are not recorded") }
-    let header = try desk.say(key, [])
+    let header = try rows.say(key, [])
     match header { .Ok(text) => lines.text.push(text.clone()), .Err(refusal) => lines.refuse(key, refusal.why) }
     for effect in effects {
-        let line = try desk.effect_line(effect)
+        let line = try rows.effect_line(effect)
         match line { .Ok(text) => if !text.is_empty() { lines.text.push(text.clone()) }, .Err(refusal) => lines.refuse(key, "modifier ${effect.key}: ${refusal.why}") }
     }
 }
-priv fn Desk.effect_line(desk: Desk, effect: record.tables.base.OccupationEffect) -> str fails { content.Refused } {
-    let row = desk.definition_of(effect.key, "modifier definition ${effect.key} is absent")?
+priv fn RowsGiven.effect_line(rows: RowsGiven, effect: record.tables.base.OccupationEffect) -> str fails { content.Refused } {
+    let row = rows.definition_of(effect.key, "modifier definition ${effect.key} is absent")?
     if effect.value == 0 && row.flags & SHOWN_AT_ZERO == 0 { return "" }
     let argument = std.text.from_utf8_slice(row.argument) catch { std.Malformed { .. } => fail refused("modifier argument is not UTF-8") }
-    let name = map.base.drawn_text(desk.texts(), row.name_key, [("ARG", .Text(argument))], { own => desk.icon(own) })?
-    "$name: ${desk.modifier_value(row, effect.value, 2, false)?}"
+    let name = map.base.drawn_text(rows.texts(), row.name_key, [("ARG", .Text(argument))], { own => rows.icon(own) })?
+    "$name: ${rows.modifier_value(row, effect.value, 2, false)?}"
 }

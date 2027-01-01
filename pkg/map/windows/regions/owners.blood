@@ -65,30 +65,28 @@ fn Facts.show_stakeholders(facts: Facts, mut out: map.windows.land_combat.host.B
     }
 }
 
-fn divided(weights: record.tables.domains.world.ControllerWeights, controller: u32, same: (u32) -> bool fails E) -> bool fails E {
-    if controller.to_i32() <= 0 || weights.entries.is_empty() || weights.total == 0 { return false }
+/// Whether others than the owner hold some of the state.
+fn divided(weights: record.tables.domains.world.ControllerWeights, owner: u32, same: (u32) -> bool fails E) -> bool fails E {
+    if weights.entries.is_empty() || weights.total == 0 { return false }
     for entry in weights.entries {
-        if entry.country == controller || (entry.country != 0 && same(entry.country)?) { return entry.weight != weights.total }
+        if entry.country == owner || (entry.country != 0 && same(entry.country)?) { return entry.weight != weights.total }
     }
     true
 }
 
 priv fn Facts.show_controller(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) fails { content.Refused } {
+    let (owner, controller) = (facts.state.owner, facts.state.controller)
     let weights = match facts.state.controller_weights {
-        // Who holds all of it alone shares it with nobody, whatever each province weighs.
         .NotRecorded => {
-            if facts.state.single_controller is .Value(.Some(_)) {
-                hide_named(mut out, facts.sheet, "controller_flag")
-                hide_named(mut out, facts.sheet, "controller_flag_border")
-                return
-            }
-            fail map.cards.refused("the state's controller weights are not recorded")
+            // One country alone holds all of it, whatever each province weighs.
+            let is_single = if facts.state.single_controller is .Value(.Some(single)) { single != 0 } else { false }
+            if !is_single { fail map.cards.refused("the state's controller weights are not recorded") }
+            record.tables.domains.world.ControllerWeights { total: 1, entries: [record.tables.domains.world.ControllerWeight { country: controller, weight: 1 }] }
         }
         .Value(.None) => fail map.cards.refused("the state's controller weights were refused when read")
-        .Value(.Some(own)) => own
+        .Value(.Some(own)) => own.clone()
     }
-    let controller = facts.state.controller
-    let shown = divided(weights, controller) { raw => facts.slot(raw)? == facts.slot(controller)? }?
+    let shown = controller.to_i32() > 0 && divided(weights, owner, { raw => facts.slot(raw)? == facts.slot(owner)? })?
     if !shown {
         hide_named(mut out, facts.sheet, "controller_flag")
         hide_named(mut out, facts.sheet, "controller_flag_border")

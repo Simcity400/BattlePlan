@@ -96,7 +96,12 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
     if kind.anti_air {
         // The game tells it by the levels that stand, up to what the country can reach. Without any nobody reaches that, and who knows too little of the country is told so.
         let unseen = try facts.lacks_air_defence_intel()
-        if healthy == 0 && unseen is .Ok(true) { text.unseen = facts.say("STATE_BUILDING_AIR_UNKNOWN_ANTI_AIR", [])? } else {
+        if healthy == 0 && unseen is .Ok(true) { text.unseen = facts.say("STATE_BUILDING_AIR_UNKNOWN_ANTI_AIR", [])? }
+        // Our own protects by nothing then, however much our technologies add to each level.
+        else if healthy == 0 && is_ours {
+            let none: content.texts.localisation.Argument = .Fixed5(0)
+            text.unseen = "${game.text.trim_end(facts.say("AIR_DEFENSE_IN_STATE", [("TOT_INDUSTRY", none.clone()), ("TOT", none.clone()), ("AA", none)])?)}"
+        } else {
             out.refuse("state view building tooltip: how well ${kind.name} protects the state is not told${if unseen is .Err(refusal) { ": ${refusal.why}" } else { "" }}")
         }
     }

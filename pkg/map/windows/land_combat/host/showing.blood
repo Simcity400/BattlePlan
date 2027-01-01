@@ -400,28 +400,15 @@ fn Piece.gather(piece: Piece, templates: [Template], all: Lent, mut out: Vec<Hun
         if !own.takes_hover() && !(whole_window != NO_WIDGET && own.hover_owned) { continue }
         let anchor = own.tooltip_anchor
         if anchor == .Pointer && authored is .Some(one) { anchor = .Authored(one) }
-        found.push(Hung { order, place, anchor, text: own.tooltip.clone(), later: own.tooltip_description.clone(), shortcut: own.tooltip_shortcut.clone(), is_division_count: own.is_division_count })
+        found.push(Hung { order: order + 1, place, anchor, text: own.tooltip.clone(), later: own.tooltip_description.clone(), shortcut: own.tooltip_shortcut.clone(), is_division_count: own.is_division_count })
     }
     for seat in piece.seats {
         let holder = layout.holders[seat.holder]
-        let .Some(order) = layout.regions.find_index({ place => place.path == holder.path }) else { continue }
         let theirs: Vec<Hung> = []
         piece.rows[seat.row].gather(templates, Lent.of(all.values(piece.groups[seat.group].rows[seat.index])), mut theirs)
-        for own in move theirs { found.push(Hung { order, place: raised(holder, seat.at, own.place), ..own }) }
+        for own in move theirs { found.push(Hung { order: holder.above.to_u64(), place: raised(holder, seat.at, own.place), ..own }) }
     }
     found.sort_by_key { own => own.order }
     for own in move found { out.push(own) }
 }
 priv fn Widget.takes_hover(widget: Widget) -> bool { widget.blocks_hover || widget.is_division_count || widget.tooltip is .Some(_) || widget.tooltip_description is .Some(_) || widget.tooltip_shortcut is .Some(_) }
-/// Counts the holders that no hover of their rows can stand at.
-fn Piece.tell_unhung(piece: Piece, templates: [Template], mut out: std.BTreeMap<str, u64>) {
-    let .Some(layout) = piece.instance.layout() else { return }
-    let last = NO_WIDGET.to_u64()
-    for seat in piece.seats {
-        if seat.holder == last { continue }
-        last = seat.holder
-        let path = layout.holders[seat.holder].path
-        if layout.regions.find_index({ place => place.path == path }) is .None { map.gui.sprites.count_note(mut out, gui_line(templates[piece.template].window.element(path).path, "entry hover has no holder region"), 1) }
-    }
-    for row in piece.rows { row.tell_unhung(templates, mut out) }
-}

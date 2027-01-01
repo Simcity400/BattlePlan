@@ -11,6 +11,11 @@ pub struct RowsGiven {
     pub links: view record.derive.Links
 }
 fn RowsGiven.texts(given: RowsGiven) -> view content.texts.localisation.Localisation from { given } { texts_of(given.world.basis()) }
+fn RowsGiven.say(given: RowsGiven, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { map.cards.say(given.texts(), key, arguments)? }
+/// What `Desk.row`, `Desk.maybe` and `Desk.all` give.
+fn RowsGiven.row<T: record.rows.Row + record.derive.Tabled>(given: RowsGiven, number: u64, absent: str) -> T from {} fails { content.Refused } { present(told(try given.frame.find_by<T>(number))?, absent)? }
+fn RowsGiven.maybe<T: record.rows.Row + record.derive.Tabled>(given: RowsGiven, number: u64) -> Option<T> from {} fails { content.Refused } { told(try given.frame.find_by<T>(number))? }
+fn RowsGiven.all<T: record.rows.Row + record.derive.Tabled>(given: RowsGiven) -> Vec<T> from {} fails { content.Refused } { told(try given.frame.complete<T>())? }
 /// The strategic region with this number.
 fn RowsGiven.area(given: RowsGiven, area: u32, absent: str) -> view content.map.regions.StrategicRegion from { given } fails { content.Refused } {
     let .Some(own) = given.world.basis().regions.get_view(area) else { fail refused(absent) }

@@ -207,11 +207,11 @@ priv const STATE_READS: [record.derive.Reads; 34] = [
     record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state country amount queue_ordinal" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }
     record.derive.Reads { table: .RailCooldowns, columns: "building_bound cooldown_ticks selection selection_hour" }, record.derive.Reads { table: .RailEdges, columns: "level" }
     record.derive.Reads { table: .RaidTargetStatuses, columns: "scope.building_type scope.building_location scope.building_flags scope.building_country detected" }
-    record.derive.Reads { table: .StateResistance, columns: "country level compliance active" }, record.derive.Reads { table: .StateOccupationLaws, columns: "name" }
+    record.derive.Reads { table: .StateResistance, columns: "country level compliance active hover modifier_sources" }, record.derive.Reads { table: .StateOccupationLaws, columns: "name" }
     record.derive.Reads { table: .OccupationSettings, columns: "default_law_present law group_laws fallback_law" }, record.derive.Reads { table: .StateGarrisons, columns: "garrison_required" }
     record.derive.Reads { table: .CountryTemplateState, columns: "garrisons" }, record.derive.Reads { table: .DivisionTemplateIcons, columns: "priority_unit_name custom_icon custom_icon_nato country display_name" }
     record.derive.Reads { table: .StateDynamicModifiers, columns: "token scope_country" }, record.derive.Reads { table: .StateCores, columns: "*" }
-    record.derive.Reads { table: .CountryCounterInputs, columns: "recruitment_modifiers" }, record.derive.Reads { table: .CountryStabilityInputs, columns: "recruitment_ratio" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "recruitment_modifiers owned_state_count controlled_state_count" }, record.derive.Reads { table: .CountryStabilityInputs, columns: "*" }
     record.derive.Reads { table: .StateBaseResources, columns: "amount" }, record.derive.Reads { table: .StateResources, columns: "pool" }, record.derive.Reads { table: .StateResourceInputs, columns: "gate local_manpower local_noncore_manpower recruitment_add recruitment_factor" }
     record.derive.Reads { table: .WeatherProvinces, columns: "*" }, record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea" }
     record.derive.Reads { table: .Factions, columns: "name template_token" }, record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
@@ -346,7 +346,7 @@ priv fn has_conditions(buildings: content.names.buildings.Buildings) -> bool {
     false
 }
 /// The big tables of which the window of a state looks at a few rows, by keys that are known before it is written: its provinces, who holds it, who looks. Any other table it goes through, or it is small.
-const BY_KEY: [record.tables.Table; 6] = [.ProvinceBuildings, .CountryIntel, .RailCooldowns, .RailEdges, .WeatherProvinces, .SliceReads]
+const BY_KEY: [record.tables.Table; 7] = [.StateResistance, .ProvinceBuildings, .CountryIntel, .RailCooldowns, .RailEdges, .WeatherProvinces, .SliceReads]
 /// Those rows. The other tables of the window are there. Should a text look for one that isn't among them, `WindowRoom` reads its table whole and has the window written once more.
 fn state_rows(rows: map.cards.RowsGiven, viewer: u32, province: u32, wanted: [record.derive.Wanted]) -> Vec<record.derive.RowsAsked> {
     let (provinces, states, holders): (Vec<u32>, Vec<u32>, Vec<u32>) = ([province], [], [])
@@ -364,6 +364,10 @@ fn state_rows(rows: map.cards.RowsGiven, viewer: u32, province: u32, wanted: [re
                 record.derive.RowsAsked.of(own, numbers)
             }
             .WeatherProvinces => record.derive.RowsAsked.of(own, [province.to_u64()])
+            .StateResistance => {
+                let numbers: Vec<u64> = [one.to_u64() for one in states]
+                record.derive.RowsAsked.of(own, numbers)
+            }
             .CountryIntel => {
                 let pairs: Vec<(u32, u32)> = []
                 for raw in rows.links.raws_of(viewer) { for one in holders { pairs.push((raw, one)) } }
