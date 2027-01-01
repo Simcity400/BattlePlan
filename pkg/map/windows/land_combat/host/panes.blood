@@ -31,6 +31,16 @@ pub fn Stack.raise(mut stack: Stack, pane: Pane) {
     stack.order.retain { own => own != pane }
     put_pane(mut stack.order, pane, stack.compact)
 }
+/// When a compact map grows, panes above the air region stay above the battle too.
+pub fn Stack.keep_battle_above_air(mut stack: Stack) {
+    if stack.compact { return }
+    let .Some(battle) = stack.order.find_index({ pane => pane == .Window }) else { return }
+    let .Some(air) = stack.order.find_index({ pane => pane == .Air }) else { return }
+    if battle < air {
+        let _ = try stack.order.remove(battle)
+        let _ = try stack.order.insert(air, .Window)
+    }
+}
 pub fn Stack.order(stack: Stack) -> [Pane] from { stack } { stack.order }
 pub fn Stack.top(stack: Stack) -> Option<Pane> { if stack.order.is_empty() { .None } else { .Some(stack.order[stack.order.len() - 1]) } }
 /// Whether a pane lies above another one, or above the map's own buttons.
