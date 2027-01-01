@@ -254,7 +254,7 @@ priv fn row_order(keys: [record.file.Key], sorted: u64, previous: [u32]) -> Vec<
         if rising { return [] }
     }
     let late = Vec.from_fn(keys.len() - sorted) { at => (sorted + at).to_u32() }
-    late.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+    put_by_key(keys, mut late)
     if sorted == 0 { return late }
 
     let order: Vec<u32> = Vec.with_capacity(keys.len())
@@ -270,6 +270,40 @@ priv fn row_order(keys: [record.file.Key], sorted: u64, previous: [u32]) -> Vec<
     for row in late[next..] { order.push(row) }
     order
 }
+
+/// Puts these rows, which ascend, in the order of their keys; equal keys keep the order of their rows. A long session has hundreds of thousands, and whoever clicks into one that nobody holds waits for it: byte by byte they are put in
+/// order without comparing any two, and only by the bytes in which the keys differ at all.
+priv fn put_by_key(keys: [record.file.Key], mut rows: Vec<u32>) {
+    if rows.len() < COMPARED {
+        rows.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+        return
+    }
+    let first = keys[rows[0].to_u64()]
+    let differs = record.file.Key { high: 0, low: 0 }
+    for row in rows {
+        let key = keys[row.to_u64()]
+        differs.high |= key.high ^ first.high
+        differs.low |= key.low ^ first.low
+    }
+    let other: Vec<u32> = Vec.filled(rows.len(), 0u32)
+    for byte in 0..16u64 {
+        let (is_high, shift) = (byte >= 8, 8 * (byte % 8))
+        if (if is_high { differs.high } else { differs.low }) >> shift & 0xff == 0 { continue }
+        let places: Vec<u64> = Vec.filled(257, 0u64)
+        for row in rows { places[(key_half(keys[row.to_u64()], is_high) >> shift & 0xff) + 1] += 1 }
+        for at in 1..256u64 { places[at] += places[at - 1] }
+        for row in rows {
+            let at = key_half(keys[row.to_u64()], is_high) >> shift & 0xff
+            other[places[at]] = row
+            places[at] += 1
+        }
+        std.mem.swap(mut rows, mut other)
+    }
+}
+@inline
+priv fn key_half(key: record.file.Key, is_high: bool) -> u64 { if is_high { key.high } else { key.low } }
+/// So few rows are put in order by comparing them.
+priv const COMPARED: u64 = 256
 
 /// Takes in what is new. The numbers that rows have in the campaign stay what they are. `order` says of each chapter from now on which one of the
 /// old or of the new ones it is.
