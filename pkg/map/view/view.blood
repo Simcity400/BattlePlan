@@ -404,7 +404,10 @@ fn View.note_turned(mut view_: View, turn: ViewTurn, line: u64, hand: i32) {
 }
 
 /// Whether the hours of a play are made by a world that goes on.
-pub fn View.go_by_world(mut view_: View, is_so: bool) { view_.next.by_world = is_so }
+pub fn View.go_by_world(mut view_: View, is_so: bool, checks: bool = false) {
+    view_.next.by_world = is_so
+    view_.next.checks = checks
+}
 
 priv const WITHIN_AN_HOUR: f64 = 0.999
 /// How time plays, for a view whose next hour somebody works out. Behind a pause, and behind a drag, that goes on until the hour is there on which it stopped. None for a film, and a view that nobody serves.

@@ -111,6 +111,8 @@ pub linear struct App {
     lays_beside: bool
     /// Whether the hours of a play are made by a world that goes on (`App.go_by_world`), until that is shown and the other way goes.
     by_world: bool = false
+    /// `App.check_layers`.
+    checks_layers: bool = false
     native: Option<wgpu.Window>
     clock: Clock
     shell: Shell

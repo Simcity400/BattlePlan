@@ -141,7 +141,7 @@ priv fn App.beside_ask_of(mut a: App, with_: RoundGiven, id: settings.pages.Plac
     a.own.maps.is_opening = true
     .Some(LiveAsk {
         beside: .Some(a.state.pages().spot(id)), key: key.clone(), partial: hours.partial.clone(), kept: own.kept().to_owned(), opening: hours.place, format: a.own.screen[0].format, capture: hours.capture, now, options: a.state.map_options_beside(id), shown: a.own.maps.shown.clone()
-        camera: own.camera().to_owned(), choices: a.own.maps.choices.clone(), scale: a.own.maps.scale, scale_note: a.own.maps.scale_note.clone(), by_world: a.by_world, reveal: a.first_fade(), fonts: draw.shapes.OwnFonts.of(a.own.text, a.dress.families)
+        camera: own.camera().to_owned(), choices: a.own.maps.choices.clone(), scale: a.own.maps.scale, scale_note: a.own.maps.scale_note.clone(), by_world: a.by_world, checks: a.checks_layers, reveal: a.first_fade(), fonts: draw.shapes.OwnFonts.of(a.own.text, a.dress.families)
     })
 }
 fn App.take_beside(mut a: App, spot: settings.pages.WidgetSpot, key: Option<OtherKey>, move live: map.input.LiveMap, move over: OverMap) {

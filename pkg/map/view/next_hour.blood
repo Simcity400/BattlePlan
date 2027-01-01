@@ -115,6 +115,8 @@ pub struct NextHour {
     is_read_beside: bool = false
     /// For whoever measures: which layers its last hour built, and why (`map.layers.run.Layers.told`).
     layers_told: str = ""
+    /// Whether every hour is built a second time from nothing and both are compared (`map.layers.run.Layers.against_nothing`).
+    is_checked: bool = false
     /// One whose room no longer fits. It holds an hour with all of its layers, so whoever works drops it.
     gone: Vec<NextHour> = []
 }
@@ -168,6 +170,8 @@ pub struct NextLane {
     by_world: bool = false
     /// How many worlds it has begun.
     worlds: u64 = 0
+    /// For `NextHour.is_checked`.
+    checks: bool = false
     /// For what the first hours of a play were made ahead while time stands, and how many of them were asked for (`wants_start`).
     starts_for: Option<StartsFor> = .None
     starts: u64 = 0
@@ -343,6 +347,10 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     if next.is_made {
         next.slot.build_ahead(source, ask, next.is_awaited())
         next.layers_told = next.slot.layers.told()
+        if next.is_checked {
+            let others = next.slot.layers.against_nothing(scene_beside(next.slot.pair, source, ask, next.is_awaited()))
+            next.layers_told = if others.is_empty() { "SAME ${next.at.at.hour}" } else { "OTHER ${next.at.at.hour}: ${std.text.join(others, ", ")}" }
+        }
         next.slot.prepared = read(0, next.slot, std.perf.now_ns().saturating_sub(started))
         if next.gives_up(plays) { return }
         next.work_beside(source, given, campaign, read)
@@ -580,6 +588,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.opens = opens
     next.fills = !is_near && !next.is_sought
     next.is_start = rests && !is_near
+    next.is_checked = lane.checks
     next.start_speed = thousandths(ask.sets ?? 0.0)
     next.hour_ns = if ask.plays is .Some(plays) && plays.speed > 0.0 { (1.0e9 / plays.speed).to_u64() } else { std.u64.MAX }
     next.reads = false

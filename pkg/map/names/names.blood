@@ -21,8 +21,7 @@ pub struct Names {
     priv layers: map.modes.NameLayers
     priv is_whole: bool
     priv countries: CountryNames
-    /// By province the slot of the country that holds it, or `NO_SLOT`.
-    priv slot_of: Vec<u32>
+    priv holders: Holders
     priv rows: Vec<u32>
     priv values: Vec<i64>
     /// One for each thread that fits names.
@@ -34,6 +33,37 @@ pub struct Names {
     priv found: Vec<Option<(u32, u32)>>
 }
 
+/// By province the slot of the country that holds it, or `NO_SLOT`, and what that was read from: in most hours two or three of 13,413 change hands, and only those are looked up again.
+struct Holders {
+    slot_of: Vec<u32>
+    priv rows: Vec<u32>
+    priv numbers: Vec<i64>
+    priv read_as: Option<ReadAs>
+}
+fn Holders.nothing() -> Holders { Holders { slot_of: [], rows: [], numbers: [], read_as: .None } }
+/// What the numbers meant: in another session a row may be another province, for another viewer a number may stand for another slot, and another still map may have other provinces.
+@derive(Copy, Eq)
+struct ReadAs { run: u32, chapter: u64, is_own: bool, viewer: u64, world: u64 }
+/// `numbers`: who holds the province of each of `rows`. `province_of` is none for one that the still map doesn't know. None for `now`: nobody can say what they mean, so all are looked up.
+fn Holders.follow(mut holders: Holders, count: u64, rows: [u32], numbers: [i64], now: Option<ReadAs>, province_of: u32 -> Option<u64>, slot_for: u32 -> u32) {
+    if now is .Some(_) && now == holders.read_as && holders.slot_of.len() == count && rows == holders.rows.view_of() {
+        for at in 0..rows.len() {
+            if numbers[at] == holders.numbers[at] { continue }
+            holders.numbers[at] = numbers[at]
+            if province_of(rows[at]) is .Some(province) { holders.slot_of[province] = if numbers[at] <= 0 { map.reads.NO_SLOT } else { slot_for(numbers[at].to_u32()) } }
+        }
+        return
+    }
+    holders.read_as = now
+    holders.rows = rows.to_vec()
+    holders.numbers = numbers.to_vec()
+    map.reads.fill(mut holders.slot_of, count, map.reads.NO_SLOT)
+    for at in 0..rows.len() {
+        if numbers[at] <= 0 { continue }
+        if province_of(rows[at]) is .Some(province) { holders.slot_of[province] = slot_for(numbers[at].to_u32()) }
+    }
+}
+
 /// An area that needs a name.
 @derive(Copy)
 priv struct NameJob { is_near: bool, area: u32 }
@@ -41,7 +71,7 @@ priv struct NameJob { is_near: bool, area: u32 }
 pub fn Names.nothing() -> Names {
     Names {
         far: NamedLand.nothing(), near: NamedLand.nothing(), version: first_version(), fitted: 0, world: 0, font: .None, recording: 0, layers: NO_NAMES, is_whole: false, countries: CountryNames.new()
-        slot_of: [], rows: [], values: [], rooms: [], jobs: [], order: [], found: []
+        holders: Holders.nothing(), rows: [], values: [], rooms: [], jobs: [], order: [], found: []
     }
 }
 
@@ -86,11 +116,11 @@ pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map
         // The plain map alone does without the country that has no number, as in the Rust app.
         let is_plain = layers.far == .Countries && layers.near == .Nothing
         out.countries.read(given.hour, viewer, !is_plain, is_other_map)?
-        out.read_holders(given.hour, viewer, letters)?
+        out.read_holders(given.hour, viewer, letters, world)?
     }
     let source = NameSource { hour: given.hour, viewer, modes, letters, basis }
-    out.far.read(layers.far, source, mut out.countries, out.slot_of)?
-    out.near.read(if layers.near == layers.far { .Nothing } else { layers.near }, source, mut out.countries, out.slot_of)?
+    out.far.read(layers.far, source, mut out.countries, out.holders.slot_of)?
+    out.near.read(if layers.near == layers.far { .Nothing } else { layers.near }, source, mut out.countries, out.holders.slot_of)?
     out.list_jobs(letters.kinds, is_other_map)
     if sprites.fonts.map is .Some(font) {
         let fit_given = FitGiven { land: map.base.ProvinceMap.of(basis.provinces), squares: letters.squares, heights: basis.heights(), shapes: letters.shapes, font: sprites.art.font(font), colors: sprites.art.text_colors() }
@@ -107,19 +137,21 @@ pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map
     out.is_whole = true
 }
 
+/// Whether both show the same: whose land is named how, where, and what is told of it. For the check that a layer which goes on from hour to hour has what it would have from nothing.
+pub fn Names.shows_like(names: Names, other: Names) -> bool { names.far.shows_like(other.far) && (names.are_the_same() && other.are_the_same() || names.near_ground().shows_like(other.near_ground())) }
+
 priv fn has_countries(layer: map.modes.NameLayer) -> bool { layer is .Countries | .Factions | .Players }
 
 /// By province the country that holds it.
-priv fn Names.read_holders(mut out: Names, hour: map.hour.Hour, viewer: map.reads.Viewer, letters: Letters) fails { map.hour.Withheld } {
+priv fn Names.read_holders(mut out: Names, hour: map.hour.Hour, viewer: map.reads.Viewer, letters: Letters, world: u64) fails { map.hour.Withheld } {
     let provinces = core_table(hour, .Provinces)?
     let rows = provinces.there(mut out.rows)
     let controllers = provinces.numbers(CONTROLLER)?.of_rows(rows, 0, mut out.values)
-    map.reads.fill(mut out.slot_of, letters.kinds.len(), map.reads.NO_SLOT)
-    for at in 0..rows.len() {
-        if controllers[at] <= 0 { continue }
-        let province = provinces.key(rows[at].to_u64()).low
-        if letters.is_defined(province) { out.slot_of[province] = viewer.slot_or_none(controllers[at].to_u32()) }
-    }
+    let now: Option<ReadAs> = if provinces.last_change([])? is .Some(own) { .Some(ReadAs { run: own.run, chapter: own.chapter, is_own: own.is_own, viewer: viewer.version, world }) } else { .None }
+    out.holders.follow(letters.kinds.len(), rows, controllers, now, { row =>
+        let province = provinces.key(row.to_u64()).low
+        if letters.is_defined(province) { .Some(province) } else { .None }
+    }, { number => viewer.slot_or_none(number) })
 }
 
 /// Lists the areas that need a name, and makes room for each thread.
