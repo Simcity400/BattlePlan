@@ -96,6 +96,8 @@ pub struct Held {
     rewritten: bool = false
     /// Goes up whenever something is taken in.
     taken: u64 = 0
+    /// How many were made to take its place (`comes_behind`).
+    followers: std.sync.Atomic<u64>
     /// How long it takes, while time plays, from the beginning of `read_past` until what it found is taken in: the hand goes on meanwhile.
     past_took: u64 = FIRST_PAST_NS
     /// The runs of which the app's own file was looked for (`PastPlace`).
@@ -336,9 +338,11 @@ priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, came
         left: [.Ahead, .Runs, .Columns], first_run: at.run, first_hour: at.hour, asked_hour: std.sync.Atomic.new(packed(at)), asked_heights: std.sync.Atomic.new(packed_heights(camera)), is_missed: record.write.Stop.new(), lacks_hour: std.sync.Atomic.new(false)
         told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false), rests_until: std.sync.Atomic.new(NO_HOUR), is_of_rest: std.sync.Atomic.new(false), is_left_for: std.sync.Atomic.new(false), is_round_due: std.sync.Atomic.new(false)
         shown_hour: std.sync.Atomic.new(packed(at)), stride: std.sync.Atomic.new(0u64), moved_at: std.sync.Atomic.new(0u64), begun_at: std.sync.Atomic.new(0u64)
-        works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false)
+        works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false), followers: std.sync.Atomic.new(0u64)
     }
 }
+/// This memory is to take the place of `before`, and nothing that was read for one is taken for the other's: the rooms of pictures, marks and pieces go on from one to the next.
+priv fn Held.comes_behind(mut held: Held, before: Held) { held.history.comes_behind(before.history, before.followers.fetch_add(1, .AcqRel)) }
 /// Has what pictures with these options read held as well, wherever their camera stands. Call it when somebody chooses another mode or switches
 /// something on, between two steps: what is seen with them is read next, and until then a view keeps the options before (`View.awaits_options`). With the options that it knows it does nothing.
 pub fn Held.ask(mut held: Held, options: map.layers.run.MapOptions, limits: map.layers.run.Limits) { held.ask_for_all([options.clone()], limits) }
@@ -596,6 +600,7 @@ pub fn Held.anew(held: Held, on: record.file.Recording, moment: map.hour.Moment,
     if !fits(initial_room) { return .None }
     let since = on.container.asked()
     let (own, _) = Held.at_first_with(on, held.asked[0], held.heights_now(), held.limits, held.own, moment)
+    own.comes_behind(held)
     if held.is_holding_deferred() {
         own.defer_holding()
     } else {
@@ -634,6 +639,7 @@ pub fn Held.trade(mut held: Held, move newer: Held) -> Held {
 /// An empty memory for another session of the recording, with the same columns, which begins around this hour. The same steps fill it. Until it takes the place of this one (`trade`) nobody looks at it but whoever makes hours of it ahead.
 pub fn Held.for_session(held: Held, on: record.file.Recording, at: record.file.RunHour) -> Held {
     let own = Held.begun(map.hour.History.before_first(on, held.far), at, held.heights_now(), held.limits)
+    own.comes_behind(held)
     own.ask_for_all(held.asked, held.limits)
     own.ask_own(held.own)
     own.history.recording = held.history.recording
@@ -672,6 +678,7 @@ pub fn HeldBefore.of(move held: Held) -> HeldBefore { HeldBefore { before: [], w
 /// Lets go of all hours at once, for somebody else needs the memory: between two pictures, and nothing is read for it. What is known of the past stays, and so does the picture that is there. `Held.anew` brings the hours around one again.
 pub fn Held.let_go(mut held: Held, on: record.file.Recording) -> HeldBefore {
     let own = Held.begun(map.hour.History.before_first(on, held.far), held.hand_hour(), held.heights_now(), held.limits)
+    own.comes_behind(held)
     own.history.recording = held.history.recording
     own.holds_around = held.holds_around
     own.holds_all.store(held.holds_all.load(.Acquire), .Release)
