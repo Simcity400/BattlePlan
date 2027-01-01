@@ -235,37 +235,50 @@ fn pride_of_owner(prides: record.derive.Column, owner: u32) -> u64 fails { conte
 priv const WEAPON_NUMBERS: [(str, u64); 4] = [("stat_light_gun", 0), ("stat_heavy_gun", 1), ("stat_torpedo", 3), ("stat_depth_charges", 2)]
 priv fn Sea.weapons(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle) fails { content.Refused } {
     let prides = sea.prides(mut out, battle)
-    // What the weapons of a convoy may be at least and at most. Worked out only where there are convoys, once for both sides.
-    let bound: Option<Result<[i64; 2], str>> = .None
+    // A formation often has many convoys of one design. Read each design once across both sides.
+    let designs: Map<u64, Option<[i64; 4]>> = Map.new()
+    let bound: Option<Option<[i64; 2]>> = .None
     for side in 0u64..2 {
         let members = [at for at in 0..battle.ships.len() if battle.ships[at].side.to_u64() == side && stands_in_group(battle.ships[at]) && battle.ships[at].state is 2 | 8]
-        let convoys = 0i64
-        for at in members { if battle.ships[at].live_ship == 0 && battle.ships[at].live_convoy != 0 { convoys += 1 } }
-        if convoys > 0 && bound is .None {
-            let made = (try sea.convoy_bound()).map_err({ move refusal => refusal.why })
-            if made is .Err(why) && sea.part.convoy_bound.is_ok() { out.warnings.push("Weapon totals stay a dash while convoys are in a battle: $why.") }
-            bound = .Some(made)
+        let convoys: [i64; 4] = [0; 4]
+        let missing = 0i64
+        for at in members {
+            let row: view record.tables.domains.land.NavalCombatShipRow = battle.ships[at]
+            if row.live_ship != 0 || row.live_convoy == 0 { continue }
+            if !designs.contains(row.variant) {
+                let held = try sea.convoy_weapons(row.variant)
+                if held is .Err(reason) { out.warnings.push("Naval convoy weapons: ${reason.why}.") }
+                designs.insert(row.variant, held.ok())
+            }
+            if designs.get_cloned(row.variant) is .Some(.Some(values)) {
+                for weapon in 0..values.len() { convoys[weapon] = convoys[weapon].wrapping_add(values[weapon]) }
+            } else { missing += 1 }
         }
-        let limits: Option<[i64; 2]> = if bound is .Some(own) { if own is .Ok(known) { .Some(known) } else { .None } } else { .Some([0, 0]) }
+        if missing > 0 && bound is .None {
+            let made = try sea.convoy_bound()
+            if made is .Err(reason) { out.warnings.push("Cannot bound the missing convoy weapons: ${reason.why}.") }
+            bound = .Some(made.ok())
+        }
+        let limits = bound ?? .None
         for (part, weapon) in WEAPON_NUMBERS {
-            let sum: Option<i64> = .Some(0)
+            let sum: Option<i64> = .Some(convoys[weapon])
             for at in members {
                 if battle.ships[at].live_ship == 0 || sum is .None { continue }
                 let own: Option<i64> = if prides[at] is .Some(pride) { weapon_strength(battle.ships[at], weapon, pride) } else { .None }
                 sum = if own is .Some(more) { .Some((sum ?? 0).wrapping_add(more)) } else { .None }
             }
-            let total: Option<i64> = if sum is .Some(ships) { bounded_total(ships, convoys, limits) } else { .None }
+            let total: Option<i64> = if sum is .Some(known) { bounded_total(known, missing, limits) } else { .None }
             let wing = wing_of(side.to_u8())
             if total is .Some(own) { out.values.set_text("header_container/${wing}_wnd/$part", "$own") } else { out.warnings.push("Naval $wing $part: an unsupported modifier operand is missing, or live convoys whose unrecorded equipment values could change the displayed whole number; total remains dash.") }
         }
     }
 }
-/// The whole number that is shown, if the convoys cannot change it.
-fn bounded_total(ships: i64, convoys: i64, limits: Option<[i64; 2]>) -> Option<i64> {
-    if convoys == 0 { return .Some(ships / ONE) }
+/// A missing convoy design can still leave only one possible whole number.
+fn bounded_total(known: i64, missing: i64, limits: Option<[i64; 2]>) -> Option<i64> {
+    if missing == 0 { return .Some(known / ONE) }
     let own = limits?
-    let least = added(ships, convoys, own[0])? / ONE
-    let most = added(ships, convoys, own[1])? / ONE
+    let least = added(known, missing, own[0])? / ONE
+    let most = added(known, missing, own[1])? / ONE
     if least == most { .Some(least) } else { .None }
 }
 /// `sum + a * b`, or none where it does not fit.

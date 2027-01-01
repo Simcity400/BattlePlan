@@ -25,6 +25,8 @@ pub struct NavalCombat {
     /// The modifiers of single sea regions by their names.
     custom_sea: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>>
     seas: Result<Seas, str>
+    /// Locations of the finished weapon values in each convoy's variant.
+    convoy_stats: Result<[u64; 4], str>
     /// How strong the weapons of a convoy may be, by the files alone.
     convoy_bound: Result<[i64; 2], str>
     /// The colour of the pride of a fleet.
@@ -44,8 +46,8 @@ pub fn NavalCombat.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploa
     let database: view content.names.equipment.Database = basis.names.equipment
     // The notes come in the order in which the app tells them.
     for misread in database.misreads { notes.push("Convoy equipment content: $misread; the weapon bound follows the game's reading.") }
-    let convoy_bound = (try convoy_bound_of_files(words, database)).map_err({ move refusal => refusal.why })
-    if convoy_bound is .Err(why) { notes.push("Weapon totals stay a dash while convoys are in a battle: the recording does not hold the convoy equipment's weapon values ($why).") }
+    let convoy_stats = (try weapon_stats(words)).map_err({ move refusal => refusal.why })
+    let convoy_bound = (try convoy_bound_of_files(convoy_stats, database)).map_err({ move refusal => refusal.why })
     let defines: Vec<content.tables.naval_combat_defines.Defines> = []
     match move (try content.tables.naval_combat_defines.from_numbers(basis.rules)) {
         .Ok(own) => {
@@ -67,7 +69,7 @@ pub fn NavalCombat.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploa
     let escape = (try EscapeDefines.read(basis.rules)).map_err({ move failure => failure.why })
     let pride = (try pride_color(basis.rules)).map_err({ move refusal => refusal.why })
     let labels = map.base.RecordedLabels.prepare(basis.language, basis.texts.language, layers)
-    NavalCombat { defines, escape, escape_screening, sortie_screening, screening, weathers, custom_sea, seas, convoy_bound, pride, modifier_names, labels }
+    NavalCombat { defines, escape, escape_screening, sortie_screening, screening, weathers, custom_sea, seas, convoy_stats, convoy_bound, pride, modifier_names, labels }
 }
 
 /// The game's static modifiers that the windows need, read once for all of them. The app reads their files four times, and tells what the files had to say each time.
