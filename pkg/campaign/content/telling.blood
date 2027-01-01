@@ -362,8 +362,9 @@ priv fn Content.try_without_scripts(own: Content, telling: Telling, oracle: Opti
     let scripts_refused = own.parts.look(.Scripts) { piece => piece is .Refused(why) && why != NOT_YET }
     let keys_refused = own.parts.look(.Keys) { piece => piece is .Refused(why) && why != NOT_YET }
     if scripts_refused || keys_refused { return .None }
+    let are_names_of_today = own.grounds.with { grounds => grounds.are_names_of_today }
     let recursion: Option<i32> = own.parts.look(.Defines) { piece => match piece {
-        .Defines(held) => if lent_ok(held.view()) is .Some(defines) { (try defines.int32("NGame", "MAX_SCRIPTED_LOC_RECURSION")).ok() } else { .None }
+        .Defines(held) => if lent_ok(held.view()) is .Some(defines) { (try script.texts.deepest(defines, are_names_of_today)).ok() } else { .None }
         _ => .None
     } }
     let .Some(limit) = recursion else { return .None }

@@ -233,10 +233,16 @@ priv fn Content.with_decision<R>(own: Content, token: str, f: (content.politics.
 fn Content.decision(own: Content, token: str) -> Option<facts.rules.Decision> fails { content.Refused } {
     own.check_key(.Decisions, token)?
     let found: content.layers.Defined<Option<facts.rules.Decision>> = own.with_decision(token, { decision => match (try utf8(decision.category, "The decision's category")) {
-        .Ok(category) => .Ok(facts.rules.Decision { category: category.clone(), state_in_title: decision.has_state_targets || !decision.highlight_conditions.is_empty(), cost: cost_of(decision.cost) })
+        .Ok(category) => .Ok(facts.rules.Decision { category: category.clone(), cost: cost_of(decision.cost) })
         .Err(refused) => .Err(refused.clone())
     } })?
     own.known_by(.Decisions, token, move found)?
+}
+/// Whether a state can stand in its title beside what it was taken on. It belongs to the title, as its name does.
+fn Content.decision_names_state(own: Content, token: str) -> Option<bool> fails { content.Refused } {
+    own.check_key(.Decisions, token)?
+    let found: content.layers.Defined<Option<bool>> = own.with_decision(token, { decision => .Ok(decision.has_state_targets || !decision.highlight_conditions.is_empty()) })?
+    own.called_by(.Decisions, token, move found)?
 }
 /// Nothing when the cost is worked out by a script.
 fn cost_of(raw: [u8]) -> Option<value.number.Fixed> {
@@ -347,7 +353,7 @@ priv fn Content.with_event<R>(own: Content, token: str, f: (HeldEvent) -> Result
 /// All titles and descriptions of an event with their conditions.
 fn Content.event_words(own: Content, token: str) -> content.events.Event fails { content.Refused } {
     own.check_key(.Events, token)?
-    own.check_name(.Events, token)?
+    own.check_called(.Events, token)?
     own.with_event(token, { held => match (try usable(held)) {
         .Ok(event) => .Ok(content.events.Event { id: event.id.clone(), source: event.source.clone(), titles: event.titles.clone(), descriptions: event.descriptions.clone(), ..content.events.Event.default() })
         .Err(refused) => .Err(refused.clone())
@@ -389,11 +395,12 @@ fn Content.event(own: Content, token: str) -> Option<facts.rules.Event> fails { 
         let picture: Result<Option<str>, str> = match (try own.declares_sprite(name)) { .Ok(true) => .Ok(.Some(name.clone())), .Ok(false) => .Err("Event $token: picture $name is undeclared"), .Err(refused) => .Err(refused.why.clone()) }
         texts.picture = picture
     }
-    if (try own.check_name(.Events, token)) is .Err(refused) {
+    if (try own.check_called(.Events, token)) is .Err(refused) {
         texts.title_key = .Err(refused.why.clone())
         texts.description_key = .Err(refused.why.clone())
-        texts.option_keys = [.Err(refused.why.clone()) for _ in texts.option_keys]
     }
+    // The recording has the number of the answer: in today's file that may be another choice, not only another word for it.
+    if (try own.check_name(.Events, token)) is .Err(refused) { texts.option_keys = [.Err(refused.why.clone()) for _ in texts.option_keys] }
     .Some(texts)
 }
 /// Whether the player never sees an event, answered from the lightweight header index without parsing any full event body.

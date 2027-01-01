@@ -46,7 +46,7 @@ fn fired_by(slot: Option<u32>, hour: i32) -> Option<Fired> { .Some(Fired { hour,
 enum DecisionAim { Nothing, Unkept, Country(Option<u32>), State(u32) }
 /// The scopes of a decision's title. A state that is lit up on the map may stand in it as well, unless the game's files say otherwise.
 fn fired_decision(token: Option<str>, actor: Option<u32>, aim: DecisionAim, hour: i32) -> Option<Fired> needs { facts.kit.Content } {
-    let lights_state = if token is .Some(own) && facts.kit.Content.decision(own) is .Ok(.Some(decision)) { decision.state_in_title } else { true }
+    let lights_state = if token is .Some(own) && facts.kit.Content.decision_names_state(own) is .Ok(.Some(says)) { says } else { true }
     let owner = holds_country(actor, NO_ACTOR_HELD)
     let target: Option<facts.rules.Holds> = match aim {
         .Nothing => .None

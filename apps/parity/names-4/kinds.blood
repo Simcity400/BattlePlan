@@ -82,7 +82,7 @@ fn kinds(args: Vec<str>, stop: content.layers.Stop, mut lines: Vec<str>) needs {
             line_of(mut lines, "focus days", key, match facts.kit.Content.focus_details(key, false, .Some("GER")) { .Ok(.Some(own)) => match own.days { .Ok(.Some(days)) => .Ok(.Some("$days")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) }, .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
             line_of(mut lines, "continuous focus", key, match facts.kit.Content.focus_details(key, true, .Some("GER")) { .Ok(.Some(own)) => kept_key(own.name_key), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
             line_of(mut lines, "decision", key, facts.kit.Content.decision_name_key(key, "GER", "GER", "fascism"))
-            line_of(mut lines, "decision category", key, match facts.kit.Content.decision(key) { .Ok(.Some(own)) => .Ok(.Some("${own.category} ${own.state_in_title} ${if own.cost is .Some(cost) { "$cost" } else { "-" }}")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
+            line_of(mut lines, "decision category", key, match facts.kit.Content.decision(key) { .Ok(.Some(own)) => .Ok(.Some("${own.category} ${facts.kit.Content.decision_names_state(key) == .Ok(.Some(true))} ${if own.cost is .Some(cost) { "$cost" } else { "-" }}")), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why.clone()) })
             line_of(mut lines, "ability", key, facts.kit.Content.ability_name_key(key))
             line_of(mut lines, "trait", key, facts.kit.Content.leader_trait_name_key(key, "GER"))
             line_of(mut lines, "doctrine", key, choice(facts.kit.Content.doctrine_grand(key)))

@@ -62,6 +62,7 @@ pub layer Recorded(own: view Content, countries: view Countries, telling: view T
     fn idea_icon(token: str, character: Option<str>, tag: Option<str>) -> Result<Option<facts.rules.IconAsset>, str> { told(try own.idea_icon(token, character, tag)) }
     fn decision(token: str) -> Result<Option<facts.rules.Decision>, str> { told(try own.decision(token)) }
     fn decision_name_key(token: str, tag: str, cosmetic: str, ruling_group: str) -> Result<Option<str>, str> { told(try own.decision_name_key(token, tag, cosmetic, ruling_group)) }
+    fn decision_names_state(token: str) -> Result<Option<bool>, str> { told(try own.decision_names_state(token)) }
     fn decision_icon(token: str) -> Result<Option<str>, str> { told(try own.decision_icon(token)) }
     fn focus(token: str) -> Result<Option<str>, str> { told(try own.focus_name_key(token)) }
     fn focus_details(token: str, continuous: bool, tag: Option<str>) -> Result<Option<facts.rules.FocusDetails>, str> { told(try own.focus_details(token, continuous, tag)) }

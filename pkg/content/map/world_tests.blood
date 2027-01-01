@@ -41,6 +41,19 @@ priv fn amounts(read: (content.map.states.States, Vec<content.map.states.Diagnos
     let .Some(state) = read.0.get(1) else { return "no state" }
     match state.resources { .Ok(all) => std.text.join(["${own.0}=${own.1}" for own in all], " "), .Err(why) => why.clone() }
 }
+test "states are read where nobody can vouch for how high buildings go, but not as they stand on a day" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-map")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = made_mount(folder.path(), [("history/states/1-Made.txt", "state = { id = 1 name = STATE_MADE provinces = { 2 3 } history = { owner = AAA buildings = { infrastructure = 9 } } }")])?
+        defer content.script.close_sample(move mount)
+        let (rules, provinces, names) = (defines()?, load_definitions(mount.layers())?, content.script.sample_names())
+        rules.without_index("nobody saw the campaign's")
+        let (states, _) = content.map.states.read(mount.layers(), rules, provinces, names)?
+        assert states.get(1) is .Some(own) && own.name_key == .Ok("STATE_MADE") && own.provinces == [2, 3]
+        assert (try content.map.states.read(mount.layers(), rules, provinces, names, .Some(content.parser.history_hour("1936.1.1")?))) is .Err(why) && why.why.contains("MAX_BUILDING_LEVELS is withheld")
+    }
+}
 test "a state's resources: every name that is empty or begins with a digit or a minus is one and the same" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-map")?
