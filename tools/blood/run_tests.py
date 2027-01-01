@@ -9,6 +9,7 @@ each process has to pass exactly the tests that it was given.
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -24,10 +25,30 @@ SLOW = 1.0
 MOST = 60
 
 
-def run_part(command, target, folder):
+@contextlib.contextmanager
+def files_in_memory(target):
+    """Where the tests write on a machine of CI: a file system of Linux' usual kind, ext4, that lies in memory. The recorder's tests bring each
+    write to the disk, and no test sees more of that than that it was asked: half of their time was a disk that confirmed it."""
+    if target != "linux" or os.environ.get("GITHUB_ACTIONS") != "true":
+        yield {}
+        return
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as held, tempfile.TemporaryDirectory() as place:
+        disk = Path(held) / "disk"
+        with disk.open("wb") as file:
+            file.truncate(4 << 30)
+        subprocess.run(["mkfs.ext4", "-q", "-F", disk], check=True)
+        subprocess.run(["sudo", "mount", "-o", "loop", disk, place], check=True)
+        try:
+            subprocess.run(["sudo", "chmod", "1777", place], check=True)
+            yield {"TMPDIR": place}
+        finally:
+            subprocess.run(["sudo", "umount", place], check=True)
+
+
+def run_part(command, target, folder, places):
     """What the program said, and the seconds that each of its tests took."""
     with tempfile.TemporaryDirectory() as runtime, tempfile.TemporaryFile() as errors:
-        env = os.environ.copy()
+        env = {**os.environ, **places}
         if target == "linux":
             env.update(LD_LIBRARY_PATH=str(command[0].parent), XDG_RUNTIME_DIR=runtime)
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, encoding="utf-8", errors="replace", env=env, cwd=folder) as job:
@@ -110,14 +131,14 @@ def run_tests(stage):
     tests = [tuple(one) for one in plan["tests"]]
     commands = runs(stage / ("tests.exe" if target == "windows" else "tests"), plan, tests)
     began, count, times, summary, wrong = time.monotonic(), 0, [], [], []
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+    with files_in_memory(target) as places, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
         if (stage / FILES).is_file():
             commands[0][0][0].chmod(0o755)
             with tarfile.open(stage / FILES) as files:
                 files.extractall(folder, filter="data")
         else:
             folder = None
-        results = [pool.submit(run_part, command, target, folder) for command, _ in commands]
+        results = [pool.submit(run_part, command, target, folder, places) for command, _ in commands]
         for result, (_, own) in zip(results, commands):
             done, seconds = result.result()
             passed, complete = report_part(done, len(own), summary)

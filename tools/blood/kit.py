@@ -37,8 +37,10 @@ def selected_paths(root, paths):
 
 def sources(root):
     for base in ("pkg", "apps"):
-        for path in sorted((root / base).rglob("*.blood")):
-            yield "blood/" + path.relative_to(root).as_posix()
+        found = [(Path(at).as_posix(), name) for at, _, names in os.walk(root / base) for name in names if name.endswith(".blood")]
+        top = len(root.as_posix().rstrip("/")) + 1
+        for file in sorted((f"{at[top:]}/{name}" for at, name in found), key=lambda file: file.split("/")):
+            yield "blood/" + file
     if (root / "package.lock").is_file():
         yield "blood/package.lock"
 
@@ -72,25 +74,21 @@ def threads():
 TEST = re.compile(r'(?m)^(?:[ \t]*@target\(os:\s*"(\w+)"\)\s*)?[ \t]*test\s+"((?:[^"\\]|\\.)*)"')
 
 
-def cases(root, files, paths, target, key=None):
+def cases(root, files, paths, target):
     """Each test that this target has: its file, its name, and the place under which the program lists it."""
     selected = tuple("blood/" + name + ("" if name.endswith(".blood") else "/") for name in paths)
     for file in files:
         if not file.endswith(".blood") or selected and not file.startswith(selected):
             continue
         text = (root / file.removeprefix("blood/")).read_text(encoding="utf-8")
-        for found in TEST.finditer(text):
+        lines, counted = 1, 0
+        for found in TEST.finditer(text) if 'test "' in text else ():
             system, name = found.groups()
             if system and system != target:
                 continue
-            if not key or re.search(re.escape(key), name, re.IGNORECASE):
-                start = text.rindex("test", 0, found.start(2))
-                yield file, name, f"{text.count(chr(10), 0, start) + 1}:{start - text.rfind(chr(10), 0, start)}"
-
-
-def inventory(root, files, paths, target, key=None):
-    for file, name, _ in cases(root, files, paths, target, key):
-        yield file, name
+            start = text.rindex("test", 0, found.start(2))
+            lines, counted = lines + text.count("\n", counted, start), start
+            yield file, name, f"{lines}:{start - text.rfind(chr(10), 0, start)}"
 
 
 NAMED = re.compile(r'"((?:pkg|apps)/[\w./-]+)"')
@@ -108,14 +106,11 @@ def pack_files(root, cases, archive):
                 files.add(root / name, name)
 
 
-def compile_tests(root, kit, target, paths, dest, key=None):
+def compile_tests(root, kit, target, files, found, dest, key=None):
+    """Builds the tests `found`, as `cases` tells them, out of the sources `files`."""
     import new_side
 
-    files = list(sources(root))
-    found = sorted(cases(root, files, paths, target, key), key=lambda one: one[0])
     expected = [(file, name) for file, name, _ in found]
-    if not expected:
-        raise SystemExit(f"No tests for {target} in {paths or root}")
     dest.mkdir(parents=True, exist_ok=True)
     program = dest / ("tests.exe" if target == "windows" else "tests")
     manifest = dest / "tests.json"
@@ -209,19 +204,27 @@ def main():
     if why := build.other_gcc(target == "windows"):
         raise SystemExit(why)
     if args.command == "test":
+        files = list(sources(root))
+        found = sorted(cases(root, files, args.paths, target), key=lambda one: one[0])
         if args.share:
             at, count = map(int, args.share.split("/")[:2])
-            files = {file.removeprefix("blood/") for file, _ in inventory(root, sources(root), args.paths, target)}
-            args.paths = shares.share(files, target, at, count)
-            print(f"share {at} of {count}: {len(args.paths)} of {len(files)} files with tests", flush=True)
-            if not args.paths:
+            tested = {file for file, _, _ in found}
+            share = {"blood/" + file for file in shares.share([file.removeprefix("blood/") for file in tested], target, at, count)}
+            print(f"share {at} of {count}: {len(share)} of {len(tested)} files with tests", flush=True)
+            if not share:
                 raise SystemExit("A machine without a file: plan fewer")
+            found = [one for one in found if one[0] in share]
+        read = {file.removeprefix("blood/") for file, _, _ in found}
+        if args.k:
+            found = [one for one in found if re.search(re.escape(args.k), one[1], re.IGNORECASE)]
+        if not found:
+            raise SystemExit(f"No tests for {target} in {args.paths or root}")
         if args.stage:
-            compile_tests(root, kit, target, args.paths, args.stage.resolve(), args.k)
-            pack_files(root, {file.removeprefix("blood/") for file, _ in inventory(root, sources(root), args.paths, target)}, args.stage / FILES)
+            compile_tests(root, kit, target, files, found, args.stage.resolve(), args.k)
+            pack_files(root, read, args.stage / FILES)
             return 0
         with tempfile.TemporaryDirectory() as folder:
-            compile_tests(root, kit, target, args.paths, Path(folder), args.k)
+            compile_tests(root, kit, target, files, found, Path(folder), args.k)
             return run_tests(Path(folder))
     if len(args.paths) != 1 or not args.o:
         parser.error("build needs one package and -o FILE")

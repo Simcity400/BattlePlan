@@ -7,7 +7,8 @@ Prepares a fresh Ubuntu 24.04 to build, test and pack the Linux side of BattlePl
 --run: only what the tests need to run: a software graphics card and the virtual display that windows are tested on.
 --test: what building and running the tests needs.
 --windows: only the C compiler for Windows.
---lay FOLDER: the files of the packages in FOLDER, which a CI runner of the same image fetched before.
+--lay FOLDER: the files of the packages in FOLDER, which a CI runner of the same image fetched before, and of Mesa's drivers only the one that
+draws without a graphics card.
 --pack: what building needs, and the tools that pack the .deb and the AppImage (tools/release_pack_*.py).
 With no option: what testing needs, and the libraries and fonts the windowed app loads.
 Then follow docs/adr/1462-pinned-compiler.md for a Python environment and the pinned compiler archive."
@@ -34,7 +35,7 @@ DESKTOP=(
 if [[ ${1:-} == --lay ]]; then
   laid=()
   for file in "$2"/*.deb; do
-    dpkg-deb --fsys-tarfile "$file" | sudo tar -x -C / --keep-directory-symlink --no-overwrite-dir &
+    dpkg-deb --fsys-tarfile "$file" | sudo tar -x -C / --keep-directory-symlink --no-overwrite-dir --exclude='*/libvulkan_[!l]*' --exclude='*/icd.d/[!l]*' &
     laid+=($!)
   done
   for one in "${laid[@]}"; do wait "$one"; done

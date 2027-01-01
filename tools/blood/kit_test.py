@@ -29,9 +29,9 @@ class TestProgram(unittest.TestCase):
 
     def test_inline_tests_are_selected_by_target_and_path(self):
         for target, native in (("linux", "Linux"), ("windows", "Win")):
-            selected = list(kit.inventory(self.root, kit.sources(self.root), ["pkg/example"], target))
+            selected = [(file, name) for file, name, _ in kit.cases(self.root, kit.sources(self.root), ["pkg/example"], target)]
             self.assertEqual(selected, [(self.file, "Always"), (self.file, native)])
-        self.assertEqual(list(kit.inventory(self.root, kit.sources(self.root), ["pkg/ex"], "linux")), [])
+        self.assertEqual(list(kit.cases(self.root, kit.sources(self.root), ["pkg/ex"], "linux")), [])
 
     def test_each_test_has_the_place_under_which_the_program_lists_it(self):
         for target, places in (("linux", ["2:1", "5:22"]), ("windows", ["2:1", "4:1"])):

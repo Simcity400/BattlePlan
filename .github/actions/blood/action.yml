@@ -21,8 +21,17 @@ runs:
     - id: place
       if: inputs.kept != '' && inputs.packages != 'check'
       shell: bash
+      env:
+        WINDOWS: ${{ inputs.windows-sdk }}
       run: |
-        { echo "image=$ImageOS-$ImageVersion"; echo 'folders<<END'; sed -n 's/^into = "\(.*\)"$/\1/p' libs/*.toml; echo END; } >> "$GITHUB_OUTPUT"
+        {
+          echo "image=$ImageOS-$ImageVersion"
+          echo 'laid<<END'
+          printf '%s\n' .git/blood/libs "$RUNNER_TEMP/packages" "$RUNNER_TEMP/compilers/*.tar.xz"
+          if [[ "$WINDOWS" == true ]]; then echo "$RUNNER_TEMP/xwin-read"; fi
+          sed -n 's/^into = "\(.*\)"$/\1/p' libs/*.toml
+          echo END
+        } >> "$GITHUB_OUTPUT"
     - id: compiled
       if: steps.place.outputs.image != ''
       uses: actions/cache@v6
@@ -36,14 +45,9 @@ runs:
       run: echo "BATTLEPLAN_ALL_C=1" >> "$GITHUB_ENV"
     - id: kept
       if: steps.place.outputs.image != ''
-      uses: actions/cache@v6
+      uses: actions/cache/restore@v6
       with:
-        path: |
-          .git/blood/libs
-          ${{ runner.temp }}/packages
-          ${{ runner.temp }}/compilers/*.tar.xz
-          ${{ inputs.windows-sdk == 'true' && format('{0}/xwin', runner.temp) || '' }}
-          ${{ steps.place.outputs.folders }}
+        path: ${{ steps.place.outputs.laid }}
         key: blood-${{ inputs.target }}-${{ inputs.packages }}-${{ steps.place.outputs.image }}-${{ hashFiles('libs/**', 'vendor/bgpu/**', 'toolchain/pin.toml', 'tools/linux-setup.sh', 'tools/blood.py', 'tools/blood/bgpu.py', 'tools/blood/cargo_lib.py', 'tools/blood/glibc.py', 'tools/blood/libs.py', 'tools/blood/release_build.py', '.github/actions/blood/action.yml') }}
     - name: Fetch the compiler and install the packages
       shell: bash
@@ -92,11 +96,25 @@ runs:
         mkdir "$RUNNER_TEMP/sdk-tool"
         tar -xzf "$archive" -C "$RUNNER_TEMP/sdk-tool" --strip-components=1 --wildcards '*/xwin'
         "$RUNNER_TEMP/sdk-tool/xwin" --accept-license --manifest-version 17 --arch x86_64 splat --output "$RUNNER_TEMP/xwin"
+    - name: Keep of the SDK what a build opens, its libraries
+      if: inputs.windows-sdk == 'true' && steps.place.outputs.image != '' && steps.kept.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir "$RUNNER_TEMP/xwin-read"
+        cd "$RUNNER_TEMP/xwin"
+        find . -iname '*.lib' ! -iname 'libcpmt*' ! -iname 'libconcrt*' ! -iname 'libucrt*' ! -iname 'ntstc_*' -print0 | tar -c --null -T - | tar -x -C "$RUNNER_TEMP/xwin-read"
     - if: inputs.windows-sdk == 'true'
       shell: bash
-      run: echo "BLOOD_XWIN=$RUNNER_TEMP/xwin" >> "$GITHUB_ENV"
+      env:
+        SDK: ${{ steps.place.outputs.image != '' && 'xwin-read' || 'xwin' }}
+      run: echo "BLOOD_XWIN=$RUNNER_TEMP/$SDK" >> "$GITHUB_ENV"
     - if: inputs.target != 'cross' && inputs.packages != 'check'
       shell: bash
       env:
         BATTLEPLAN_TARGET: ${{ inputs.target }}
       run: python tools/blood.py setup --from "$RUNNER_TEMP/compilers"
+    - if: steps.place.outputs.image != '' && steps.kept.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.place.outputs.laid }}
+        key: ${{ steps.kept.outputs.cache-primary-key }}
