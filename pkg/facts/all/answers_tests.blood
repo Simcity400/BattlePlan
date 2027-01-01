@@ -238,3 +238,14 @@ test "an answer that a damaged table withholds names the damage, and says nothin
         }
     }
 }
+
+/// What a table says of itself that lacks such years, which also takes its ranks away.
+priv fn said_of_years(own: str, years: YearsLacking) -> str {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 5 }, [0])
+    if !own.is_empty() { answer.population.refused = .Some(value.Reason.of(own)) }
+    if unranked(move answer, years).population.refused is .Some(why) { why.text().to_owned() } else { "" }
+}
+test "totals are ranked where all countries lack the same years, and not where only some do" {
+    for years in [YearsLacking.Nothing, .Unclear, .All] { assert said_of_years("", years).is_empty() && said_of_years("Its own", years) == "Its own" }
+    assert said_of_years("", .SomeOfThem) == SOME_BEFORE && said_of_years("Its own", .SomeOfThem) == "Its own. $SOME_BEFORE"
+}

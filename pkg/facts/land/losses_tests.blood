@@ -228,6 +228,37 @@ test "the next run goes on from what was shown, and a closed month stays as it i
     }
 }
 
+test "a month that the game's log has forgotten goes over a save by the country, and what nobody finds again is counted" {
+    let first = find_in([Scene { hour: march(1), units: 40 }], march(33))
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let tables = facts.kit.Tables { hour: march(33), held: tables_of(Scene { hour: march(33), units: 40 }) }
+        let before = losses_handed_on(tables, record.file.RunHour { run: 0, hour: march(33) }, first, whole_line(), .Combat, .Type)
+        let entry = LossEntry { from: march(34), before, joined: true }
+        // Germany stands in Italy's place there, and nobody finds Italy again, which had lost nothing.
+        let numbers = facts.kit.Numbers.nothing()
+        numbers.stood.insert(5, GERMANS)
+        numbers.stood.insert(6, ITALIANS)
+        numbers.countries.insert(GERMANS, 21)
+        numbers.slots.insert(21, 6)
+        let (there, left) = entry.over_save(numbers)
+        let later = Scene { hour: march(36), units: 0, fights: false }
+        let rows = told(find_in([Scene { hour: march(34), ..later }], march(60)), later, there, .Type)
+        assert left == 0 && rows.contains(("s6/m$SPRING/t:rifle_type", 40i64, "")) && !rows.any({ row => row.0.starts_with("s5/m$SPRING/") })
+        assert entry.over_save(facts.kit.Numbers.nothing()).1 == 1
+    }
+}
+
+test "losses of a month that had begun before the recording say that they come from the game's log" {
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for (begins, is_said) in [(march(1), false), (march(10), true)] {
+            let scene = Scene { hour: begins, units: 40 }
+            let found = find_in([scene], march(20))
+            let answer = losses(facts.kit.Tables { hour: begins, held: tables_of(scene) }, record.file.RunHour { run: 0, hour: begins }, found, LossEntry.first(begins), .Combat, .Type, .All)
+            assert rows_of(answer).contains(("s5/m$SPRING/t:rifle_type", 40i64, "")) && answer.population.refused.is_some() == is_said
+        }
+    }
+}
+
 test "a part that only a later run knows is not taken for one of the runs before" {
     // In March nobody knows the group of the army, from April on it stands under one.
     let spring = Scene { hour: march(1), units: 40, gone: true }

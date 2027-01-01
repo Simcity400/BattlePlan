@@ -21,7 +21,12 @@ priv fn counted_rows(model: Model, rows: u64, top: Option<u32>, is_lowest: bool)
 priv fn foot_with(model: Model, state: TableState, top: Option<u32>, is_headed: bool) -> widget.core.Foot needs { value.missing.Met } {
     let spec = model.spec
     let out = widget.core.Foot { scope: .None, total: spec.total.clone(), all: .None, share: .None }
-    if model.rows.is_empty() || spec.feed() is .Some(_) || spec.summary is .Some(_) { return out }
+    if model.rows.is_empty() || spec.feed() is .Some(_) { return out }
+    if spec.summary is .Some(_) {
+        // What it has in all stands above its rows. Only a word of its own goes below them.
+        if spec.end_note is .Some(note) { out.scope = .Some([.Words(note.clone())]) }
+        return out
+    }
     let rows: u64 = 0
     if spec.picks is .Some(_) { for column in model.columns { if column.subject is .Some(_) { rows += 1 } } } else { for row in 0..model.rows.len() { if is_counted(model, row) { rows += 1 } } }
     let sort = model.effective_sort(state.sorted_by(model))
