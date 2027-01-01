@@ -1051,7 +1051,8 @@ test "hours that were played past the save are looked at by themselves, and so i
     assert app.stands_told() == "a 30" && app.course() is .None
     let _ = app.opens(.Launch(Launch { hour: .Some(100), main_branch: true, ..Launch.of(two.path) }), two)?
     assert app.course().is_some()
-    let _ = app.step(.Playback(.Seek(30)))?
+    // He had opened it himself, so it is opened anew when time leads there.
+    let _ = app.opens(.Playback(.Seek(30)), one)?
     let role = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }
     assert app.stands_told() == "a 30" && app.course().is_some()
     let _ = app.step(.Campaign(role, .ChooseBranch(2)))?
@@ -1153,6 +1154,89 @@ test "who steps back over a save and forward again comes into the file that he c
     app.goes(.Playback(.Seek(20)), files)?
     app.goes(.Playback(.Seek(70)), files)?
     assert app.stands_told() == "c 70"
+}
+test "a file that somebody has opened for himself is looked at again when time leads into it, and one that was opened for it is not" {
+    let (app, one, two) = in_two_files()?
+    // Another campaign's recording lies under the name that the list knew.
+    let other = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "another" }, ..one.clone() }
+    let _ = app.opens(.Open(one.path.clone()), other)?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let _ = app.step(.Playback(.Seek(60)))?
+    let asked = 0u64
+    for effect in app.step(.Playback(.Step(.HourBack)))? {
+        let .Campaign(role, .Open { token, .. }) = effect else { continue }
+        asked += 1
+        assert app.seam_to(role) == .Some((two.path.clone(), one.path.clone(), true))
+        let _ = app.step(.Campaign(role, .NotOpened(settings.campaigns.NotOpened { token, why: "Another recording has taken its place.", gone: false })))?
+    }
+    assert asked == 1 && app.stands_told() == "b 60" && app.notices().shown().len() == 1
+    // Now the right one is there again, and from then on he goes to and fro without an opening.
+    let _ = app.opens(.Playback(.Step(.HourBack)), one)?
+    assert app.stands_told() == "a 59"
+    for event in [AppEvent.Playback(.Step(.HourOn)), .Playback(.Step(.HourBack))] { for effect in app.step(event)? { assert !(effect is .Campaign(_, .Open { .. })) } }
+    assert app.stands_told() == "a 59"
+}
+test "a file that somebody was still opening for himself is asked for anew when time leads into it, and its late answer counts for nothing" {
+    // From the list, and as a jump from elsewhere.
+    for asks in [AppEvent.Open(settings.paths.Path.of("C:/r/a")), .Launch(Launch.of(settings.paths.Path.of("C:/r/a")))] {
+        let (app, one, two) = in_two_files()?
+        let late: Option<(settings.campaigns.Role, settings.machine.Token)> = .None
+        for effect in app.step(asks)? { if effect is .Campaign(role, .Open { token, .. }) { late = .Some((role, token)) } }
+        let _ = app.opens(.Open(two.path.clone()), two)?
+        let _ = app.step(.Playback(.Seek(60)))?
+        let effects = app.step(.Playback(.Step(.HourBack)))?
+        let .Some((role, token)) = late else { assert false; return }
+        let other = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "another" }, ..one.clone() }
+        let _ = try app.step(.Campaign(role, .Opened(settings.campaigns.OpenedAs { token, recording: other })))
+        assert app.stands_told() == "b 60"
+        for effect in effects { if effect is .Campaign(into, .Open { token: asked, .. }) { assert app.seam_to(into).is_some(); let _ = app.step(.Campaign(into, .Opened(settings.campaigns.OpenedAs { token: asked, recording: one.clone() })))? } }
+        assert app.stands_told() == "a 59" && app.campaigns().shown() is .Some(shown) && shown.recording.id == one.id
+    }
+}
+test "that time leads from the first file into the second says nothing of the way back from a third one" {
+    let (app, files) = in_files([("a", 0, 59, .None), ("b", 60, 99, .Some(("a", 59))), ("c", 100, 160, .Some(("b", 99)))])?
+    app.goes(.Open(files[0].path.clone()), files)?
+    app.goes(.Playback(.Seek(59)), files)?
+    app.goes(.Playback(.Step(.HourOn)), files)?
+    assert app.stands_told() == "b 60"
+    // Another campaign's recording under the third one's name, opened by hand.
+    let other = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "another" }, ..files[2].clone() }
+    let _ = app.opens(.Open(files[2].path.clone()), other)?
+    let _ = app.step(.Playback(.Seek(100)))?
+    let asked = [effect is .Campaign(_, .Open { .. }) for effect in app.step(.Playback(.Step(.HourBack)))?]
+    assert asked.contains(true) && app.stands_told() == "c 100"
+}
+test "a file that was opened anew for one way is looked at again for another" {
+    let (app, files) = in_files([("a", 0, 99, .None), ("b", 60, 160, .Some(("a", 59))), ("c", 60, 140, .Some(("a", 59)))])?
+    app.goes(.Open(files[1].path.clone()), files)?
+    app.goes(.Playback(.Seek(60)), files)?
+    for step in [settings.play.Step.HourBack, .HourOn] { app.goes(.Playback(.Step(step)), files)? }
+    assert app.stands_told() == "b 60"
+    // From the third file into the first one, which is opened anew for it.
+    app.goes(.Open(files[2].path.clone()), files)?
+    app.goes(.Playback(.Seek(60)), files)?
+    let first = [effect is .Campaign(_, .Open { .. }) for effect in app.step(.Playback(.Step(.HourBack)))?]
+    assert first.contains(true)
+    // So that it once led from the second one into it is no proof any more.
+    app.goes(.Open(files[1].path.clone()), files)?
+    app.goes(.Playback(.Seek(60)), files)?
+    let again = [effect is .Campaign(_, .Open { .. }) for effect in app.step(.Playback(.Step(.HourBack)))?]
+    assert again.contains(true)
+}
+test "a file that was let go of on the way says nothing of the one that is opened by its name right after" {
+    let (app, files) = in_files([("a", 0, 59, .None), ("b", 60, 99, .Some(("a", 59))), ("c", 100, 160, .Some(("b", 99)))])?
+    app.goes(.Open(files[0].path.clone()), files)?
+    app.goes(.Playback(.Seek(59)), files)?
+    app.goes(.Playback(.Step(.HourOn)), files)?
+    app.goes(.Playback(.Seek(99)), files)?
+    // With the third file the first one is closed, and the very next event opens another campaign's by its name.
+    app.goes(.Playback(.Step(.HourOn)), files)?
+    assert app.stands_told() == "c 100"
+    let other = settings.campaigns.Recording { id: settings.campaigns.RecordingId { text: "another" }, ..files[0].clone() }
+    let _ = app.opens(.Open(files[0].path.clone()), other)?
+    let _ = app.step(.Playback(.Seek(59)))?
+    let asked = [effect is .Campaign(_, .Open { .. }) for effect in app.step(.Playback(.Step(.HourOn)))?]
+    assert asked.contains(true) && app.stands_told() == "a 59"
 }
 test "who has chosen another history while the next file was opened is not fetched away" {
     let (app, one, two) = in_two_files()?

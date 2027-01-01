@@ -45,6 +45,8 @@ pub struct OpeningAsk {
     /// The files with the years before, as `Campaign.goes_on_from` takes them.
     pub before: Option<campaign.open.YearsBefore> = .Some(campaign.open.YearsBefore {})
     pub follows: Option<campaign.open.Known> = .None
+    /// When time leads into this file from another one.
+    pub seam: Option<campaign.open.Seam> = .None
     /// Which history is shown first, for the one whose countries are read.
     pub first: settings.app.FirstHistory = settings.app.FirstHistory {}
     pub hour: Option<i32> = .None
@@ -340,6 +342,10 @@ priv fn make_campaign(ask: OpeningAsk, stops: Stops, findings: campaign.open.Ses
                     .Ok(_) => campaign.open.NotStarted.Changed.text()
                     .Err(refused) => refused.why.clone()
                 }
+                return ask.say_now(.NotStarted { why, is_gone: false }, inbox)
+            }
+            if ask.seam is .Some(seam) && seam.refusal(own.recording, stops.recording) is .Some(why) {
+                own.close()
                 return ask.say_now(.NotStarted { why, is_gone: false }, inbox)
             }
             make_started(ask, move own, stops, findings, begun, work, inbox)

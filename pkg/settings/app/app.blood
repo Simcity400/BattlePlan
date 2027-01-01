@@ -124,6 +124,7 @@ pub struct App {
     priv course: Option<Course> = .None
     priv reach: Option<f64> = .None
     priv crossed: Option<Crossed> = .None
+    priv joined: Vec<Joined> = []
     priv plays_on: Option<settings.campaigns.Role> = .None
     priv brings: Option<Brought> = .None
     /// The file that the line ends with from which he comes, for as long as one crossing takes. The seconds that a file with a single hour still stands while time plays. Whether there is memory to open one ahead.
@@ -191,7 +192,7 @@ pub fn App.light(app: App) -> App {
     App {
         location: app.location, campaigns: app.campaigns.clone(), library: app.library.light(), edits: app.edits.clone(), upgrades: app.upgrades.clone(), notes: app.notes.clone(), notes_refused: app.notes_refused,
         pinned: app.pinned.clone(), pinned_at: app.pinned_at, simulator: [one.light() for one in app.simulator], simulator_mint: app.simulator_mint, reading_battles: app.reading_battles,
-        playback: app.playback, stands: app.stands, looked_back: app.looked_back, course: app.course.clone(), reach: app.reach, crossed: app.crossed.clone(), plays_on: app.plays_on, brings: app.brings.clone(), toward: app.toward.clone(), passes: app.passes, has_room: app.has_room, speeds: app.speeds, pages: app.pages.clone(), layouts: app.layouts.clone(),
+        playback: app.playback, stands: app.stands, looked_back: app.looked_back, course: app.course.clone(), reach: app.reach, crossed: app.crossed.clone(), joined: app.joined.clone(), plays_on: app.plays_on, brings: app.brings.clone(), toward: app.toward.clone(), passes: app.passes, has_room: app.has_room, speeds: app.speeds, pages: app.pages.clone(), layouts: app.layouts.clone(),
         layouts_at: app.layouts_at, frames: app.frames.clone(), export: app.export.clone(), update: app.update.clone(), leaving: app.leaving.clone(), settings: app.settings.clone(),
         session: app.session.clone(), theme: app.theme.clone(), input: app.input.clone(), game_keys: app.game_keys.clone(), keys_from: app.keys_from.clone(), details: app.details.clone(),
         width: app.width, room: app.room, timeline_span: app.timeline_span, headers: app.headers.clone(), map: app.map.clone(), popout: app.popout.clone(), chosen: app.chosen.clone(), widget_of_map: app.widget_of_map.clone(), beside: app.beside.clone(),
