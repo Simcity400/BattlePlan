@@ -106,6 +106,18 @@ def pack_files(root, cases, archive):
                 files.add(root / name, name)
 
 
+def kept_c(kit, target):
+    """The C that the kit has compiled for this system, whoever asked for it."""
+    return list((kit.parent / ("keep-windows" if target == "windows" else "keep")).glob("*.o"))
+
+
+def stages(report):
+    """The seconds by the clock of the compiler's stages, out of its own report."""
+    said = report.read_text(encoding="utf-8", errors="replace") if report.is_file() else ""
+    found = {"front": re.search(r"in all ([\d.]+) s", said), "making": re.search(r"(?m)^make and back ([\d.]+) s", said)}
+    return {stage: float(time[1]) for stage, time in found.items() if time}
+
+
 def compile_tests(root, kit, target, files, found, dest, key=None):
     """Builds the tests `found`, as `cases` tells them, out of the sources `files`."""
     import new_side
@@ -123,9 +135,12 @@ def compile_tests(root, kit, target, files, found, dest, key=None):
         tree = Path(folder)
         (tree / "blood").symlink_to(root, target_is_directory=True)
         work = tree / "work"
+        kept = {path.name for path in kept_c(kit, target)}
         why, took = new_side.compiled(folder, files, named,
                                       "tests", str(program), str(work), str(kit / "pkgs"),
                                       more=("only", *chosen), tests=True, target=target, level=0, known=set())
+        took |= stages(work / "said")
+        took["C compiled"] = sum(path.name not in kept for path in kept_c(kit, target))
         print(f"{len(expected)} tests in {len(chosen)} files for {target}: {took}", flush=True)
         if why or took.get("left"):
             for file in ("said", "left"):

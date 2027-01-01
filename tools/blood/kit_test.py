@@ -41,6 +41,12 @@ class TestProgram(unittest.TestCase):
         (self.source.parent / "spaced.blood").write_text('namespace example\ntest  "Spaced" {}\ntest\t"Tabbed" {}\n', encoding="utf-8")
         self.assertEqual([name for _, name, _ in kit.cases(self.root, kit.sources(self.root), ["pkg/example/spaced.blood"], "linux")], ["Spaced", "Tabbed"])
 
+    def test_a_build_says_how_long_the_stages_of_the_compiler_took(self):
+        report = self.root / "said"
+        self.assertEqual(kit.stages(report), {})
+        report.write_text(" 4 threads: read 0.2/0.2  judge 1.7/6.8  | (clock/processor) in all 3.656 s, processor 11.56 s\nmake: 5 asked for\nmake and back 5.353 s, 0\n", encoding="utf-8")
+        self.assertEqual(kit.stages(report), {"front": 3.656, "making": 5.353})
+
     def test_a_mistyped_target_or_path_never_runs_a_different_suite(self):
         with self.assertRaises(SystemExit):
             kit.target_name("windwos")

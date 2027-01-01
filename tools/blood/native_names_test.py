@@ -79,6 +79,19 @@ const LABEL: str = "wgpuThing"
         with self.assertRaisesRegex(Refused, "test traps"):
             native_names.check(self.tree)
 
+    @unittest.skipUnless(blood.llvm("lld-link") and blood.llvm("clang") and blood.llvm("llvm-objdump"), "link a DLL")
+    def test_a_dll_tells_us_the_names_that_it_tells_llvm(self):
+        source, obj, dll = self.write("a.c", "void one(void) {}\nvoid two(void) {}"), self.tree / "a.obj", self.tree / "a.dll"
+        subprocess.run([blood.llvm("clang"), "--target=x86_64-pc-windows-msvc", "-c", source, "-o", obj], check=True)
+        subprocess.run([blood.llvm("lld-link"), "/nodefaultlib", "/dll", "/noentry", obj, "/export:one", "/export:second=two,@9", "/export:passed=OTHER.there", f"/out:{dll}"], check=True)
+        self.assertEqual(native_names.dll_exports(dll), {"one", "second"})
+        self.assertEqual(native_names.dll_exports(dll), native_names.pe_exports(native_names.pe_headers(dll)))
+        whole = dll.read_bytes()
+        for broken in (b"", whole[:200], b"XX" + whole[2:]):
+            dll.write_bytes(broken)
+            with self.assertRaises(Refused):
+                native_names.exports(dll)
+
     def test_the_installed_dll_and_the_one_beside_the_program_must_both_export_the_name(self):
         path = self.write("pkg/window/sdl/calls.blood", 'extern service Video { fn init() = "SDL_Init" }')
         source = self.write("sdl.c", "void SDL_Init(void) {}\nvoid SDL_Other(void) {}")
