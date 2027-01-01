@@ -24,7 +24,7 @@ test "every group of an hour comes once, whole and as the file has it" {
             for hour in [1_209i32, 1_500, 1_210, 1_210] {
                 let at = moment(1, hour)
                 let rooms: Vec<Given> = [Given { times: 0, cells: 0, wrong: [] } for _ in groups]
-                let parts = pair.begin_parts(at)
+                let parts = pair.begin_parts(history, at)
                 assert pair.shown.moment() == last
                 read_hour(on, history, Near.nothing(), at, groups, mut parts, mut rooms) { group, read, mut own =>
                     let part = read.look(history, group)
@@ -67,7 +67,7 @@ test "a group hears by name of a column that another one has, and an hour that n
         for (hour, is_wanted) in [(1_209i32, true), (1_500, false), (1_210, true)] {
             let (before, kept) = (pair.shown.moment(), pair.shown.lately_bytes() + pair.spare.lately_bytes())
             let said: Vec<Vec<str>> = [[], []]
-            let parts = pair.begin_parts(moment(1, hour))
+            let parts = pair.begin_parts(history, moment(1, hour))
             read_hour(on, history, Near.nothing(), moment(1, hour), groups, mut parts, mut said) { group, read, mut words =>
                 let whole = read.look(history, group)
                 let asked = Asked.nothing()

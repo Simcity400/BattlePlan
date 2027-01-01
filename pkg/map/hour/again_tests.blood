@@ -465,7 +465,7 @@ test "what the history does not know of an hour the view reads for itself" {
                     let is_known = other.directory.run == run.directory.run && named.holds(record.file.Column { table: .Recorded(200), field: .Alive })
                     for hour in [other.directory.first, other.directory.first + 5, (other.directory.first + other.directory.through) / 2, other.directory.through, other.directory.first + 5] {
                         let at = moment_of(other, hour)
-                        spare.learn(shown, at.at.run)
+                        spare.learn(shown, at.at, history)
                         show(on, history, Near.nothing(), at, chosen, mut spare)
                         show(on, whole, Near.nothing(), at, chosen, mut right)
                         let cells: u64 = 0
@@ -488,18 +488,22 @@ test "what the history does not know of an hour the view reads for itself" {
                         // The next view of this run has nothing left to read but the cells.
                         let old = std.mem.replace(mut shown, HourColumns.nothing())
                         shown = std.mem.replace(mut spare, old)
-                        spare.learn(shown, at.at.run)
+                        spare.learn(shown, at.at, history)
                         spare.begin(at)
                         assert spare.lacks(on, history, chosen.columns).is_empty()
                     }
                 }
                 // Then the history gets the rest, and the view keeps nothing for itself.
                 let last = shown.moment() ?? moment(1, 1_000)
+                let earlier = shown.clone()
                 assert history.take(history.follow(on)) && history.join(history.beside(on, wanted, FAR_SHARE)) && is_as(history, whole)
                 show(on, history, Near.nothing(), last, chosen, mut shown)
                 show(on, whole, Near.nothing(), last, chosen, mut right)
                 assert told_apart(shown.look(history), right.look(whole), wanted) == [] && shown.look(history).last_change(sure) is .Some(change) && !change.is_own
                 assert shown.own.place is .None && shown.tables.all({ one => one.own_rows.runs.is_empty() && !one.is_own })
+                // Nor does it get that back from a view that was made with the history of before.
+                shown.learn(earlier, last.at, history)
+                assert shown.own.place is .None && shown.tables.all({ one => one.own_rows.runs.is_empty() })
             }
         }
     }

@@ -320,12 +320,14 @@ fn HourColumns.look_up_rows(mut out: HourColumns, history: History, table: u64) 
     out.tables[table].has_rows = has_rows
 }
 
-/// Takes over what another view has read for itself of this run, so that nobody reads it twice.
-fn HourColumns.learn(mut out: HourColumns, other: HourColumns, run: u32) {
-    if other.own.run == run && other.own.place is .Some(_) && other.own.place != out.own.place { out.own = other.own.clone() }
+/// Takes over what another view has read for itself of the run of this hour, so that nobody reads it twice. Nothing of what the history knows by now: the other one may have been made with an earlier history, and what
+/// came out of it here would stay as long as this one does, in every room once more.
+fn HourColumns.learn(mut out: HourColumns, other: HourColumns, at: record.file.RunHour, history: History) {
+    let (run, is_known) = (at.run, history.run_reaching(at) is .Some(_))
+    if !is_known && other.own.run == run && other.own.place is .Some(_) && other.own.place != out.own.place { out.own = other.own.clone() }
     for at in 0..std.num.min(out.tables.len(), other.tables.len()) {
         let rows: view RowsOfTable = other.tables[at].own_rows
-        if rows.runs.is_empty() || rows.runs[0].run != run || rows.table != out.tables[at].table { continue }
+        if rows.runs.is_empty() || rows.runs[0].run != run || rows.table != out.tables[at].table || is_known && history.rows.has(rows.table) { continue }
         if out.tables[at].own_rows.turn_to(run, rows.runs[0].blocks) { out.tables[at].own_rows = other.tables[at].own_rows.clone() }
     }
 }

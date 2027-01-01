@@ -99,7 +99,7 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
         }
         fail refused
     } }
-    pair.spare.learn(pair.shown, moment.at.run)
+    pair.spare.learn(pair.shown, moment.at, history)
     if pair.spare.lately is .None { pair.spare.lately = std.mem.replace(mut pair.shown.lately, .None) }
     pair.spare.begin(moment)
     pair.spare.take_standing(pair.shown, history, chosen)
@@ -117,7 +117,7 @@ pub fn Pair.go_held(mut pair: Pair, on: record.file.Recording, history: History,
         }
         return true
     }
-    pair.spare.learn(pair.shown, moment.at.run)
+    pair.spare.learn(pair.shown, moment.at, history)
     pair.spare.begin(moment)
     history.at_once(chosen, shares, mut pair.spare)
     pair.spare.take_held_logs(on, history, chosen)
