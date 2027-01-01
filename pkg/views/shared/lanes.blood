@@ -413,9 +413,12 @@ pub struct MonthsLook { pub measure: str, pub unit: str, pub format: value.forma
 ///
 /// In a frame: nothing between two hours in which the month's amounts change.
 pub fn month_bars(on: Ground, options: Options, look: MonthsLook, tables: [u64], lines: u64, mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
-    let (first, last, origin): (i32, i32, i32) = (work.lines(lines)?.frame.first, work.lines(lines)?.frame.last, origin_of(work.lines(lines)?))
-    let hour = std.num.max(last, origin)
-    let slot = slot_then(options, on.tenures, hour)?
+    let (asked, frame): (i32, facts.kit.Frame) = (work.lines(lines)?.hour, work.lines(lines)?.frame)
+    let slot = slot_then(options, on.tenures, std.num.max(frame.last, on.began))?
+    // A recording that goes on from another one knows months before its own first hour.
+    if slot is .Some(own) && first_month(own, tables, mut work)? is .Some(month) && month < game.time.month_index(on.began) { frame = work.reach(lines).at(game.time.month_first_hour(month), asked, asked) }
+    let (first, origin) = (frame.first, origin_in(frame))
+    let hour = std.num.max(frame.last, origin)
     let spec = widget.chart.ChartSpec { form: .Stacked, measure: look.measure.clone(), format: look.format.clone(), unit: .Some(look.unit.clone()) }
     chart_by_options(options, mut spec)
     if first > origin { spec.first = .Some(first) }
@@ -444,6 +447,7 @@ pub fn month_bars(on: Ground, options: Options, look: MonthsLook, tables: [u64],
         }
     } else { spec.empty = .Some(value.body.Empty { label: look.absent.clone() }) }
     let gaps = dark_spans(work.lines(lines)?, first)
+    gaps.retain { gap => gap.first <= hour }
     widget.chart.TimeChart.of(widget.chart.ChartDraft { origin, hour, spec, lines: drafts, gaps }, history.stamp()) catch { why => fail not_built(why.why) }
 }
 /// The parts of one country's months, for whoever counts them otherwise. `unread`: why some month is not known.
@@ -491,6 +495,17 @@ pub fn month_parts(on: Ground, look: MonthsLook, tables: [u64], slot: u32, first
     }
     unread.for_each({ _, own => if own.reason() is .Some(why) { out.unread = .Some(why.text().to_owned()) } })
     out
+}
+/// The first month that one of the tables tells of a country.
+priv fn first_month(slot: u32, tables: [u64], mut work: Work) -> Option<i32> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let found: Option<i32> = .None
+    for ask in tables {
+        let columns = work.columns(ask)
+        let (slot_at, month_at) = (columns.figure("slot"), columns.figure("month"))
+        let answer = work.answer(ask)?
+        for row in month_rows(answer, slot_at, month_at, slot, std.i32.MIN, std.i32.MAX) { let month = answer.figures[month_at].units[row.to_u64()].to_i32(); found = .Some(std.num.min(found ?? month, month)) }
+    }
+    found
 }
 /// The rows of a country in the months from the one with hour `first` to month `last`.
 priv fn month_rows(answer: facts.kit.Answer, slot_at: u64, month_at: u64, slot: u32, first: i32, last: i32) -> Vec<u32> {

@@ -377,7 +377,8 @@ priv fn has_key(keys: [u64], key: u64) -> bool {
     at < keys.len() && keys[at] == key
 }
 /// The first hour of the first step, which may lie before the chart.
-fn origin_of(lines: facts.kit.Lines) -> i32 { std.num.max(facts.kit.step_start(facts.kit.step_of(lines.frame.first, lines.frame.shift), lines.frame.shift), std.i32.MIN.to_i64()).to_i32() }
+fn origin_of(lines: facts.kit.Lines) -> i32 { origin_in(lines.frame) }
+fn origin_in(frame: facts.kit.Frame) -> i32 { std.num.max(facts.kit.step_start(facts.kit.step_of(frame.first, frame.shift), frame.shift), std.i32.MIN.to_i64()).to_i32() }
 
 /// What the steps of several lines come to together, on its way.
 @derive(Copy)
