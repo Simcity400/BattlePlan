@@ -1,0 +1,46 @@
+namespace campaign.content
+
+/// Each run says in which regions the provinces 1, 2 and so on lie; one without any has no such table.
+priv fn write_runs(path: str, runs: [Vec<u32>]) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail record.write.NotWritten.File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    for run in 0..runs.len() {
+        let first = 4000 + run.to_i32() * 10
+        let at = writer.begin_run(run.to_u32(), record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
+        if !runs[run].is_empty() {
+            let field = facts.kit.TEMPERATURE_CONTENT.field("content")
+            let .State(table) = writer.declare(at, record.write.table_of(.Recorded(facts.kit.TEMPERATURE_CONTENT.id), .State, [(.Alive, .Number, 2), (.Value(field.column), .Bytes, 0)]))? else { fail record.Invalid { why: "no table" } }
+            writer.runs[at].states[table.to_u64()].stand(.Complete)
+            let provinces: Vec<game.weather.temperature.Province> = [game.weather.temperature.Province { active: false, neighbours: [], area: .None, terrain: .Ok(.None) }]
+            for area in runs[run] { provinces.push(game.weather.temperature.Province { active: true, neighbours: [], area: .Some(area), terrain: .Ok(.None) }) }
+            let settings = game.weather.temperature.Settings { variation: 0, max_change: 0, smoothing: 0, change_smoothing: 0, provinces_per_update: 1, terrain: [] }
+            let bytes = std.bytes.Bytes.new()
+            record.rows.Value.put(record.tables.domains.weather.temperature.facts_of(game.weather.temperature.Content { provinces, periods: std.BTreeMap.new(), settings }), mut bytes)?
+            let row = writer.runs[at].states[table.to_u64()].born(facts.kit.key(0, 0))?
+            writer.runs[at].states[table.to_u64()].set(row, field.column, .Bytes(bytes.view_of()))?
+        }
+        writer.end_hour(at, first)?
+        writer.finish_run(run.to_u32(), [])?
+    }
+}
+test "the recording says in which region a province lies, as far as all sessions of a history agree" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-regions")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let cases: [(str, Vec<Vec<u32>>, Vec<u32>); 3] = [("one", [[7, 8]], [0, 7, 8]), ("two", [[7, 8, 9], [7, 5]], [0, 7, 0, 0]), ("unsaid", [[7, 8], []], [])]
+        for (name, runs, regions) in cases {
+            let path = folder.join(name)?
+            write_runs(path, runs)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            let stretches = [record.hour.Stretch { run: run.to_u32(), first: 4000 + run.to_i32() * 10, last: 4000 + run.to_i32() * 10, read_from: 4000 + run.to_i32() * 10, began: 4000 + run.to_i32() * 10 } for run in 0..runs.len()]
+            let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 1 }, joins: [], gaps: [], live: false, stretches }
+            let countries = Countries { regions_of: recorded_regions(on, record.hour.Kept.nothing(), line), ..Countries.unknown("") }
+            assert countries.regions_of == regions
+            assert countries.region_of(1) == (if regions.is_empty() { .None } else { .Some(7) }) && countries.region_of(3) is .None && countries.region_of(99) is .None
+        }
+    }
+}

@@ -7,6 +7,7 @@ pkg/campaign/content/orders.blood placed_in places_of: commands_of asks the file
 pkg/campaign/content/lives.blood Open.walk lifetimes lived_in shown_rows zero_hours: they give words; Countries.read, Memberships.read and without_states ask the file behind them
 pkg/campaign/content/looks.blood Content.name_at Content.walk_names Countries.read_line fill_state_oracle looks_of run_looks stretch_states: Countries.read asks the file behind them and lets go of the names it noted meanwhile
 pkg/campaign/content/looks.blood Countries.read: fails with content.Failure and the cause Unread, which says that the same question is right later
+pkg/campaign/content/recorded_regions.blood recorded_regions: Countries.read asks the file behind it, and a damaged table leaves the places without their regions
 pkg/campaign/content/groups.blood group_runs raw_groups: Memberships.read asks the file behind them
 pkg/campaign/content/groups.blood Memberships.read: fails with content.Failure and the cause Unread
 pkg/campaign/making/crew.blood lead make_all: Told.CouldNot has the refusal, and the piece is made when somebody asks again

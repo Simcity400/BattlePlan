@@ -110,6 +110,15 @@ test "after an update only names whose definitions are still the campaign's are 
                 let counts = own.withheld_counts()
                 assert counts.contains("definitions") && counts.contains("2 texts")
             }
+            // Where today's files may have laid a province elsewhere, the recording says where it lay.
+            let regions: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()
+            regions.insert(1, .Ok(5))
+            own.parts.put(HeldPart { part: .Regions, piece: std.sync.Shared.new(Piece.Regions(Box.new(Areas { regions: content.map.regions.StrategicRegions.default(), of_province: regions }))) })
+            let countries = Countries { regions_of: [0, 7, 8], ..Countries.unknown("") }
+            if step is "recorded" | "updated" | "again" { assert !own.leaves_regions_open() && own.region_of_province(countries, 1)? == .Some(5) }
+            if step == "unseen" { assert own.leaves_regions_open() && own.region_of_province(countries, 1)? == .Some(7) && (try own.region_of_province(Countries.unknown(""), 1)) is .Err(_) }
+            // Today's map has no such province any more.
+            if step == "unseen" { assert own.region_of_province(countries, 2)? == .Some(8) && own.region_of_province(countries, 3)? is .None }
             provide { ToldTexts(own) } {
                 let guns = [facts.shared.localised(.Some("GER"), "gun"), facts.kit.text_for("gun", .Some("GER"), 1).0]
                 let helmet = facts.kit.text_for("helm", .Some("GER"), 1).0

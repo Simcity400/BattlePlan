@@ -92,7 +92,7 @@ pub layer Recorded(own: view Content, countries: view Countries, telling: view T
     fn strategic_area_empty(id: u32) -> Result<bool, str> { told(try own.is_region_empty(id)) }
     fn terrain_dominance(name: str) -> Result<Option<i64>, str> { told(try own.terrain_dominance(name)) }
     fn state(id: u32) -> Result<Option<Result<str, str>>, str> { told(try own.state_name_key(id)) }
-    fn province_area(province: u32) -> Result<Option<u32>, str> { told(try own.province_region(province)) }
+    fn province_area(province: u32) -> Result<Option<u32>, str> { told(try own.region_of_province(countries, province)) }
     fn province_state(province: u32) -> Result<Option<u32>, str> { told(try own.province_state(province)) }
     fn province_terrain(province: u32) -> Result<Option<str>, str> { told(try own.province_terrain(province)) }
     fn temperature_content() -> Result<game.weather.temperature.Content, str> { told(try own.temperature_content()) }
