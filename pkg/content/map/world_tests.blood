@@ -128,7 +128,7 @@ test "a missing mod keeps its terrain and provinces until the copy is cleared, t
             let picture = if changed == "terrain.bmp" { made_picture(8, 16, 8, { _, _ => [1, 0, 0] }) } else { made_picture(24, 16, 8, { x, y => [made_province(y, x) * 10, 100, made_province(y, x)] }) }
             std.sys.Fs.make_dir_all("$own/map")?
             std.sys.Fs.write("$own/map/$changed", picture)?
-            let (identity, packed) = content.layers.remembered_in(root)?
+            let (identity, packed) = content.layers.copied_in(root)?
             let ways: Vec<Result<content.map.movement.MovementGround, content.Failure>> = []
             if is_cleared { assert content.layers.forget_kept_mods(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }).count == 0 }
             let (drawn, shapes): (Vec<Option<Vec<u8>>>, Vec<str>) = ([], [])

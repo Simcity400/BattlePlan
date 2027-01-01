@@ -662,7 +662,11 @@ priv fn Play.rows(mut play: Play, given: map.gui.files.Given<Art>, game: Game, s
     for _ in 0..play.told.n() { sizes.push(play.told.i2()) }
     let regions = play.told.b()
     let time = play.told.f()
-    let current: Option<f32> = if play.told.b() { .Some(play.told.f()) } else { .None }
+    let current: Option<map.gui.files.Scrolled> = .None
+    if play.told.b() {
+        let at = play.told.f()
+        current = .Some(map.gui.files.Scrolled { value: at, rows: at })
+    }
     let count = play.told.n()
     let first = play.told.n()
     let last = play.told.n()

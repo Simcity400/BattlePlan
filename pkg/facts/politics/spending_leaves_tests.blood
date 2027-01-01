@@ -60,3 +60,17 @@ test "a name that is still to come stays awaited, and only what has none is call
     assert or_its_key(text_missing("localisation film: ${facts.rules.NOT_YET}"), "film") is .Absent { gap: .Pending, .. }
     assert or_its_key(text_missing("withheld"), "film") == text_said("film", "") && or_its_key(text_said("Films", ""), "film") == text_said("Films", "")
 }
+layer OrganisationWords: facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { match key { "works" => .Text("Works"), "GER_works" => .Text("Werke"), _ => .Absent } }
+    fn holds_text(key: str) -> bool { key == "works" || key == "GER_works" }
+}
+test "an organisation is called as its country calls it, whether the game keeps a key for it or a name that somebody gave it" {
+    provide { OrganisationWords } {
+        for (how, kept, tag, name) in [(3u8, "works", "GER", "Werke"), (1, "works", "GER", "Werke"), (3, "works", "ITA", "Works"), (3, "My Own Works", "GER", "My Own Works")] {
+            let found = Spending { looks: [PayerLook { tag: .Some(1), look: .None, ruling: .None }], texts: [std.bytes.of_str(kept), std.bytes.of_str(tag)], ..Spending.nothing() }
+            let paid = FoundItem { subject: FoundSaid { how, text: 0, with: 0 }, object_kind: ORGANISATION_OBJECT, ..item(5, 100, 0, 0) }
+            let told = found.said_text(paid)
+            assert told == text_said(name, "")
+        }
+    }
+}

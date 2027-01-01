@@ -287,6 +287,18 @@ pub fn MonthEntry.handed_on(entry: MonthEntry, tables: facts.kit.Tables, over: f
     for country in repairers { if repaired_by(until, found, entry, country) is .Some(own) { next.repairs.push(own) } }
     next
 }
+/// The same for the first run of a recording that goes on from this one, and how many amounts have no place there. Designs keep their numbers, for these stand in the save.
+pub fn MonthEntry.over_save(entry: MonthEntry, numbers: facts.kit.Numbers) -> (MonthEntry, u64) {
+    let left: u64 = 0
+    let (spent, repairs): (Vec<CarriedSpent>, Vec<CarriedRepairs>) = ([], [])
+    for own in entry.spent {
+        if numbers.country(own.country) is .Some(country) { spent.push(CarriedSpent { country, group: own.group.clone() }) } else if own.group.units != game.number.Wide.ZERO || !own.group.why.is_empty() { left += 1 }
+    }
+    for own in entry.repairs { if numbers.country(own.country) is .Some(country) { repairs.push(CarriedRepairs { country, ..own }) } else { left += 1 } }
+    spent.sort_by_key { own => own.country }
+    repairs.sort_by_key { own => own.country }
+    (MonthEntry { from: entry.from, month: entry.month, spent, repairs, repairs_lost: entry.repairs_lost, why: entry.why.clone(), since: entry.since, uncounted: entry.uncounted.clone() }, left)
+}
 /// Why hours of the month are missing in what was spent, or an empty text.
 priv fn MonthEntry.short(entry: MonthEntry, month: MonthHour) -> str { if entry.uncounted.since(month.first) is .Some(why) { why } else { "" } }
 
@@ -731,6 +743,38 @@ pub fn MonthsShown.handed_on(entry: MonthsShown, tables: facts.kit.Tables, over:
         from: if is_joined { entry.from } else { over.counted_from }, gapped: entry.gapped || !over.joined, shown, prior, closed_months, texts
         open: if is_over { .None } else { .Some(month) }, open_slots, open_rows, running: entry.running.handed_on(tables, over, found)
     }
+}
+
+/// With the months of its earlier runs as rows, of every country: another recording doesn't have the findings that they are read out of. Nothing where one of these isn't there.
+pub fn MonthsShown.written_out(entry: MonthsShown, all_found: [facts.all.Found], scope: MonthScope) -> Option<MonthsShown> {
+    let texts = entry.texts.clone()
+    let rows = entry.shown.rows()
+    for prior in entry.prior {
+        if spent_months_in(all_found, prior.run) is .None { return .None }
+        append_prior_rows(prior, all_found, scope, .All, mut rows, mut texts)
+    }
+    rows.sort_by_key { one => (one.slot, one.month, one.part) }
+    .Some(MonthsShown { shown: facts.kit.HeldList.of(rows), prior: [], texts, ..entry.clone() })
+}
+/// The same for the first run of a recording that goes on from this one, and how many rows have no place there.
+pub fn MonthsShown.over_save(entry: MonthsShown, numbers: facts.kit.Numbers) -> (MonthsShown, u64) {
+    let (running, left) = entry.running.over_save(numbers)
+    // The next recording reads the hour of the save again. Where that is a month's last one the month is closed already, and isn't told once more.
+    if entry.open is .None && running.month is .Some(month) { running.from = std.num.max(running.from, game.time.month_last_hour(month).saturating_add(1)) }
+    let (shown, left_shown) = rows_over_save(entry.shown.rows(), numbers)
+    let (open_rows, _) = rows_over_save(entry.open_rows, numbers)
+    let open_slots: Vec<u32> = []
+    for slot in entry.open_slots { if numbers.slot(slot) is .Some(there) { open_slots.push(there) } }
+    open_slots.sort()
+    (MonthsShown { shown: facts.kit.HeldList.of(shown), open_slots, open_rows, running, ..entry.clone() }, left + left_shown)
+}
+/// By slot again, for they are looked for by halves. A month of nobody's spending has a row as well, and nobody misses that one.
+priv fn rows_over_save(rows: [ShownMonth], numbers: facts.kit.Numbers) -> (Vec<ShownMonth>, u64) {
+    let left: u64 = 0
+    let out: Vec<ShownMonth> = []
+    for own in rows { if numbers.slot(own.slot) is .Some(slot) { out.push(ShownMonth { slot, ..own }) } else if own.units != 0 || own.told == .Missing { left += 1 } }
+    out.sort_by_key { one => (one.slot, one.month, one.part) }
+    (out, left)
 }
 
 /// How much of a month is told.

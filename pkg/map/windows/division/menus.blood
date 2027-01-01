@@ -162,6 +162,7 @@ priv fn Menus.add_lists(mut menus: Menus, given: DivisionGiven, around: Around, 
         menus.examples.push(map.windows.equipment.example_names(given.given.texts, given.designs.names, .Army, group.key, group.linked, limit, claims))
     }
     menus.warn_broken(given.files, given.files.groups.len())
+    for note in given.designs.notes_in(NAMES) { menus.warnings.push(note.clone()) }
 }
 priv fn Menus.warn_broken(mut menus: Menus, files: DivisionFiles, at: u64) { for own in files.broken { if own.0 == at { menus.warnings.push(own.1.clone()) } } }
 /// Whether a country may use a list now, or why nobody can tell.
@@ -415,7 +416,7 @@ fn Menus.show(menus: Menus, mut form: map.windows.host.Form, given: DivisionGive
                 if menus.entries[at].model is .None { row.hide("sprite") }
             }
             if !expanded { return .None }
-            map.windows.equipment.show_drop_down(mut form, given.given, list, "equipment_categories_grid", GROUP_ENTRY, menus.categories, mut portraits) { _, mut _row => () }
+            map.windows.equipment.show_drop_down(mut form, given.given, list, "equipment_categories_grid", GROUP_ENTRY, menus.categories, mut portraits) { at, mut row => row.hover_all(given.given, map.windows.host.Hover { title: menus.categories[at].name.clone() }) }
             return .Some(other.text())
         }
         _ => ()

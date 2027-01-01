@@ -99,6 +99,8 @@ pub fn Work.lines(work: Work, ask: u64) -> view facts.kit.Lines from { work } fa
     if work.answers.charts[place].lines.missing is .Some(why) { fail refused_for(why) }
     work.answers.charts[place].lines
 }
+/// How far somebody wants to look back with such a question, and into which hours.
+fn Work.reach(work: Work, ask: u64) -> facts.kit.Reach { work.answers.charts[work.places.lines[ask]].reach }
 pub fn Work.page(work: Work, ask: u64) -> view facts.kit.Page from { work } fails { Fault } {
     let place = work.places.pages[ask]
     if work.answers.pages[place].page.answer.missing is .Some(why) { fail refused_for(why) }

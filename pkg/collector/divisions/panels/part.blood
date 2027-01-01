@@ -123,6 +123,8 @@ struct Part {
     /// What the rows of those that are read as a proof would have said of the climate, by their places, until the game goes on.
     climates_before: Vec<(u64, Option<engine.army.ArmyCamouflage>, Option<i64>)>
     others: Option<Vec<u8>>
+    /// Somebody here may have no supply yet, or none with its sources: then all are looked through once the game goes on.
+    lacks_supply: bool
     has_read: u64
     /// How many were read for which reason, by `Waking`, and of how many each piece was read.
     woken: [u64; 20]
@@ -159,7 +161,7 @@ fn Found.nothing() -> Found {
 }
 fn Part.new() -> Part {
     Part {
-        first: 0, kept: [], is_moved: true, railway: engine.army.OrganisationReader.new(), states: [engine.army.StatusPart.new()], status: [], movement: [], land: [], told_at: 0, changes: [], rest: Rest.new(), climates_before: [], others: .None, has_read: 0, woken: [0; 20], read_of: [0; 8], geometry: engine.world.GeometryPacket.vacant(), bans_of: Map.new(), terms: Map.new()
+        first: 0, kept: [], is_moved: true, railway: engine.army.OrganisationReader.new(), states: [engine.army.StatusPart.new()], status: [], movement: [], land: [], told_at: 0, changes: [], rest: Rest.new(), climates_before: [], others: .None, lacks_supply: true, has_read: 0, woken: [0; 20], read_of: [0; 8], geometry: engine.world.GeometryPacket.vacant(), bans_of: Map.new(), terms: Map.new()
         grounds: Grounds.new(), wishes: Wishes.new(), withheld: collector.memory.Withheld.nothing(), found: Found.nothing()
     }
 }
@@ -230,6 +232,7 @@ priv fn Part.move_to(mut part: Part, seeds: [engine.army.DivisionSeed], mut left
         next += 1
     }
     part.is_moved = true
+    part.lacks_supply = true
 }
 /// Gives what is known of a division to the part that has it now: one that changes its country stands elsewhere in the census. Whoever no part has is gone.
 priv fn take_along(mut parts: Vec<Part>, mut left: Vec<Kept>, mut gone: Vec<u64>) {
@@ -283,6 +286,7 @@ fn Part.lose(mut part: Part) {
     part.movement = []
     part.land = []
     part.told_at = 0
+    part.lacks_supply = true
 }
 
 /// Reads everything that lies with these divisions, but for those that rest (rest.blood). `edits` are the entries of histories that were written over, and `has_other_leaders` says whether anybody's commander may be another one.
@@ -423,11 +427,15 @@ fn Part.ask_orders(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour
     let are_same = said.other_orders.is_empty()
     for i in 0..count { if part.changes[i] & ITS_ARMY != 0 || !are_same && said.other_orders.contains(seeds[i].orders_group ?? 0) { part.rest.orders[i] = said.has_order(seeds[i]) } }
 }
-/// Works out the supply of a division from its copy, once the game goes on. `has_sources`: its list of sources is the one that was copied.
+/// Takes the supply of a division from its copy, once the game goes on. `has_sources`: its list of sources is the one that was copied.
 fn Part.takes_supply(mut part: Part, place: u64, mut picture: collector.raw.Picture, has_sources: bool, look: u32) {
     let supply = Supply { inputs: .None, origins: .None }
     let pointer = part.kept[place].pointer
-    if (try picture.open(pointer)) is .Ok(log) {
+    let origins: Vec<engine.army.UnitSupplyInputsOrigin> = []
+    if (try picture.bytes(pointer)) is .Ok(copied) && engine.army.UnitSupplyInputs.from_copy(copied, mut origins) is .Some(inputs) {
+        supply.inputs = .Some(inputs)
+        if has_sources { supply.origins = .Some(move origins) }
+    } else if (try picture.open(pointer)) is .Ok(log) {
         let (units, origins): (Vec<engine.army.UnitSupplyCapture>, Vec<engine.army.UnitSupplyInputsOrigin>) = ([], [])
         provide { engine.memory.Memory.Kept(log) } { engine.army.UnitSupplyInputs.capture_units([pointer], mut units, mut origins) }
         if units[0].inputs is .Ok(inputs) {
@@ -435,14 +443,20 @@ fn Part.takes_supply(mut part: Part, place: u64, mut picture: collector.raw.Pict
             if has_sources && inputs.origins_len is .Ok(_) { supply.origins = .Some(move origins) }
         }
     }
+    if supply.origins.is_none() { part.lacks_supply = true }
     part.kept[place].keep_supply(move supply, look)
     if part.kept[place].supply_at == look { part.says(place, OTHER_STATE) }
 }
 /// The same with what it is used to: how the map shows it and how the weather slows it. What can't be read is missing in its row, and the division is read as a new one in the next hour.
 fn Part.takes_climate(mut part: Part, place: u64, mut picture: collector.raw.Picture, reader: engine.army.ClimateReader) {
     if part.status.is_empty() || place >= part.status[0].rows.len() { return }
-    let .Ok(log) = try picture.open(part.kept[place].pointer) else { return }
-    let news = provide { engine.memory.Memory.Kept(log) } { part.status[0].rows[place].takes_climate(part.kept[place].pointer, reader) }
+    let .Ok(copied) = try picture.bytes(part.kept[place].pointer) else { return }
+    let whole = part.status[0].rows[place].takes_climate_from(copied, reader)
+    let news: engine.army.ClimateNews = .Nothing
+    if whole is .Some(said) { news = said } else {
+        let .Ok(log) = try picture.open(part.kept[place].pointer) else { return }
+        news = provide { engine.memory.Memory.Kept(log) } { part.status[0].rows[place].takes_climate(part.kept[place].pointer, reader) }
+    }
     match news {
         .Nothing => {}
         .Weather => part.says(place, LIVES)
@@ -478,29 +492,24 @@ priv fn Kept.keep_supply(mut kept: Kept, move now: Supply, look: u32) {
 }
 /// Whether the recording keeps the same of both. It rounds the amounts, and their last digits move all the time.
 fn Supply.shows_same(supply: Supply, other: Supply) -> bool {
-    let is_alike = if supply.inputs is .Some(mine) && other.inputs is .Some(theirs) { shown(mine) == shown(theirs) } else { supply.inputs.is_none() && other.inputs.is_none() }
+    let is_alike = if supply.inputs is .Some(mine) && other.inputs is .Some(theirs) { shows_alike(mine, theirs) } else { supply.inputs.is_none() && other.inputs.is_none() }
     if !is_alike { return false }
     let .Some(mine) = supply.origins else { return other.origins.is_none() }
     let .Some(theirs) = other.origins else { return false }
     if mine.len() != theirs.len() { return false }
-    let step = record.tables.base.UnitSupplyInputs.STEP
-    for i in 0..mine.len() {
-        if mine[i].province != theirs[i].province || step.round(mine[i].requested) != step.round(theirs[i].requested) || step.round(mine[i].received) != step.round(theirs[i].received) { return false }
-    }
+    for i in 0..mine.len() { if mine[i].province != theirs[i].province || !is_shown_as(mine[i].requested, theirs[i].requested) || !is_shown_as(mine[i].received, theirs[i].received) { return false } }
     true
 }
+priv fn shows_alike(mine: engine.army.UnitSupplyInputs, theirs: engine.army.UnitSupplyInputs) -> bool {
+    is_shown_as(mine.asked, theirs.asked) && is_shown_as(mine.received, theirs.received) && is_shown_as(mine.from_state, theirs.from_state) && is_shown_as(mine.air_drops, theirs.air_drops) && is_shown_as(mine.disruption, theirs.disruption)
+        && is_demanded_as(mine.division_demand, theirs.division_demand) && is_demanded_as(mine.airplane_demand, theirs.airplane_demand) && is_demanded_as(mine.ship_demand, theirs.ship_demand)
+}
+priv fn is_demanded_as(mine: engine.army.UnitSupplyInputsDemand, theirs: engine.army.UnitSupplyInputsDemand) -> bool { mine.count == theirs.count && is_shown_as(mine.value, theirs.value) }
+/// Most amounts are the same to the last digit, and only of the others is it asked what the recording makes of them.
+@inline
+priv fn is_shown_as(mine: i64, theirs: i64) -> bool { mine == theirs || record.tables.base.UnitSupplyInputs.STEP.round(mine) == record.tables.base.UnitSupplyInputs.STEP.round(theirs) }
 /// Whether both are the same to the last digit.
 fn Supply.is_as(supply: Supply, other: Supply) -> bool { supply.inputs == other.inputs && supply.origins == other.origins }
-priv fn shown(inputs: engine.army.UnitSupplyInputs) -> [i64; 11] {
-    let step = record.tables.base.UnitSupplyInputs.STEP
-    let demands = [inputs.division_demand, inputs.airplane_demand, inputs.ship_demand]
-    let amounts: [i64; 11] = [step.round(inputs.asked), step.round(inputs.received), step.round(inputs.from_state), step.round(inputs.air_drops), step.round(inputs.disruption), 0, 0, 0, 0, 0, 0]
-    for i in 0u64..3 {
-        amounts[5 + i * 2] = demands[i].count.to_i64()
-        amounts[6 + i * 2] = step.round(demands[i].value)
-    }
-    amounts
-}
 fn Kept.keep_numbers(mut kept: Kept, move now: Vec<engine.army.SubUnitDefinitionAttackStats>, look: u32) {
     if kept.numbers != now { kept.numbers_at = look }
     kept.numbers = move now

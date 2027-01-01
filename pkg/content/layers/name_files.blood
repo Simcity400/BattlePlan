@@ -279,6 +279,8 @@ fn Mount.forgotten_names_of(mount: Mount, hashed: [Layer], language: str) -> Rem
         if mount.recorded.at.contains(at) && layer.to_keep(at, out.folder, language) is .Some(kept) { out.mods.push(kept) }
         if mount.game_map_to_keep(layer, at, out.folder) is .Some(kept) { out.mods.push(kept) }
         for kind in [NameKind.Texts, NameKind.Scripts, NameKind.Folders] {
+            if kind == .Texts && layer.texts_missing { continue }
+            if kind == .Scripts && layer.plans_missing { continue }
             if kind == .Folders && (layer.role != .Mod || layer.is_kept) { continue }
             if mount.name_caches.any({ folder => !folder.is_empty() && has_index(folder, hash, kind, language) }) { continue }
             let (path, key) = name_index(out.folder, hash, kind, language)
@@ -416,6 +418,11 @@ fn Layers.name_sources(layers: Layers, kind: NameKind) -> NameSources needs { co
         at -= 1
         if layers.sees == .Base && at != 0 { continue }
         let layer: view Layer = layers.layer(at)
+        if kind == .Texts && layer.texts_missing {
+            if out.missing is .None { out.missing = .Some((at, layer.language_gap(language))) }
+            continue
+        }
+        if kind == .Scripts && layer.plans_missing { out.unseen.push((b"common/ai_equipment/?.txt".to_vec(), "the saved copy of ${layer.name()} may lack ship plans")) }
         let files: Vec<NameSource> = []
         let differs = layer.differs()
         let doubt = if layer.withheld is .Some(_) { layer.withheld.clone() } else { layer.unproven.clone() }
@@ -621,6 +628,22 @@ priv fn Layers.doubts_found(layers: Layers) -> NameDoubts needs { content.Readin
         let lower = content.parser.lower(file.path)
         if !file.aliases.is_empty() { aliases.insert(lower.clone(), file.aliases) }
         today.insert(lower, (file.path, file.layer))
+    }
+    // A saved winner proves its own contribution only. A competing mod whose script changed
+    // still leaves its recorded keys in doubt, even when the winner hides its file today.
+    if layers.mount.has_copies {
+        for at in 0..layers.count() {
+            let layer: view Layer = layers.layer(at)
+            let .Some(prior) = layer.prior else { continue }
+            if layer.role != .Mod { continue }
+            for row in prior.scripts {
+                let .Some(definitions) = row.changed else { continue }
+                let lower = content.parser.lower(row.path)
+                let .Some((_, above)) = today.get_view(lower) else { continue }
+                if above <= at || !layers.layer(above).is_kept { continue }
+                out.files.push(Doubted { path: lower, names: .Some(definitions.keys.clone()), is_moved: true, why: "${display(row.path)} defined it, and ${layer.name()} $CHANGED_LAYER" })
+            }
+        }
     }
     layers.redirect_map(mut out.targets, mut files, mut today)
     let others: Vec<(NameSource, Option<(Vec<u8>, u64)>, Vec<Vec<u8>>)> = []

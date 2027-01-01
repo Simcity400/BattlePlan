@@ -14,6 +14,8 @@ const LOST_TOTAL: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_TOTALS.field("total
 const LOST_INCOMPLETE: facts.kit.Field = facts.kit.EQUIPMENT_LOSS_TOTALS.field("incomplete_from")
 const LOST_READS: [facts.kit.Field; 8] = [LOST_TOTAL, LOST_INCOMPLETE, DESIGN_FLAGS, ARCHETYPE, facts.kit.CAMPAIGN_START, MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT]
 pub fn lost_reads() -> Vec<facts.kit.Field> { with_holders(LOST_READS) }
+/// What `LostTotals.handed_on` looks at: what was lost and what was built by then, and nothing of designs and countries.
+pub fn lost_handed_on_reads() -> Vec<facts.kit.Field> { [LOST_TOTAL, MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, facts.kit.CAMPAIGN_START] }
 pub fn lost_name_reads() -> Vec<facts.kit.Field> { let fields = design_and_type_reads(); fields.push(DESIGN_FLAGS); fields }
 
 /// The places of the figures: units and what they had cost.

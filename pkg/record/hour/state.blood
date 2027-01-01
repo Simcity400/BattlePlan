@@ -15,6 +15,8 @@ struct HourState {
     digest: (u64, u64)
     /// Whether all of it was brought to `at`. Until then each of its planes still says for which hours it holds, and what it doesn't answer comes from the file.
     is_whole: bool = true
+    /// Whether the keys of its run are there.
+    has_keys: bool = true
     at: record.file.RunHour
     planes: Vec<Planes>
     /// By the number of a table: 1 more than the place of its planes, 0 for one that is not here.
@@ -36,11 +38,11 @@ fn Kept.in_state(kept: Kept, on: record.file.Recording, at: record.file.RunHour,
     let own: view Planes = state.planes[table]
     if !own.standing.has_values() { return .None }
     match column.field {
-        .Alive => if answers(own.alive, at.hour) { .Some(StatePlace { table, column: .Alive }) } else { .None }
-        .Read => if own.read is .Some(read) && answers(read, at.hour) { .Some(StatePlace { table, column: .Read }) } else { .None }
+        .Alive => if own.alive.answers(at.hour) { .Some(StatePlace { table, column: .Alive }) } else { .None }
+        .Read => if own.read is .Some(read) && read.answers(at.hour) { .Some(StatePlace { table, column: .Read }) } else { .None }
         _ => {
             let place = own.fields.find_index({ field => field == column.field })?
-            if answers(own.columns[place], at.hour) { .Some(StatePlace { table, column: .Value(place) }) } else { .None }
+            if own.columns[place].answers(at.hour) { .Some(StatePlace { table, column: .Value(place) }) } else { .None }
         }
     }
 }
@@ -52,18 +54,18 @@ pub fn Kept.has_hour(kept: Kept, on: record.file.Recording, at: record.file.RunH
 }
 /// Whether all rows of the table were recorded at the hour of the state. Which of them were read then says nothing, and nobody reads it (`Planes.read`).
 priv fn Kept.is_complete(kept: Kept, table: record.file.TableId) -> bool { kept.state[0].planes.any({ own => own.table == table && own.standing == .Complete }) }
-priv fn answers(plane: record.file.Plane, hour: i32) -> bool { plane.since <= hour && hour < plane.until }
-/// A copy of it, of all rows or of these.
-fn Kept.of_state(kept: Kept, place: StatePlace, listed: Option<Vec<u32>>) -> record.file.Plane fails { record.file.Refused } {
+/// A copy of it as it is in an hour for which it answers, of all rows or of these.
+fn Kept.of_state(kept: Kept, place: StatePlace, hour: i32, listed: Option<Vec<u32>>) -> record.file.Plane fails { record.file.Refused } {
     let own: view Planes = kept.state[0].planes[place.table]
     match place.column {
-        .Alive => picked(own.alive, listed)?
-        .Read => if own.read is .Some(read) { picked(read, listed)? } else { record.file.Plane.with_capacity(.Number, 0) }
-        .Value(at) => picked(own.columns[at], listed)?
+        .Alive => picked(own.alive, hour, listed)?
+        .Read => if own.read is .Some(read) { picked(read, hour, listed)? } else { record.file.Plane.with_capacity(.Number, 0) }
+        .Value(at) => picked(own.columns[at], hour, listed)?
     }
 }
-priv fn picked(plane: record.file.Plane, listed: Option<Vec<u32>>) -> record.file.Plane fails { record.file.Refused } {
-    let .Some(rows) = listed else { return plane.clone() }
+priv fn picked(held: record.file.Plane, hour: i32, listed: Option<Vec<u32>>) -> record.file.Plane fails { record.file.Refused } {
+    let .Some(rows) = listed else { return held.gone_on(hour)? }
+    let plane = held.gone_on(hour)?
     let out = record.file.Plane.with_capacity(plane.kind, rows.len())
     for row in rows { out.push_cell(plane, row.to_u64())? }
     out.meet(plane)
@@ -75,16 +77,18 @@ fn Kept.go_to(mut kept: Kept, on: record.file.Recording, wishes: [Wish], at: rec
     kept.go_to_seeded(on, Kept.nothing(), wishes, at)
 }
 /// As `go_to`, taking unchanged columns from `seed` (e.g. a sibling hour of the same run) without unpacking them from the file again.
-fn Kept.go_to_seeded(mut kept: Kept, on: record.file.Recording, seed: Kept, wishes: [Wish], at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
+fn Kept.go_to_seeded(mut kept: Kept, on: record.file.Recording, seed: Kept, wishes: [Wish], at: record.file.RunHour, ahead: i32 = 0) needs { record.file.Reading, std.tasks.Tasks } {
     let planes: Vec<Planes> = []
     let is_same = !kept.state.is_empty() && kept.state[0].digest == on.container.digest && kept.state[0].at.run == at.run
-    if is_same { planes = std.mem.replace(mut kept.state[0].planes, []) } else if !seed.state.is_empty() && seed.state[0].digest == on.container.digest && seed.state[0].at.run == at.run && seed.keys.raw_bytes() > 0 {
+    let has_keys = is_same && kept.state[0].has_keys
+    if is_same { planes = std.mem.replace(mut kept.state[0].planes, []) }
+    if has_keys {} else if !seed.state.is_empty() && seed.state[0].digest == on.container.digest && seed.state[0].at.run == at.run && seed.keys.raw_bytes() > 0 {
         kept.keys = seed.keys.clone()
     } else {
         let tables: Vec<record.file.TableId> = [own.table for own in wishes]
         kept.keys = keys_shelf(on, tables, [at.run])
     }
-    read_again(on, seed, wishes, at, mut planes)
+    read_again(on, seed, wishes, at, mut planes, ahead)
     kept.state = [HourState { digest: on.container.digest, at, planes, places: places_of(wishes) }]
 }
 /// `HourState.places`.
@@ -98,9 +102,10 @@ priv fn places_of(wishes: [Wish]) -> Vec<u16> {
     places
 }
 /// The state of one hour for whoever has it to himself.
-pub fn Kept.of_hour(on: record.file.Recording, wishes: [Wish], at: record.file.RunHour) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+/// `ahead`: for so many hours behind it what changes in them comes along, as far as the file tells that on the way (`Walker.cells_ahead`).
+pub fn Kept.of_hour(on: record.file.Recording, wishes: [Wish], at: record.file.RunHour, ahead: i32 = 0) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
     let kept = Kept.nothing()
-    kept.go_to(on, wishes, at)
+    kept.go_to_seeded(on, Kept.nothing(), wishes, at, ahead)
     kept
 }
 /// What a state takes, in bytes.
@@ -114,7 +119,7 @@ pub fn Kept.state_bytes(kept: Kept) -> u64 {
     sum
 }
 
-priv fn plane_bytes(plane: record.file.Plane) -> u64 { plane.states.len() + plane.numbers.len() * 8 + plane.heap.len() }
+priv fn plane_bytes(plane: record.file.Plane) -> u64 { plane.states.len() + plane.numbers.len() * 8 + plane.heap.len() + plane.coming_bytes() }
 
 /// Which state somebody is making.
 @derive(Copy, Eq)
@@ -133,10 +138,10 @@ priv linear enum StateFound {
 
 /// The one state, for all tasks that read for the same map. It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task. What it holds waits in a channel, for a
 /// `Mutex` can't be lent to one either.
-pub struct StateShelf { priv own: std.sync.Channel<StateHeld>, priv wishes: Vec<Wish> }
-/// `wishes`: every table once, with all of its rows. What nobody has named here comes from the file.
-pub fn StateShelf.new(move wishes: Vec<Wish>) -> StateShelf {
-    let shelf = StateShelf { own: std.sync.Channel.unbounded<StateHeld>(), wishes }
+pub struct StateShelf { priv own: std.sync.Channel<StateHeld>, priv wishes: Vec<Wish>, priv ahead: i32 }
+/// `wishes`: every table once, with all of its rows. What nobody has named here comes from the file. `ahead`: as for `Kept.of_hour`.
+pub fn StateShelf.new(move wishes: Vec<Wish>, ahead: i32 = 0) -> StateShelf {
+    let shelf = StateShelf { own: std.sync.Channel.unbounded<StateHeld>(), wishes, ahead }
     shelf.lay_back(StateHeld { now: Vec.new_linear<std.sync.Shared<Kept>>(), making: Vec.new_linear<StateMaking>() })
     shelf
 }
@@ -149,6 +154,13 @@ pub fn StateShelf.close(move shelf: StateShelf) {
 pub fn StateShelf.forget(shelf: StateShelf) {
     let held = shelf.take()
     std.mem.replace(mut held.now, Vec.new_linear<std.sync.Shared<Kept>>()).drain_with { move one => one.release() }
+    shelf.lay_back(move held)
+}
+/// Somebody has come into this run: the state of an hour in another one helps nobody there, for it is made anew (`Kept.go_to`), and as long as it is here nobody makes one beforehand (`has_any`).
+pub fn StateShelf.forget_others(shelf: StateShelf, run: u32) {
+    let held = shelf.take()
+    let is_other = !held.now.is_empty() && held.now[0].with { kept => !kept.state.is_empty() && kept.state[0].at.run != run }
+    if is_other { std.mem.replace(mut held.now, Vec.new_linear<std.sync.Shared<Kept>>()).drain_with { move one => one.release() } }
     shelf.lay_back(move held)
 }
 priv fn StateHeld.release(move held: StateHeld) {
@@ -190,7 +202,7 @@ fn StateShelf.look_seeded<R: ?Discard>(shelf: StateShelf, on: record.file.Record
                 done.release()
             }
             .Begun(before) => {
-                let made = std.sync.Shared.new(made_from_seeded(move before, seed, on, shelf.wishes, at))
+                let made = std.sync.Shared.new(made_from_seeded(move before, seed, on, shelf.wishes, at, shelf.ahead))
                 shelf.put(of, made.share())
                 return used(move made, use)
             }
@@ -247,11 +259,13 @@ pub fn StateShelf.unpack(shelf: StateShelf, on: record.file.Recording, at: recor
             }
         }
         for table in 0..shelf.wishes.len() {
-            let .Some(own) = shelf.table_of(of, table) else { return .Busy }
-            if own.is_of(shelf.wishes[table], at.run) && own.held.holds(at.hour) { continue }
+            // Most are there already, and a copy of each to find that out would cost more than what is lacking.
+            let .Some(is_there) = shelf.has_table(of, table) else { return .Busy }
+            if is_there { continue }
             if !goes_on() { return .Left }
+            let .Some(own) = shelf.table_of(of, table) else { return .Busy }
             let planes: Vec<Planes> = [move own]
-            read_again(on, Kept.nothing(), [shelf.wishes[table].clone()], at, mut planes)
+            read_again(on, Kept.nothing(), [shelf.wishes[table].clone()], at, mut planes, shelf.ahead)
             let made = planes.pop() catch { std.NotFound {} => return .Busy }
             if !shelf.lay_table(of, table, move made) { return .Busy }
         }
@@ -287,9 +301,12 @@ priv fn StateShelf.alone<R>(shelf: StateShelf, change: (mut Kept) -> R) -> Optio
 /// `keys`: where the rows of the tables stand in the run, once somebody has read them for this.
 priv fn StateShelf.begin_unpacking(shelf: StateShelf, of: StateOf, mut keys: Vec<record.file.Shelf>) -> Beginning {
     shelf.alone({ mut kept =>
-        if kept.state.is_empty() || kept.state[0].digest != of.digest || kept.state[0].at.run != of.at.run {
+        let is_other = kept.state.is_empty() || kept.state[0].digest != of.digest || kept.state[0].at.run != of.at.run
+        if is_other || !kept.state[0].has_keys {
             let own = keys.pop() catch { std.NotFound {} => return Beginning.NeedsKeys }
             kept.keys = own
+        }
+        if !is_other { kept.state[0].has_keys = true } else {
             kept.state = [HourState { digest: of.digest, is_whole: false, at: of.at, planes: [Planes.nothing() for _ in shelf.wishes], places: places_of(shelf.wishes) }]
         }
         if kept.state[0].is_whole && kept.state[0].at == of.at { return Beginning.Whole }
@@ -299,6 +316,15 @@ priv fn StateShelf.begin_unpacking(shelf: StateShelf, of: StateOf, mut keys: Vec
     }) ?? .Busy
 }
 priv fn Kept.is_unpacked_for(kept: Kept, of: StateOf) -> bool { !kept.state.is_empty() && kept.state[0].digest == of.digest && kept.state[0].at == of.at && !kept.state[0].is_whole }
+/// Whether one table of the state that is being unpacked is whole. None: it is no longer that one.
+priv fn StateShelf.has_table(shelf: StateShelf, of: StateOf, table: u64) -> Option<bool> {
+    let held = shelf.take()
+    let out: Option<bool> = if held.making.is_empty() && !held.now.is_empty() {
+        held.now[0].with { kept => if kept.is_unpacked_for(of) { .Some(kept.state[0].planes[table].is_of(shelf.wishes[table], of.at.run) && kept.state[0].planes[table].held.holds(of.at.hour)) } else { .None } }
+    } else { .None }
+    shelf.lay_back(move held)
+    out
+}
 /// A copy of one table of the state that is being unpacked. None: it is no longer that one.
 priv fn StateShelf.table_of(shelf: StateShelf, of: StateOf, table: u64) -> Option<Planes> {
     let held = shelf.take()
@@ -327,6 +353,25 @@ priv fn StateShelf.end_unpacking(shelf: StateShelf, of: StateOf) -> bool {
         kept.state[0].is_whole = true
         true
     }) ?? false
+}
+/// Lays tables of an hour into it that somebody has read for himself, with what changes in them next: nobody reads these again. Where somebody looks at the state or makes one they are dropped.
+pub fn StateShelf.lay(shelf: StateShelf, on: record.file.Recording, at: record.file.RunHour, move read: Vec<Planes>) {
+    if read.is_empty() { return }
+    let of = StateOf { digest: on.container.digest, at }
+    let _ = shelf.alone({ mut kept =>
+        if kept.state.is_empty() || kept.state[0].digest != of.digest || kept.state[0].at.run != at.run {
+            kept.state = [HourState { digest: of.digest, is_whole: false, has_keys: false, at, planes: [Planes.nothing() for _ in shelf.wishes], places: places_of(shelf.wishes) }]
+        }
+        kept.state[0].is_whole = false
+        kept.state[0].at = at
+        for own in move std.mem.replace(mut read, []) {
+            if !(own.listed is .None) || !own.same_rows || !own.standing.has_values() || own.at != at { continue }
+            let Option.Some(table) = shelf.wishes.find_index({ wish => wish.table == own.table }) else { continue }
+            let before = std.mem.replace(mut kept.state[0].planes[table], Planes.nothing())
+            kept.state[0].planes[table] = Planes.partly(move own, shelf.wishes[table], move before)
+        }
+        true
+    })
 }
 /// Whether the state of any hour of this recording was made whole. Whoever goes to another hour then reads only what differs.
 pub fn StateShelf.has_any(shelf: StateShelf, on: record.file.Recording) -> bool {
@@ -361,11 +406,20 @@ priv fn used<R: ?Discard>(move own: std.sync.Shared<Kept>, use: (Kept) -> R) -> 
     own.release()
     answer
 }
-/// In the place of the one before, unless somebody still looks at that one: then it is copied by nobody and read anew.
-priv fn made_from_seeded(move before: Option<std.sync.Shared<Kept>>, seed: Kept, on: record.file.Recording, wishes: [Wish], at: record.file.RunHour) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
+/// In the place of the one before. While somebody still looks at that one, such as the play that goes on from it, this takes a copy of what holds for the new hour too, and reads the rest.
+priv fn made_from_seeded(move before: Option<std.sync.Shared<Kept>>, seed: Kept, on: record.file.Recording, wishes: [Wish], at: record.file.RunHour, ahead: i32) -> Kept needs { record.file.Reading, std.tasks.Tasks } {
     let kept = Kept.nothing()
-    if move before is .Some(last) { match move last.try_unwrap() { .Ok(own) => { kept = move own }, .Err(left) => left.release() } }
-    kept.go_to_seeded(on, seed, wishes, at)
+    if move before is .Some(last) {
+        match move last.try_unwrap() {
+            .Ok(own) => { kept = move own }
+            .Err(left) => {
+                left.with { held => kept.go_to_seeded(on, if seed.state.is_empty() { held } else { seed }, wishes, at, ahead) }
+                left.release()
+                return kept
+            }
+        }
+    }
+    kept.go_to_seeded(on, seed, wishes, at, ahead)
     kept
 }
 priv fn StateShelf.find(shelf: StateShelf, of: StateOf, makes: bool) -> StateFound {

@@ -23,36 +23,30 @@ pub fn Parts.each_picture(mut parts: Parts, visit: (Unit, mut collector.raw.Pict
 }
 
 /// The pass itself. Nothing is compared while the gate is open: then `Pass.begins` stops the recording.
-///
-/// The crew helps with it: it is all that anybody does in that time, and everybody waits for it.
-fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mut costs: Costs) needs { collector.raw.Comparing, collector.workers.Crews, collector.timing.Marking, std.sys.Clock } {
+fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mut costs: Costs) needs { collector.raw.Comparing, collector.timing.Marking, std.sys.Clock } {
     let clock = std.time.Timer.start()
     if at.is_forced { parts.each_picture() { _, mut picture => picture.forget() } }
     parts.world.states.asks_heard(at.look)
     collector.production.asks_heard(mut parts.production, at.look)
     let pass = std.mem.replace(mut parts.pass, collector.raw.Pass.new())
-    costs.note_list(parts.upkeep_ns, pass.facts())
+    costs.note_list(parts.upkeep_ns, parts.upkeep_cycles, pass.facts())
     parts.upkeep_ns = 0
+    parts.upkeep_cycles = 0
     pass.begins(closing)
     parts.each_picture() { _, mut picture => pass.shows(mut picture) }
-    pass.runs_shared({ jobs => assert collector.workers.Crew.Readers.run(collector.workers.Crews.pass_part(), jobs) })
+    pass.runs()
     parts.each_picture() { _, mut picture => pass.takes(mut picture) }
     parts.pass = move pass
     costs.note_pass(clock.elapsed_ns())
 }
-/// The door of the crew: a share of the pass.
-@c_fn("collector_pass_part")
-fn pass_part(job: u64) -> u32 {
-    provide { collector.raw.Comparing } { collector.raw.do_share(job) }
-    1
-}
 /// The hour is told: what it has found is what the next pass compares with. With the gate open, on the reader's thread.
-fn Parts.settle_pictures(mut parts: Parts) needs { collector.raw.Comparing, std.sys.Clock } {
-    let clock = std.time.Timer.start()
+fn Parts.settle_pictures(mut parts: Parts) needs { collector.raw.Comparing, collector.slots.Native, std.sys.Clock } {
+    let (clock, worked) = (std.time.Timer.start(), collector.slots.Native.thread_cycles())
     let pass = std.mem.replace(mut parts.pass, collector.raw.Pass.new())
     parts.each_picture() { _, mut picture => pass.keeps(mut picture) }
     pass.joins()
     parts.upkeep_ns = clock.elapsed_ns()
+    parts.upkeep_cycles = collector.slots.Native.thread_cycles().saturating_sub(worked)
     parts.each_picture() { _, mut picture => picture.settled() }
     parts.pass = move pass
 }

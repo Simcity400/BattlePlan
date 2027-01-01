@@ -228,7 +228,7 @@ linear struct StillKept {
     notes: Vec<str>
 }
 fn StillKept.new() -> StillKept {
-    StillKept { revisions: std.sync.Channel.unbounded<StillRead>(), base: Vec.new_linear(), parts: map.world.Parts.nothing(), lookups: StillLookups { events: content.events.LazyEvents.new(), shown: record.hour.StateShelf.new(map.input.state_wishes()) }, benches: map.input.MapBenches.new(), left: [], notes: [] }
+    StillKept { revisions: std.sync.Channel.unbounded<StillRead>(), base: Vec.new_linear(), parts: map.world.Parts.nothing(), lookups: StillLookups { events: content.events.LazyEvents.new(), shown: map.input.state_shelf() }, benches: map.input.MapBenches.new(), left: [], notes: [] }
 }
 /// Everything goes back to the card and to the system. When nobody sees a map.
 fn StillKept.let_go(mut still: StillKept, passes: shade.Passes, shaders: shade.Store) needs { wgpu.Gpu } {
@@ -1259,6 +1259,7 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
     }
     while signs.next_news.try_recv() is .Ok(news) { if !hours.next.is_empty() && hours.next[0].take(news) is .Some(gone) { Errands.throw_away(.Hours(gone)) } }
     if a.goes_elsewhere(source_of(hours)) { a.go_over(mut hours, signs) }
+    if a.is_playing() { with_.state.forget_others(hours.held.hand_hour().run) }
     if a.gives_rooms_back() {
         a.said.has_given_rooms = true
         with_.state.forget()

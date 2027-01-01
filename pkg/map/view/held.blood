@@ -274,8 +274,13 @@ pub struct HeldBefore {
 pub struct FirstHour {
     columns: map.hour.HourColumns
     wanted: map.hour.Wanted
+    at: record.file.RunHour
+    /// What was read for the state of that hour.
+    planes: Vec<record.hour.Planes>
 }
 
+/// Lays what was read for it into the state of that hour, for the clicks on it and the play that begins there.
+pub fn FirstHour.lay_in(mut first: FirstHour, on: record.file.Recording, shelf: record.hour.StateShelf) { shelf.lay(on, first.at, std.mem.replace(mut first.planes, [])) }
 /// By country the names of the flags that this hour shows. `held`: of the same reading.
 pub fn FirstHour.flags(first: FirstHour, held: Held) -> Vec<Vec<str>> { map.layers.counters.flags_of(first.columns.look(held.history)) }
 
@@ -289,19 +294,19 @@ pub fn Held.at_first(on: record.file.Recording, options: map.layers.run.MapOptio
 
 /// The same with the columns that the view reads for itself. Without them the view has no room for its own columns in the hour that was read, and reads
 /// that hour once more.
-pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, limits: map.layers.run.Limits, own: OwnReads, moment: map.hour.Moment) -> (Held, FirstHour) needs { record.file.Reading, std.tasks.Tasks } {
+pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, limits: map.layers.run.Limits, own: OwnReads, moment: map.hour.Moment, looks_ahead: i32 = 0) -> (Held, FirstHour) needs { record.file.Reading, std.tasks.Tasks } {
     let wanted = map.layers.run.LayerSet.of(options, camera, limits).wanted(.Every)
     wanted.add_all(own.front)
     wanted.add_all(own.beside)
     let first_marks = map.reads.BattleMarks.none()
-    let (history, columns) = scope {
+    let (history, columns, planes) = scope {
         // Read stored battle marks in parallel with the first hour's columns so long recordings don't stall serially behind them.
         let reading_marks = fork {
             let own_marks = map.reads.BattleMarks.none()
             own_marks.show_first(on, moment.at)
             own_marks
         }
-        let pair = map.hour.History.at_first(on, wanted, moment)
+        let pair = map.hour.History.at_first_ahead(on, wanted, moment, looks_ahead)
         first_marks = reading_marks.join_ok()
         pair
     }
@@ -312,7 +317,7 @@ pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.Map
     held.past.marks = first_marks
     held.ask(options, limits)
     held.ask_own(own)
-    (held, FirstHour { columns: move columns, wanted })
+    (held, FirstHour { columns: move columns, wanted, at: moment.at, planes: move planes })
 }
 
 priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, camera: map.layers.run.Heights, limits: map.layers.run.Limits) -> Held {

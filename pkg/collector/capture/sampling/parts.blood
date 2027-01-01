@@ -41,6 +41,7 @@ pub struct Parts {
     pass: collector.raw.Pass
     /// How long it took to bring the list up to date behind the hour before.
     upkeep_ns: u64
+    upkeep_cycles: u64
     /// Who isn't called in an hour (resting.blood).
     pub resting: Resting
 }
@@ -179,7 +180,7 @@ pub fn Parts.new(mode: record.file.CaptureMode, config: collector.core.Config, l
     Parts {
         countries: Countries.new(), provinces: Provinces.new(), factions: Factions.new(), army: Army.vacant(), people: people_in(mode), intel: collector.intel.Intel.new(last.completions, mode)?, production: Production.vacant()
         government: government_in(mode, last.power_epoch, maps.sharing_roster)?, designs: designs_in(mode), air: collector.air.Air.new(mode, config.game_score), naval: naval_in(mode, last.naval_results)?, sorties: Sorties.vacant(), projects: Projects.vacant()
-        world: world_of(maps, last)?, combat: Combat.vacant(), economy: Economy.vacant(), events: events_after(last)?, words: collector.workers.words.Words.new(), known: engine.intel.CountryMemory.new(), is_full: mode == .Full, pass: collector.raw.Pass.new(), upkeep_ns: 0, resting: Resting.new()
+        world: world_of(maps, last)?, combat: Combat.vacant(), economy: Economy.vacant(), events: events_after(last)?, words: collector.workers.words.Words.new(), known: engine.intel.CountryMemory.new(), is_full: mode == .Full, pass: collector.raw.Pass.new(), upkeep_ns: 0, upkeep_cycles: 0, resting: Resting.new()
     }
 }
 
@@ -276,7 +277,7 @@ pub fn Parts.last_numbers(parts: Parts) -> collector.spool.LastNumbers {
 
 /// The hour was handed over: what each part has read and told is what the recording has. Calls `settled` on everybody who has one; those who have played events let go of their texts there. After the telling,
 /// so nobody waits: some 60 calls that store a few numbers each, and what the hour has found goes into the kept pictures. What belongs to a group stands in its folder (group.blood).
-pub fn Parts.settled(mut parts: Parts) needs { collector.memory.Keeping, collector.raw.Comparing, std.sys.Clock } {
+pub fn Parts.settled(mut parts: Parts) needs { collector.memory.Keeping, collector.raw.Comparing, collector.slots.Native, std.sys.Clock } {
     parts.settle_pictures()
     parts.countries.settled()
     parts.provinces.settled()

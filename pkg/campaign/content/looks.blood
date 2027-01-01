@@ -295,6 +295,7 @@ priv fn Countries.read_line(mut own: Content, files: Files, mut book: NameBook, 
     let LookList { all, .. } = move list
     let countries = laid_out(move all, asked.tags.keys(), move segments, move known)
     countries.oracle = oracle
+    if own.leaves_regions_open() { countries.regions_of = recorded_regions(on, kept, line) }
     countries
 }
 

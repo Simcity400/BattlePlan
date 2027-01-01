@@ -61,11 +61,24 @@ priv fn read_hour(mut states: States, hour: i32) -> Tables needs { collector.cor
     told
 }
 priv fn states_in(told: collector.projection.Told<record.tables.domains.world.StateRow>) -> Vec<record.tables.domains.world.StateRow> {
-    match told {
-        .Whole(rows) => rows.clone()
-        .Changed { rows, .. } => rows.clone()
-        _ => []
+    if told is .Whole(rows) { rows.clone() } else { [] }
+}
+/// Apply the changed cells to the previous states of this fixed list and return the rows they touched.
+priv fn changed_states(mut all: Vec<record.tables.domains.world.StateRow>, told: collector.projection.Told<record.tables.domains.world.StateRow>) -> Vec<record.tables.domains.world.StateRow> fails { record.Invalid } {
+    if told is .Same { .. } { return [] }
+    let .ChangedCells { cells, gone, .. } = told else { assert false }
+    assert gone.is_empty()
+    let changed: Vec<record.tables.domains.world.StateRow> = []
+    for i in 0..cells.len() {
+        let one = record.rows.Cells.new()
+        cells.put_cells(i, mut one)
+        let mask: u64 = 0
+        for column in 0..one.len() { if one.states[column] != .Absent { mask |= 1u64 << column } }
+        let .Some(place) = all.find_index({ row => record.rows.Row.key(row) == cells.keys()[i] }) else { assert false }
+        record.rows.Row.take_cells(mut all[place], mask, one)?
+        changed.push(all[place].clone())
     }
+    changed
 }
 priv fn levels_in(told: collector.projection.Told<record.tables.domains.politics.StateResistanceRow>) -> Vec<(u32, i64)> {
     match told {
@@ -93,15 +106,21 @@ test "a state that nobody touched keeps what was read of it, and manpower and ma
         made.put_64(places[1] + engine.world.State.RESISTANCE.offset + engine.projects.RESISTANCE_LEVEL.offset, 500)
         made.put_8(places[1] + engine.world.State.DEMILITARIZED.offset, 1)
         let quiet = live(mut states, made, 2)
-        let now = states_in(quiet.states)
-        assert quiet.states is .Changed { on: 1, .. } && now.len() == 1 && now[0].id == 1 && now[0].manpower_available == .Value(77) && now[0].custom_name == b"Alpha" && quiet.resistance == .Same { on: 1 }
+        let now = changed_states(mut rows, quiet.states)?
+        let .ChangedCells { on: 1, cells, .. } = quiet.states else { assert false }
+        let one = record.rows.Cells.new()
+        cells.put_cells(0, mut one)
+        assert [i for i in 0..one.len() if one.states[i] != .Absent] == [5u64]
+        assert now.len() == 1 && now[0].id == 1 && now[0].manpower_available == .Value(77) && now[0].custom_name == b"Alpha" && quiet.resistance == .Same { on: 1 }
         assert quiet.flags is .Changed { .. } && states.flags()[1].demilitarized == 1
         states.settled()
         collector.observe.changes.territory.STATES.touch_also(3)
         collector.observe.changes.occupation.OCCUPATION.touch_also(places[1])
+        made.put_32(places[1] + engine.world.State.MANPOWER_LOCKED.offset, 23)
         let touched = live(mut states, made, 3)
-        let after = states_in(touched.states)
+        let after = changed_states(mut rows, touched.states)?
         assert after.len() == 1 && after[0].id == 3 && after[0].owner == 9 && after[0].owner_name == b"Bravo Land" && levels_in(touched.resistance) == [(3u32, 500i64)]
+        assert after[0].manpower_locked == .Value(23)
         states.settled()
         // Every state lies elsewhere: all is read.
         let (other, _) = mapped()
@@ -217,14 +236,14 @@ test "the state panel notices a bonus and a control share changing without any h
         made.put_32(groups + 4, 7)
         made.put_32(groups + 12, 3)
         made.put_32(buildings[0] + 0x1e8, 0xffff)
-        let after = states_in(live(mut states, made, 2).states)
+        let after = changed_states(mut first, live(mut states, made, 2).states)?
         assert after.len() == 1 && after[0].controller_weights is .Value(.Some(other)) && other.entries[1].weight == 3
         assert after[0].building_limits is .Value(.Some(changed)) && changed.entries[0].maximum == 4 && changed.entries[0].bonus == -1
         states.settled()
         assert live(mut states, made, 3).states is .Same { .. }
         states.settled()
         made.put_32(places[0] + 0x1a4, 3)
-        let partial = states_in(live(mut states, made, 4).states)
+        let partial = changed_states(mut first, live(mut states, made, 4).states)?
         assert partial[0].controller_weights == .Value(.None) && partial[0].building_limits == after[0].building_limits
         states.settled()
         collector.timing.Marking.close(marks(.States))
@@ -291,7 +310,7 @@ test "a queue alone changes a shared slot even when the state and its building l
         assert first[0].slot_queues is .Value(.Some(queues)) && queues.planned == 3 && queues.entries.len() == 1 && queues.entries[0].building_type == 77 && queues.entries[0].occupied == 3
         states.settled()
         made.put_32(line + 0x48, 2)
-        let changed = states_in(live(mut states, made, 2).states)
+        let changed = changed_states(mut first, live(mut states, made, 2).states)?
         assert changed.len() == 1 && changed[0].slot_queues is .Value(.Some(next)) && next.planned == 4 && next.entries[0].occupied == 4
         let out = std.bytes.Bytes.new()
         record.rows.put_rows(changed, mut out)?
@@ -690,7 +709,7 @@ test "the states from the kept picture are those of a walk through the game, and
         let entry = made.alloc(0x100)
         made.put_64(lines, entry)
         let states = States.new(collector.core.ScriptedMaps.none())
-        let _ = live(mut states, made, 1)
+        let recorded = states_in(live(mut states, made, 1).states)
         states.settled()
         assert states.census.rows[0].infrastructure == .Some(engine.world.StateInfrastructureMapInfrastructure { building_type: 77, level: 2, maximum: 5 }) && states.census.rows[1].category == .Some(501) && states.census.picture.len() == 7
         let quiet: u64 = 0
@@ -716,16 +735,16 @@ test "the states from the kept picture are those of a walk through the game, and
                 }
             }
             let is_lost = hour % 50 == 0
-            let _ = live(mut states, made, hour)
+            let told = live(mut states, made, hour)
             if is_lost { states.forget() } else { states.settled() }
-            if is_lost { let _ = live(mut states, made, hour) }
+            if is_lost { recorded = states_in(live(mut states, made, hour).states) } else { let _ = changed_states(mut recorded, told.states)? }
             let walked = states.census.picture.cost().walked
             if hour % 9 == 8 && (hour - 1) % 50 != 0 && !is_lost {
                 assert walked == 0
                 quiet += 1
             }
             let anew = States.new(collector.core.ScriptedMaps.none())
-            let _ = live(mut anew, made, hour)
+            assert recorded == states_in(live(mut anew, made, hour).states)
             assert spelled(states.census) == spelled(anew.census) && states.marks == anew.marks && states.census.went == anew.census.went
         }
         assert quiet > 10

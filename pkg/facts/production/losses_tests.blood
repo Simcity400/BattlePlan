@@ -27,6 +27,23 @@ test "the last complete combat count survives until the new run has its first co
     assert held.until == 104
 }
 
+test "what a run lost and built goes on into the next one, out of no column but those that are named for it" {
+    let (key, variant) = (facts.kit.key(3u64 << 9, 4u64 << 41 | 1u64 << 32 | 71), whole_design(71))
+    let counted = facts.kit.made_table([LOST_TOTAL, LOST_INCOMPLETE], .Complete, [(key, [.Number(900_000), .Absent])])
+    let built = facts.kit.made_table([MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT], .Complete, [(facts.kit.key(4u64 << 8 | variant >> 56, variant << 8 | NEW.to_u64()), [.Number(6), .Number(0), .Number(700)])])
+    let tables = facts.kit.standing(100, lost_reads(), [counted, built])
+    tables.turn_to(facts.kit.wanted(lost_handed_on_reads()))
+    let found = ShipsLost.nothing()
+    found.makers = [FoundMaker { design: 71, country: 4 }]
+    found.costs = [FoundCost { design: 71, hour: 90, cost: 500 }]
+    let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 100 }, counted_from: 101, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 100, first: 101, handed: 100 }) }
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let next = LostTotals.first(10).handed_on(tables, over, found)
+        assert next.lost == [LostBefore { slot: 3, country: 4, source: 0, design: 72, units: 900_000, lacks: false }] && next.costs.get_cloned(71) == .Some(500)
+        assert next.made.before(71, 0) == 6 && next.made.before(71, 1) == 700
+    }
+}
+
 test "only the same army, cause, month and design replace their earlier combat log amounts" {
     let key = facts.kit.key(3u64 << 9, 4u64 << 41 | 1u64 << 32 | 71)
     let counted = facts.kit.made_table([LOST_TOTAL, LOST_INCOMPLETE], .Complete, [(key, [.Number(900_000), .Absent])])

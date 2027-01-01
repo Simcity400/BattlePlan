@@ -215,6 +215,8 @@ pub struct Source {
     pub next: Option<view Held> = .None
     /// What was found of the shown hour since the hours were lent, with all that they knew before (`Held.read_past_telling`). None: what they know.
     pub past: Option<view HeldPast> = .None
+    /// The state of an hour that a play goes on from (`MapGiven.state`): what it knows of a later one needs no file.
+    pub stands: Option<view record.hour.Kept> = .None
     /// The script's slow-map-reads delay, shared by the live map and its workers.
     pub read_delay_ms: Option<view std.sync.Atomic<u64>> = .None
     /// Asked while somebody waits for what he has clicked and no time plays: an hour that nobody has gone to is given up for that (`NextHour.work_with_card`).

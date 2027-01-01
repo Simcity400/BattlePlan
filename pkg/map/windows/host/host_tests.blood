@@ -679,11 +679,12 @@ test "of a scrolled list only the rows that can be seen are asked for" {
         form.begin(given, "Board", WindowView {})
         let .Some(roll) = form.element("roll") else { assert false }
         let list = roll.path.clone()
-        let steps: Vec<(f32, Vec<u64>)> = [(0.0, [0, 1]), (25.0, [1, 2, 3]), (5000.0, [8, 9])]
-        for (position, wanted) in steps {
+        // The rows come to rest a hair before where they go. Downwards the row that is cut off at the top stands a pixel lower for it, upwards those below it a pixel higher. At the border of two rows the last pixel of the upper one still shows.
+        let steps: Vec<(f32, Vec<u64>, [i32; 2])> = [(0.0, [0, 1], [0, 20]), (25.0, [1, 2, 3], [-4, 15]), (5000.0, [7, 8, 9], [-19, 0]), (25.0, [1, 2, 3], [-5, 14])]
+        for (position, wanted, tops) in steps {
             form.begin(given, "Board", WindowView { scroll: [(list.clone(), position)] })
             let seen = form.list(given, "roll", .Uniform { size: [20, 20], count: 10 })
-            assert [own.0 for own in seen] == wanted && seen[1].1[1] - seen[0].1[1] == 20 && form.scrolled(list) == position && form.lists[0].range == 160.0f32
+            assert [own.0 for own in seen] == wanted && [seen[0].1[1], seen[1].1[1]] == tops && form.scrolled(list) == position && form.lists[0].range == 160.0f32
         }
         form.begin(given, "Board", WindowView {})
         let seen = form.list(given, "roll", .Each([[20, 10], [20, 30], [20, 30]]))

@@ -190,6 +190,16 @@ pub fn MenMonth.handed_on(entry: MenMonth, over: facts.kit.Handover, found: MenL
     let running: Vec<MonthRead> = if last is .Some(hour) { [found.month_at(entry, hour)] } else { entry.running.clone() }
     MenMonth { from: over.counted_from, running, start }
 }
+/// The same for the first run of a recording that goes on from this one. The log itself stands in the save.
+pub fn MenMonth.over_save(entry: MenMonth, numbers: facts.kit.Numbers) -> MenMonth {
+    let running: Vec<MonthRead> = []
+    for own in entry.running {
+        let unlogged: Map<u32, bool> = Map.new()
+        own.unlogged.for_each { slot, unread => if numbers.slot(slot) is .Some(there) { unlogged.insert(there, unread) } }
+        running.push(MonthRead { month: own.month, from: own.from, unlogged })
+    }
+    MenMonth { from: entry.from, running, start: entry.start }
+}
 
 /// Draws the men that each country lost in the running month, a line for each of the three that killed them.
 ///

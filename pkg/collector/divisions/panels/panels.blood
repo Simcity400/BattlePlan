@@ -32,6 +32,8 @@ pub struct Panels {
     /// Where each division is kept, and its place there by its number. Made again only when somebody has moved.
     priv rows: Vec<Row>
     priv places: Map<u64, u64>
+    /// The same by its address.
+    priv addresses: Map<u64, Row>
     priv has_twice: bool
     priv is_indexed: bool
     /// Whether the last look was for all seven tables or for the movement alone.
@@ -85,7 +87,7 @@ pub fn Panels.new() -> Panels {
     let refusals = Refusals.nothing()
     refusals.census = .Some(collector.divisions.NOT_CAPTURED)
     Panels {
-        withheld: collector.memory.Withheld.nothing(), parts: [], bans: [], is_led: false, refusals: move refusals, commons: Commons.new(), asker: Asker.new(), gone: [], gone_commons: [], has_moved: true, rows: [], places: Map.new()
+        withheld: collector.memory.Withheld.nothing(), parts: [], bans: [], is_led: false, refusals: move refusals, commons: Commons.new(), asker: Asker.new(), gone: [], gone_commons: [], has_moved: true, rows: [], places: Map.new(), addresses: Map.new()
         has_twice: false, is_indexed: false, has_status: true, look: 0, looked: 0, world: 0, held: TellHeld.new(), looks_at: .Slices, wrong: [], wrong_since: 0, has_read: 0
     }
 }
@@ -406,17 +408,21 @@ priv fn Panels.index(mut panels: Panels) {
     for part in panels.parts { count += part.kept.len() }
     let rows: Vec<Row> = Vec.with_capacity(count)
     let places: Map<u64, u64> = Map.with_capacity(count)
+    let addresses: Map<u64, Row> = Map.with_capacity(count)
     panels.has_twice = false
     for i in 0..panels.parts.len() {
         for place in 0..panels.parts[i].kept.len() {
             let division = panels.parts[i].kept[place].division
             if places.contains(division) { panels.has_twice = true }
             places.insert(division, rows.len())
-            rows.push(Row { part: i.to_u32(), place: place.to_u32() })
+            let row = Row { part: i.to_u32(), place: place.to_u32() }
+            addresses.insert(panels.parts[i].kept[place].pointer, row)
+            rows.push(row)
         }
     }
     panels.rows = move rows
     panels.places = move places
+    panels.addresses = move addresses
     panels.is_indexed = true
 }
 
@@ -470,19 +476,27 @@ pub fn Panels.tell(mut panels: Panels, at: collector.projection.At, stretch: col
 /// What the hour has only copied behind the closed gate: the supply and the climate of those of whom either is another one. Once in an hour, and before the pictures are settled.
 fn Panels.works_out(mut panels: Panels, hour: i32) {
     if !panels.has_status { return }
-    let (supplied, used, moved): (Set<u64>, Set<u64>, Set<u64>) = (Set.new(), Set.new(), Set.new())
-    for pointer in panels.asker.supplies.others { let _ = supplied.insert(pointer) }
+    panels.index()
+    let (supplied, used) = (std.mem.take(mut panels.asker.supplies.others), std.mem.take(mut panels.asker.climates.others))
+    let moved: Set<u64> = Set.new()
     for pointer in panels.asker.supplies.moved { let _ = moved.insert(pointer) }
-    for pointer in panels.asker.climates.others { let _ = used.insert(pointer) }
-    let is_wrong = false
     for part in mut panels.parts {
+        if !part.lacks_supply { continue }
+        part.lacks_supply = false
         for i in 0..part.kept.len() {
-            let pointer = part.kept[i].pointer
             // One that is new here, or that was lost, has none yet, and one whose sources couldn't be read is asked again, though the bytes are the same.
-            if supplied.contains(pointer) || part.kept[i].supply.is_empty() || part.kept[i].supply[0].origins.is_none() { part.takes_supply(i, mut panels.asker.supplies.picture, !moved.contains(pointer), panels.look) }
-            if used.contains(pointer) && panels.asker.climate() is .Some(reader) { part.takes_climate(i, mut panels.asker.climates.picture, reader) }
+            if part.kept[i].supply.is_empty() || part.kept[i].supply[0].origins.is_none() { part.takes_supply(i, mut panels.asker.supplies.picture, !moved.contains(part.kept[i].pointer), panels.look) }
         }
-        if !part.proves_climates(used) { is_wrong = true }
+    }
+    for pointer in supplied { if panels.addresses.lookup(pointer) is .Some(row) { panels.parts[row.part.to_u64()].takes_supply(row.place.to_u64(), mut panels.asker.supplies.picture, !moved.contains(pointer), panels.look) } }
+    if panels.asker.climate() is .Some(reader) {
+        for pointer in used { if panels.addresses.lookup(pointer) is .Some(row) { panels.parts[row.part.to_u64()].takes_climate(row.place.to_u64(), mut panels.asker.climates.picture, reader) } }
+    }
+    let is_wrong = false
+    if panels.parts.any({ part => !part.climates_before.is_empty() }) {
+        let others: Set<u64> = Set.new()
+        for pointer in used { let _ = others.insert(pointer) }
+        for part in mut panels.parts { if !part.proves_climates(others) { is_wrong = true } }
     }
     if is_wrong { panels.was_wrong("DivisionStatus", hour) }
     panels.asker.supplies.nobody()

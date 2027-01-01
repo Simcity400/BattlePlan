@@ -7,6 +7,7 @@ pkg/campaign/content/orders.blood placed_in places_of: commands_of asks the file
 pkg/campaign/content/lives.blood Open.walk lifetimes lived_in shown_rows zero_hours: they give words; Countries.read, Memberships.read and without_states ask the file behind them
 pkg/campaign/content/looks.blood Content.name_at Content.walk_names Countries.read_line fill_state_oracle looks_of run_looks stretch_states: Countries.read asks the file behind them and lets go of the names it noted meanwhile
 pkg/campaign/content/looks.blood Countries.read: fails with content.Failure and the cause Unread, which says that the same question is right later
+pkg/campaign/content/recorded_regions.blood recorded_regions: Countries.read asks the file behind it, and a damaged table leaves the places without their regions
 pkg/campaign/content/groups.blood group_runs raw_groups: Memberships.read asks the file behind them
 pkg/campaign/content/groups.blood Memberships.read: fails with content.Failure and the cause Unread
 pkg/campaign/making/crew.blood lead make_all: Told.CouldNot has the refusal, and the piece is made when somebody asks again
@@ -54,7 +55,7 @@ pkg/views/ *: Fault.Rewritten through the names and keys of Work; all else stand
 pkg/record/file/ahead.blood Container.read_ahead: what isn't read ahead is read when it is asked for
 pkg/record/file/epoch_pages.blood Container.pages_from Container.read_all_pages Container.read_pages Recording.hold_epochs Recording.hold_epochs_of Recording.lay_epochs: a page that a silent drive kept is noted (EpochPages.unread), and whoever asks for it reads it himself
 pkg/record/file/recording.blood Container.every_run Container.some_runs: a result for each run, and the opening hands the first refusal on
-pkg/record/file/sections.blood Container.read_one Container.read_spread Container.sections Container.sections_beside Container.shelf: each section with its own refusal
+pkg/record/file/sections.blood Container.key_sections_beside Container.read_one Container.read_spread Container.sections Container.sections_beside Container.shelf: each section with its own refusal
 pkg/record/file/census.blood Container.settle Container.weights_of: a table of weights for the maintainers, printed once
 pkg/record/derive/engaged/stored.blood found_marks hourly_marks marks_in_file: marks that can't be read are worked out from the hours again
 pkg/record/looks/section.blood held_at_hour held_for: looks that can't be read are worked out from the hours again
@@ -116,12 +117,12 @@ pkg/map/hour/check.blood HourColumns.check_fill HourColumns.differences: tells t
 pkg/map/hour/follow.blood FollowBegun.name_runs Followed.take_looks History.fill_beside History.follow History.follow_if History.lanes_to_read History.read_early History.read_lanes History.renew epochs_of find_lane_epochs notes_of: the column is given up and read from the file at each hour, right all the same
 pkg/map/hour/history.blood History.beside History.fill: the column is given up and read from the file at each hour, right all the same
 pkg/map/hour/near.blood Near.at Near.fill: the column is read from the file at each hour, right all the same
-pkg/map/hour/read_columns.blood read_columns read_log read_piece read_pieces: Standing.Unreadable of the table, for this hour alone
+pkg/map/hour/read_columns.blood read_columns read_log read_piece read_pieces read_pieces_ahead: Standing.Unreadable of the table, for this hour alone
 pkg/map/hour/rows.blood RowsOfTable.follow: Standing.Unreadable of the table, for this hour alone
 pkg/record/file/settled.blood Container.moves_from: the whole file may move, which only says that nothing of it can wait
 pkg/record/file/settled.blood Container.settled_to: none, which each of its two callers takes for the careful answer
 pkg/record/file/container.blood Container.continues: no, so nothing of the state before is kept and all of it is read anew
-pkg/map/hour/turn.blood HourColumns.finish Pair.go show: Standing.Unreadable of the table, for this hour alone
+pkg/map/hour/turn.blood HourColumns.finish HourColumns.finish_first Pair.go show: Standing.Unreadable of the table, for this hour alone
 pkg/map/view/hour_slot.blood HourSlot.go_later HourSlot.go_whole go_to: Standing.Unreadable of the table, for this hour alone (HourColumns.finish)
 pkg/map/input/march.blood march_to unit_order unit_under: the answer to a click, which is not kept
 pkg/map/view/scripts_asked.blood ScriptsAsked.read Singer.sing: MapJob.run marks the whole reply unread. LiveMap.accept forgets the request and drops the new worlds, offers and singers together
@@ -146,7 +147,7 @@ pkg/map/input/battle.blood OpeningReads.of_side: no side to prepare in advance, 
 pkg/map/input/turning.blood lay_and_write: the overlay and picture use the hour already read, and return their card failures separately
 pkg/map/raids/offers.blood OfferRoom.bring_with_rows read_rows: the lent frame returns to the offers bench, which MapJob.run discards on an unread reply
 pkg/map/view/hour_slot.blood HourSlot.take_by_state: the state shelf can leave the columns for the ordinary read, or finish_by_state supplies their standing
-pkg/map/view/next_hour.blood HourSlot.build_ahead HourSlot.go_ahead fill_ahead: an unprepared hour returns false and MapJob.run drops unread NextHour work
+pkg/map/view/next_hour.blood HourSlot.build_ahead HourSlot.go_ahead fill_ahead go_by_state: an unprepared hour returns false and MapJob.run drops unread NextHour work
 pkg/map/view/passed_hours.blood PassedHours.work: refused event reads and layer faults travel in PassedTold to FloatingTexts.miss in the picture that passed the hour
 pkg/map/view/passed_hours.blood PassedHours.go_on: stops the quiet span before the unread hour so PassedHours.work can report it separately
 pkg/map/view/passed_hours.blood PassedReader.look_at: PassedReader.take records the error in its lines and hands it to the floating texts
@@ -169,7 +170,7 @@ pkg/map/reads/battle_marks.blood BattleMarks.follow BattleMarks.follow_unless Ba
 pkg/map/reads/moves/straits.blood Source.take StraitVerdicts.ask_hour StraitVerdicts.follow StraitVerdicts.follow_some find_changes refresh: Held.read_past asks the file behind it
 pkg/record/derive/engaged/following.blood MarksFold.back_from MarksFold.follow MarksFold.follow_unless MarksFold.pass Walk.go_to Walk.read_at Way.read keys_of settled_in settled_unless wishes_between: Held.read_past asks the file behind it
 pkg/map/hour/fill.blood FillPlan.name_items FillPlan.name_rows FillPlan.next_piece FillPlan.next_piece_for FillPlan.next_piece_if FillPlan.next_piece_near FillPlan.next_piece_near_if FillPlan.read_looks FillPlan.read_sections History.plan_fill History.plan_fill_if: Held.read_if asks the file behind each plan and each piece
-pkg/map/hour/seed.blood History.at_first History.at_first_seeded History.first_epochs first_looks_if gather_seeded_places seed_of: read_still asks the file behind the first picture and gives the load up with the words
+pkg/map/hour/seed.blood History.at_first History.at_first_ahead History.at_first_seeded History.first_epochs first_looks_if gather_seeded_places seed_of: read_still asks the file behind the first picture and gives the load up with the words
 pkg/map/hour/seed.blood EpochsRead.go_on History.epochs_behind History.look_ahead History.look_ahead_if History.looks_behind_if looks_between_if places_at seeded_places: read_still and Held.read_if ask the file behind them
 pkg/record/held/lay.blood eras_until lay_one lay_stretches: a result for each epoch, with its refusal
 pkg/record/looks/looks.blood input_section_bytes reach: hours whose looks are not known to end where they are asked for, and of_hours hands the refusal on
@@ -206,7 +207,7 @@ pkg/record/hour/following.blood Following.tables_at: Standing.Unreadable of the 
 pkg/record/hour/read.blood keys_together: a result for each table, with its refusal
 pkg/record/hour/rows.blood rows_following: TableRefused.Unread, held for no hour
 pkg/record/file/epoch_place.blood Container.hold_last_epochs: a page that wasn't read has its refusal, in the run of one sweep alone
-pkg/record/file/sections.blood Container.sections_near: each section with its own refusal
+pkg/record/file/sections.blood Container.key_sections Container.sections_near: each section with its own refusal
 pkg/map/input/places.blood opening_at: where the camera begins; read_still asks the file behind it
 pkg/map/raids/raid_sheet.blood bind_window: MapJob.run asks the file behind it: the answer is not taken in (MapDone.unread) and the room goes with the bench
 pkg/map/windows/land_combat/host/window_room.blood WindowRoom.read_raid: MapJob.run asks the file behind it: the answer is not taken in (MapDone.unread) and the room goes with the bench

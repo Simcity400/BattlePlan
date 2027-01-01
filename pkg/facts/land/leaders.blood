@@ -24,6 +24,8 @@ const LEADER_THIRD: facts.kit.Field = facts.kit.UNIT_LEADERS.field("components[2
 const LEADER_FOURTH: facts.kit.Field = facts.kit.UNIT_LEADERS.field("components[3]")
 const LEADER_VISIBLE: facts.kit.Field = facts.kit.UNIT_LEADERS.field("visible_state")
 const LEADER_FORMATION: facts.kit.Field = facts.kit.UNIT_LEADERS.field("formation_reference")
+/// What `LeaderRow.known` looks at.
+const LEADER_KNOWN_READS: [facts.kit.Field; 7] = [LEADER_OWNER, LEADER_KIND, LEADER_CHARACTER, LEADER_ATTACK, LEADER_DEFENSE, LEADER_THIRD, LEADER_FOURTH]
 /// What `LeaderRow.read` looks at.
 const LEADER_READS: [facts.kit.Field; 13] = [
     LEADER_OWNER, LEADER_KIND, LEADER_CATEGORY, LEADER_CAPTURED, LEADER_CHARACTER, LEADER_SKILLED, LEADER_SKILL
@@ -62,21 +64,28 @@ fn or_zero(number: Option<i64>) -> u32 {
     let own = number ?? 0
     if own < 0 || own > std.u32.MAX.to_i64() { 0 } else { own.to_u32() }
 }
-fn LeaderRow.read(table: facts.kit.TableAt, row: u32) -> LeaderRow {
-    let category = table.number(LEADER_CATEGORY, row) ?? 0
+/// Only who he is, whom he serves and what his skill is made of (`LEADER_KNOWN_READS`). The rest is not looked at.
+fn LeaderRow.known(table: facts.kit.TableAt, row: u32) -> LeaderRow {
     let kind = or_zero(table.number(LEADER_KIND, row))
-    let seen: Option<Result<record.rows.Recorded<Option<u8>>, record.Invalid>> = nested(table, LEADER_VISIBLE, row)
-    let unconditional = seen is .Some(.Ok(.Value(.Some(role)))) && (role == record.tables.domains.intelligence.UnitLeaderRow.NO_ROLE || role == record.tables.domains.intelligence.UnitLeaderRow.EMPTY_VISIBLE)
     LeaderRow {
         owner: or_zero(table.number(LEADER_OWNER, row))
         kind: if kind > 255 { 0 } else { kind.to_u8() }
+        character: or_zero(table.number(LEADER_CHARACTER, row))
+        components: [table.number(LEADER_ATTACK, row) ?? 0, table.number(LEADER_DEFENSE, row) ?? 0, table.number(LEADER_THIRD, row) ?? 0, table.number(LEADER_FOURTH, row) ?? 0]
+        category: 0, captured: false, skill: .None, scripted: false, commanding: false
+    }
+}
+fn LeaderRow.read(table: facts.kit.TableAt, row: u32) -> LeaderRow {
+    let category = table.number(LEADER_CATEGORY, row) ?? 0
+    let seen: Option<Result<record.rows.Recorded<Option<u8>>, record.Invalid>> = nested(table, LEADER_VISIBLE, row)
+    let unconditional = seen is .Some(.Ok(.Value(.Some(role)))) && (role == record.tables.domains.intelligence.UnitLeaderRow.NO_ROLE || role == record.tables.domains.intelligence.UnitLeaderRow.EMPTY_VISIBLE)
+    LeaderRow {
         category: if category < std.i32.MIN.to_i64() || category > std.i32.MAX.to_i64() { -1 } else { category.to_i32() }
         captured: (table.number(LEADER_CAPTURED, row) ?? 0) != 0
-        character: or_zero(table.number(LEADER_CHARACTER, row))
         skill: if (table.number(LEADER_SKILLED, row) ?? 0) != 0 { .Some(table.number(LEADER_SKILL, row) ?? 0) } else { .None }
-        components: [table.number(LEADER_ATTACK, row) ?? 0, table.number(LEADER_DEFENSE, row) ?? 0, table.number(LEADER_THIRD, row) ?? 0, table.number(LEADER_FOURTH, row) ?? 0]
         scripted: !unconditional
         commanding: (table.number(LEADER_FORMATION, row) ?? 0) != 0
+        ..LeaderRow.known(table, row)
     }
 }
 fn LeaderRow.standing(leader: LeaderRow, force: u8) -> LeaderStanding {

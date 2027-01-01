@@ -156,6 +156,17 @@ pub fn LayerSet.those(layers: [Layer], options: MapOptions, camera: Heights, lim
     LayerSet.with(needed, options, camera, limits, false)
 }
 
+/// Every column that some layer asks for near the ground, in the map's usual mode.
+pub fn LayerSet.every_column() -> map.hour.Wanted {
+    let (near, graphics) = (std.f32.MAX, content.settings.map_display.MapGraphics.default())
+    let options = MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: true, audio: content.settings.map_display.MapAudio.default()
+        overlay: Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let limits = Limits { counters: near, units: near, ships: near, mines: near, generals: near, unit_arrows: near, land_combats: near, naval_combats: near, naval_missions: near, bases: near, map_objects: near, buildings: near, sprawl: near, railways: near, weather: near, fog: near, map_text: near, labels: near, names: near, snow_grade: near }
+    LayerSet.with(Vec.filled(LAYER_COUNT, true), options, Heights { height: 0.0f32, target: .None }, limits, false).wanted(.Every)
+}
+
 priv fn LayerSet.with(needed: [bool], options: MapOptions, camera: Heights, limits: Limits, report: bool) -> LayerSet {
     let set = LayerSet { layers: [], reads: [], refused: [], report, camera, ships_limit: .Some(limits.ships) }
     for at in 0..LAYER_COUNT {

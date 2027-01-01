@@ -21,15 +21,15 @@ pub struct Tables {
     pub resistance: collector.projection.Told<record.tables.domains.politics.StateResistanceRow>
 }
 
-/// What a row of `States` is made from besides its three texts, which are its record.
+/// The columns of available manpower, population and locked manpower, in table order.
+priv const PEOPLE: [u64; 3] = [5, 8, 10]
+
+/// What a row of `States` is made from besides its three texts (its record) and its people.
 @derive(Copy, Eq)
 priv struct StateNote {
     owner: u32
     controller: u32
     movement_infrastructure: i64
-    manpower_available: i32
-    manpower_locked: i32
-    population: i32
     best_vp_index: Option<i32>
     category: Option<u32>
     single_controller: Option<bool>
@@ -107,7 +107,7 @@ priv fn States.read_marks(mut states: States, game: u64, mut withheld: collector
 
 priv fn text_at(bytes: [u8], span: engine.world.NameSpan) -> [u8] from { bytes } { bytes[span.start..span.start + span.len] }
 priv fn railway_of(census: Census, place: u64) -> Option<i64> { if place < census.fractions.len() && census.fractions[place].fraction is .Ok(fraction) { .Some(fraction) } else { .None } }
-/// The tables of the hour that was read last. Once for each `read`. A state that wasn't read costs a comparison of its few plain columns and its names, one whose resistance wasn't touched nothing.
+/// The tables of the hour that was read last. Once for each `read`. Where only the people can differ, just their numbers are compared and told.
 pub fn States.tell(mut states: States, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
     let hour = states.hour
     let told_states = times.timed(STATES) { mut _inner => states.tell_states(stretch.at(STATES, hour)) }
@@ -118,15 +118,27 @@ pub fn States.tell(mut states: States, stretch: collector.projection.Stretch, mu
 /// While no row can be another one, the table is told as it was without a look at its rows.
 priv fn States.tell_states(mut states: States, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.world.StateRow> {
     let witness: [u64; 1] = [states.census.number]
+    states.census.was_told = states.census.went is .Rows(_)
     if states.held.carried(at, witness) is .Some(on) { return .Same { on } }
     let census = std.mem.replace(mut states.census, Census.new())
-    let counted = try census.count_people()
-    if counted is .Err(refused) {
+    let only_people = census.count_people() catch { engine.memory.Refused { why } => {
         census.forget()
-        census.went = .Unavailable(refused.why.clone())
-    }
+        census.went = .Unavailable(why.clone())
+        []
+    } }
     let places: Vec<u64> = Vec.from_fn(census.rows.len()) { i => i }
-    let told = states.held.tell_noted(at, census.went, places, { place, mut record => note_of(census, place, mut record) }, { place => row_of(census, place) })
+    states.held.expects(.Some(std.mem.take(mut census.recheck)))
+    states.held.only_runs(move only_people)
+    let told = states.held.tell_running(at, census.went, places, PEOPLE
+        { place, mut running =>
+            let row = census.rows[place]
+            running.number(row.manpower_available.to_i64())
+            running.number(row.population.to_i64())
+            running.number(row.manpower_locked.to_i64())
+        }
+        { place, mut record => note_of(census, place, mut record) }
+        { _before, _now, _same => 0u64 }
+        { place, _note, _kept => row_of(census, place) })
     if census.went is .Rows(_) { states.held.vouch(witness) }
     states.census = move census
     told
@@ -141,18 +153,15 @@ priv fn States.tell_marks(mut states: States, at: collector.projection.Moment) -
     if states.marks_went is .Rows(_) { states.kept_marks.vouch(witness) }
     told
 }
-priv fn note_of(census: Census, place: u64, mut record: collector.projection.Record) -> (uint.U128, Option<StateNote>) {
+priv fn note_of(census: Census, place: u64, mut record: collector.projection.Record) -> (uint.U128, StateNote) {
     let row = census.rows[place]
     record.text(text_at(census.names, row.custom_name))
     record.text(text_at(census.names, row.owner_name))
     if row.marked_owners is .Some(span) { record.text(text_at(census.names, span)) }
-    (uint.U128.from_u64(row.id.to_u64()), .Some(StateNote {
+    (uint.U128.from_u64(row.id.to_u64()), StateNote {
         owner: row.owner
         controller: row.controller
         movement_infrastructure: row.movement_infrastructure
-        manpower_available: row.manpower_available
-        manpower_locked: row.manpower_locked
-        population: row.population
         best_vp_index: row.best_vp_index
         category: row.category
         single_controller: row.single_controller
@@ -161,7 +170,7 @@ priv fn note_of(census: Census, place: u64, mut record: collector.projection.Rec
         infrastructure: row.infrastructure
         has_marked: row.marked_owners.is_some()
         panel_revision: census.panel.rows[place].revision
-    }))
+    })
 }
 priv fn row_of(census: Census, place: u64) -> record.tables.domains.world.StateRow {
     let row = census.rows[place]

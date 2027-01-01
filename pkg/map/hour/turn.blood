@@ -3,20 +3,29 @@ namespace map.hour
 
 /// Writes all chosen columns as they stand at `moment`: those that the history holds, then the ones of a camera near the ground
 /// and whatever else the history leaves to the file. After it every chosen table can be asked, or is refused by name.
-pub fn show(on: record.file.Recording, history: History, near: Near, moment: Moment, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+pub fn show(on: record.file.Recording, history: History, near: Near, moment: Moment, chosen: Chosen, mut out: HourColumns, stands: Option<view record.hour.Kept> = .None) needs { record.file.Reading, std.tasks.Tasks } {
     out.begin(moment)
     if chosen.columns.len() > COLUMNS_ON_ONE_THREAD { history.at_beside(chosen, mut out) } else { history.at(chosen, mut out) }
-    out.finish(on, history, near, chosen)
+    out.finish(on, history, near, chosen, stands)
 }
 
 /// Reads what the history left, for whoever asked it in parts, and what it does not know of the run and of the tables' rows. So every hour
 /// is exact from the first moment on, whatever the history has by then, and only slower.
-pub fn HourColumns.finish(mut out: HourColumns, on: record.file.Recording, history: History, near: Near, chosen: Chosen) needs { record.file.Reading, std.tasks.Tasks } {
+pub fn HourColumns.finish(mut out: HourColumns, on: record.file.Recording, history: History, near: Near, chosen: Chosen, stands: Option<view record.hour.Kept> = .None) needs { record.file.Reading, std.tasks.Tasks } {
     let left = out.left(chosen)
     let lacks = out.lacks(on, history, left)
     if left.is_empty() && lacks.is_empty() { return }
-    near.at(on, history, left, lacks, mut out)
+    if stands is .Some(kept) { read_pieces(on, kept, history, left, lacks, mut out) } else { near.at(on, history, left, lacks, mut out) }
     for at in left { out.look_up_rows(history, out.columns[at].table) }
+}
+
+/// The first hour of a history, for which nobody knows anything yet. `laid`: what was read for its state (`read_pieces_ahead`).
+fn HourColumns.finish_first(mut out: HourColumns, on: record.file.Recording, nobody: History, chosen: Chosen, looks_ahead: i32, mut laid: Vec<record.hour.Planes>) needs { record.file.Reading, std.tasks.Tasks } {
+    let left = out.left(chosen)
+    let lacks = out.lacks(on, nobody, left)
+    if left.is_empty() && lacks.is_empty() { return }
+    read_pieces_ahead(on, record.hour.Kept.nothing(), nobody, left, lacks, looks_ahead, mut out, mut laid)
+    for at in left { out.look_up_rows(nobody, out.columns[at].table) }
 }
 
 /// The same out of the state of this very hour, which lies decoded in the memory: for a picture that must not wait for the file. False: the state lacks some of them, and nothing was read.
@@ -81,7 +90,7 @@ pub fn Pair.grow(mut pair: Pair, history: History, wanted: Wanted) {
 
 /// Goes to the hour that `line` has for `hour`. When nothing was recorded then, every table is refused as a gap. Outside of the line
 /// nothing changes. What is different there `Pair.differ` tells whoever wants to know.
-pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near: Near, line: record.hour.Line, hour: i32, chosen: Chosen) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
+pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near: Near, line: record.hour.Line, hour: i32, chosen: Chosen, stands: Option<view record.hour.Kept> = .None) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
     let moment = Moment.of(line, hour) catch { refused => {
         if refused is .Gap(_) {
             pair.spare.begin_gap(hour)
@@ -90,11 +99,11 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
         }
         fail refused
     } }
-    pair.spare.learn(pair.shown, moment.at.run)
+    pair.spare.learn(pair.shown, moment.at, history)
     if pair.spare.lately is .None { pair.spare.lately = std.mem.replace(mut pair.shown.lately, .None) }
     pair.spare.begin(moment)
     pair.spare.take_standing(pair.shown, history, chosen)
-    show(on, history, near, moment, chosen, mut pair.spare)
+    show(on, history, near, moment, chosen, mut pair.spare, stands)
     pair.swap()
 }
 
@@ -108,7 +117,7 @@ pub fn Pair.go_held(mut pair: Pair, on: record.file.Recording, history: History,
         }
         return true
     }
-    pair.spare.learn(pair.shown, moment.at.run)
+    pair.spare.learn(pair.shown, moment.at, history)
     pair.spare.begin(moment)
     history.at_once(chosen, shares, mut pair.spare)
     pair.spare.take_held_logs(on, history, chosen)
