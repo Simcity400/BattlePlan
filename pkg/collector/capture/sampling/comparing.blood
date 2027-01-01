@@ -23,7 +23,10 @@ pub fn Parts.each_picture(mut parts: Parts, visit: (Unit, mut collector.raw.Pict
 }
 
 /// The pass itself. Nothing is compared while the gate is open: then `Pass.begins` stops the recording.
-fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mut costs: Costs) needs { collector.raw.Comparing, collector.timing.Marking, std.sys.Clock } {
+///
+/// One thread does it. Comparing is nothing but fetching memory, and all threads fetch from the same: seven made it only half as quick again (5.1 to 3.3 ms in an hour of June 1942), and each of them was at it all that time. A thread of the game that stands at the gate helps, for it has nothing else to do.
+/// At midnight the crew helps all the same: then the game waits longest, and where there are few processors its help made that wait some 9 ms shorter.
+fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mut costs: Costs) needs { collector.raw.Comparing, collector.workers.Crews, collector.timing.Marking, std.sys.Clock } {
     let clock = std.time.Timer.start()
     if at.is_forced { parts.each_picture() { _, mut picture => picture.forget() } }
     parts.world.states.asks_heard(at.look)
@@ -34,10 +37,16 @@ fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mu
     parts.upkeep_cycles = 0
     pass.begins(closing)
     parts.each_picture() { _, mut picture => pass.shows(mut picture) }
-    pass.runs()
+    if is_midnight(at.hour) { pass.runs_shared({ jobs => assert collector.workers.Crew.Readers.run(collector.workers.Crews.pass_part(), jobs) }) } else { pass.runs() }
     parts.each_picture() { _, mut picture => pass.takes(mut picture) }
     parts.pass = move pass
     costs.note_pass(clock.elapsed_ns())
+}
+/// The door of the crew: a share of the pass.
+@c_fn("collector_pass_part")
+fn pass_part(job: u64) -> u32 {
+    provide { collector.raw.Comparing } { collector.raw.do_share(job) }
+    1
 }
 /// The hour is told: what it has found is what the next pass compares with. With the gate open, on the reader's thread.
 fn Parts.settle_pictures(mut parts: Parts) needs { collector.raw.Comparing, collector.slots.Native, std.sys.Clock } {
