@@ -1528,6 +1528,31 @@ test "a file that has another name is asked at every look, and no folder vouches
     }
 }
 
+test "a change that the ears haven't heard of yet is found where somebody else was told of it, and by a look at everything" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-told")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        for is_told in [true, false] {
+            let (mount, _) = gather(options_of(root))?
+            let ears = heard_at(mount.folders())
+            mount.listen(ears)
+            ears.release()
+            let first = try mount.admit()
+            let written = try put("$root/steamapps/common/Game/common/ideas/a.txt", "ideas = { a = 7, is_told = $is_told }")
+            let quiet = try mount.admit()
+            if is_told { mount.hears(("$root/steamapps/common/Game", true)) } else { mount.stir() }
+            let told = try mount.admit()
+            let _ = mount.close()
+            written?
+            assert first is .Ok(_)
+            assert quiet is .Ok(_)
+            assert told is .Err(_)
+        }
+    }
+}
+
 test "a look that is owed is not forgotten when the ears come, and whoever asks beside a look under way looks at the same" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-owed")?

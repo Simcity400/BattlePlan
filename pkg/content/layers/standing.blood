@@ -644,8 +644,15 @@ priv fn Held.take_ears(mut held: Held) {
     }
     if is_other { held.sort_out() }
 }
+/// Somebody else was told of a change in this folder. The next `admit` looks there, for the mount's own ears may hear of it only a moment later.
+pub fn Mount.hears(mount: Mount, folder: (str, bool)) {
+    mount.standing.held.with { mut held =>
+        held.stirred += 1
+        held.loud.push((folder.0.clone(), folder.1))
+    }
+}
 /// The next `admit` looks at everything.
-fn Mount.stir(mount: Mount) {
+pub fn Mount.stir(mount: Mount) {
     mount.standing.held.with { mut held =>
         held.stirred += 1
         held.owes_all = true

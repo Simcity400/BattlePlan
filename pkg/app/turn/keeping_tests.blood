@@ -410,11 +410,12 @@ test "n140: a missing layer watch comes back and wakes the keeper on a nested wr
         let root = folder.join("mod")?
         let orders = std.sync.Channel.unbounded<KeeperWork>()
         let over = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
-        let (starting, pending) = (std.sync.Atomic.new(1u64), std.sync.Atomic.new(false))
+        let (starting, pending, all_watched) = (std.sync.Atomic.new(1u64), std.sync.Atomic.new(false), std.sync.Atomic.new(false))
         let (missing, back, written) = (false, false, false)
         scope {
-            let watching = fork { watch_layers([(root.clone(), true)], over, starting, pending, orders, { _ => }) }
-            missing = orders.recv_timeout(5_000_000_000) is .Ok(.News) && pending.swap(false, .AcqRel)
+            let watching = fork { watch_layers([(root.clone(), true)], over, starting, pending, orders, { => all_watched.store(true, .Release) }, { _ => }) }
+            // Whoever is woken looks at everything once, so he has to be told before.
+            missing = orders.recv_timeout(5_000_000_000) is .Ok(.News) && all_watched.load(.Acquire) && pending.swap(false, .AcqRel)
             let made = try std.sys.Fs.make_dir_all("$root/common")
             back = made.is_ok() && orders.recv_timeout(5_000_000_000) is .Ok(.News) && pending.swap(false, .AcqRel)
             let saved = try std.sys.Fs.write("$root/common/ideas.txt", b"ideas = { }")
@@ -482,7 +483,7 @@ test "sixty folders of mods are watched by as few tasks as one, and each of them
         let (starting, pending) = (std.sync.Atomic.new(folders.len()), std.sync.Atomic.new(false))
         let before = std.rt.blocking_counts()
         let (are_begun, beside_pool, heard): (bool, u64, Vec<str>) = (false, 0, [])
-        sys.called.beside({ => watch_layers(folders, over, starting, pending, orders) { own => let _ = changed.send(own.0.clone()) } }) { =>
+        sys.called.beside({ => watch_layers(folders, over, starting, pending, orders, { => }) { own => let _ = changed.send(own.0.clone()) } }) { =>
             are_begun = orders.recv_timeout(20_000_000_000) is .Ok(.News)
             let now = std.rt.blocking_counts()
             beside_pool = now.0 - before.0
@@ -532,61 +533,124 @@ priv fn put_in_one_step(beside: str, path: str, text: str) needs { std.sys.Fs } 
     std.sys.Fs.write(beside, std.bytes.of_str(text))?
     std.sys.Fs.rename(beside, path)?
 }
+/// Somebody watches these folders of a mount and never says a word, and the same where the next mount is listened for before it is made: no other watcher comes to any of them.
+priv fn say_nothing(ears: sys.heard.Ears, folders: Vec<(str, bool)>, identity: record.identity.Identity, places: content.layers.ResolveOptions) needs { content.Reading } {
+    let all = folders.clone()
+    for one in content.layers.folders_before(campaign.content.mounted_as(identity), places) { all.push(one.clone()) }
+    for (folder, below) in all { if ears.place_for(folder, below) is .Some(place) { let _ = ears.opened(place, sys.heard.folder_at(folder), 0) } }
+}
 test "n140: an idle campaign hears a Workshop edit and restoration and tells the map which mod changed" {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, window.changes.Callbacks } {
-        let folder = std.r#test.TempDir.with_prefix("battleplan-watch-mod")?
+        for is_late in [false, true] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-watch-mod")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = sys.files.canonical(folder.path())?.replace("\\", "/")
+            let (identity, bytes, places) = a_made_game(root)?
+            identity.verification = .Verified { launcher: identity.roster(), memory: identity.roster() }
+            let path = "$root/r.battleplan"
+            cmp_record(path, identity, bytes)?
+            let edited = mounted_for_map(identity, bytes, places)?
+            errdefer { let _ = edited.close() }
+            let restored = mounted_for_map(identity, bytes, places)?
+            let ask = an_opening(path)
+            // With a map in front the keeper goes to sleep instead of checking files as part of reading ahead.
+            ask.has_map = true
+            ask.places = content.layers.ResolveOptions { compares_later: false, ..places.clone() }
+            let (inbox, host, findings) = (Inbox.new(), app.simulator.host.Host.new(), campaign.open.SessionFindings.nothing())
+            let (store, artwork) = (shade.Store.open(.None), shade.Artwork.open(.None))
+            let shades = Shades { store, artwork }
+            // Watchers that never say a word stand for those whose thread comes too late: the keeper has heard of the edit by himself, and nobody may tell him that all is quiet.
+            if is_late { say_nothing(inbox.walks.ears, edited.folders(), identity, places) }
+            let heard = Heard.nothing()
+            let (started, wrote, put_back) = (false, false, false)
+            {
+                scope {
+                    let tending = fork { tend_campaign(ask, shades, findings, host, inbox) }
+                    heard.hear(inbox, 2_000, { so_far => !so_far.reached.is_empty() && !so_far.found.is_empty() && so_far.contents > 1 })
+                    started = heard.found.len() == 1 && heard.changed.is_empty()
+                    let mod_file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+                    wrote = (try put_in_one_step("$root/edit.txt", mod_file, "ideas = { b = 222 }")).is_ok()
+                    heard.hear(inbox, 1_000, { so_far => so_far.found.len() >= 2 && so_far.contents >= 4 })
+                    put_back = (try put_in_one_step("$root/edit.txt", mod_file, "ideas = { b = 1 }")).is_ok()
+                    if heard.found.len() >= 2 { heard.hear(inbox, 1_000, { so_far => so_far.found.len() >= 3 }) }
+                    for one in move std.mem.replace(mut heard.reached, Vec.new_linear()) { one.stop() }
+                    tending.join_ok()
+                }
+            }
+            let Heard { reached, found, changed, notices, .. } = move heard
+            for one in move reached { one.stop() }
+            artwork.close()
+            store.close()
+            host.close()
+            findings.close()
+            inbox.close()
+            let named = found.len() >= 2 && edited.hear(found[1]) && told_on_map(edited) == (true, false)
+            let clear = found.len() >= 3 && restored.hear(found[2]) && told_on_map(restored) == (false, false)
+            let updates: Vec<(u64, bool)> = []
+            for (previous, check) in notices {
+                if restored.hear_mod(check) { updates.push((previous, told_on_map(restored).0)) }
+            }
+            let _ = edited.close()
+            let _ = restored.close()
+            assert started && wrote && put_back
+            // Each alert reached the map before its previous installation was taken down.
+            assert updates.contains((0, true)) && updates.contains((1, false))
+            assert changed == [true, true]
+            assert named && clear
+        }
+    }
+}
+
+test "a mod's edit and restoration are heard as well while only the pictures of its files are admitted, and the watchers of the mount come too late" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, window.changes.Callbacks } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-watch-pictures")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let root = folder.path().replace("\\", "/")
+        let root = sys.files.canonical(folder.path())?.replace("\\", "/")
         let (identity, bytes, places) = a_made_game(root)?
-        identity.verification = .Verified { launcher: identity.roster(), memory: identity.roster() }
+        identity.verification = .Unverified { reason: "new session", launcher: identity.roster(), memory: identity.roster() }
         let path = "$root/r.battleplan"
         cmp_record(path, identity, bytes)?
-        let edited = mounted_for_map(identity, bytes, places)?
-        errdefer { let _ = edited.close() }
-        let restored = mounted_for_map(identity, bytes, places)?
+        let mount = mounted_for_map(identity, bytes, places)?
+        let folders = mount.folders()
+        let _ = mount.close()
         let ask = an_opening(path)
-        // With a map in front the keeper goes to sleep instead of checking files as part of reading ahead.
         ask.has_map = true
         ask.places = content.layers.ResolveOptions { compares_later: false, ..places.clone() }
         let (inbox, host, findings) = (Inbox.new(), app.simulator.host.Host.new(), campaign.open.SessionFindings.nothing())
         let (store, artwork) = (shade.Store.open(.None), shade.Artwork.open(.None))
         let shades = Shades { store, artwork }
+        // See the case above.
+        say_nothing(inbox.walks.ears, folders, identity, places)
         let heard = Heard.nothing()
-        let (started, wrote, put_back) = (false, false, false)
-        {
-            scope {
-                let tending = fork { tend_campaign(ask, shades, findings, host, inbox) }
-                heard.hear(inbox, 2_000, { so_far => !so_far.reached.is_empty() && !so_far.found.is_empty() && so_far.contents > 1 })
-                started = heard.found.len() == 1 && heard.changed.is_empty()
-                let mod_file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
-                wrote = (try put_in_one_step("$root/edit.txt", mod_file, "ideas = { b = 222 }")).is_ok()
-                heard.hear(inbox, 1_000, { so_far => so_far.found.len() >= 2 && so_far.contents >= 4 })
-                put_back = (try put_in_one_step("$root/edit.txt", mod_file, "ideas = { b = 1 }")).is_ok()
-                if heard.found.len() >= 2 { heard.hear(inbox, 1_000, { so_far => so_far.found.len() >= 3 }) }
-                for one in move std.mem.replace(mut heard.reached, Vec.new_linear()) { one.stop() }
-                tending.join_ok()
-            }
+        let (is_quiet, is_edited, is_restored) = (false, false, false)
+        scope {
+            let tending = fork { tend_campaign(ask, shades, findings, host, inbox) }
+            heard.hear(inbox, 2_000, { so_far => !so_far.reached.is_empty() && so_far.contents > 1 })
+            // Until the keeper's own watchers stand and he has looked at everything once.
+            heard.hear(inbox, 200, { _ => false })
+            is_quiet = heard.contents > 1 && heard.changed.is_empty()
+            let mod_file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+            let edited = try put_in_one_step("$root/edit.txt", mod_file, "ideas = { b = 222 }")
+            heard.hear(inbox, 1_000, { so_far => so_far.changed.len() >= 1 })
+            is_edited = edited.is_ok() && heard.changed.len() >= 1
+            heard.hear(inbox, 200, { _ => false })
+            let before = heard.changed.len()
+            let restored = try put_in_one_step("$root/edit.txt", mod_file, "ideas = { b = 1 }")
+            heard.hear(inbox, 1_000, { so_far => so_far.changed.len() > before })
+            is_restored = restored.is_ok() && heard.changed.len() > before
+            for one in move std.mem.replace(mut heard.reached, Vec.new_linear()) { one.stop() }
+            tending.join_ok()
         }
-        let Heard { reached, found, changed, notices, .. } = move heard
+        let Heard { reached, .. } = move heard
         for one in move reached { one.stop() }
         artwork.close()
         store.close()
         host.close()
         findings.close()
         inbox.close()
-        let named = found.len() >= 2 && edited.hear(found[1]) && told_on_map(edited) == (true, false)
-        let clear = found.len() >= 3 && restored.hear(found[2]) && told_on_map(restored) == (false, false)
-        let updates: Vec<(u64, bool)> = []
-        for (previous, check) in notices {
-            if restored.hear_mod(check) { updates.push((previous, told_on_map(restored).0)) }
-        }
-        let _ = edited.close()
-        let _ = restored.close()
-        assert started && wrote && put_back
-        // Each alert reached the map before its previous installation was taken down.
-        assert updates.contains((0, true)) && updates.contains((1, false))
-        assert changed == [true, true]
-        assert named && clear
+        assert is_quiet
+        assert is_edited
+        assert is_restored
     }
 }
 
