@@ -29,13 +29,20 @@ priv fn is_at_sea(all: std.BTreeMap<u32, content.map.ProvinceDefinition>, provin
 priv fn Content.area(own: Content, id: u32) -> Option<facts.rules.Area> fails { content.Refused } {
     let read: content.layers.Defined<Option<(Result<str, str>, Option<str>, Vec<u32>)>> = own.with_areas({ areas => .Ok(if areas.regions.regions.get_view(id) is .Some(area) { .Some((area.name_key.clone(), area.naval_terrain.clone(), area.provinces.clone())) } else { .None }) })?
     let .Some(area) = own.found_by(.Regions, "$id", move read)? else { return .None }
-    let (naval_terrain, provinces) = area.part({ one => (one.1.clone(), one.2.clone()) }).if_same(try own.check_name(.Regions, "$id"))?
-    for province in provinces { own.check_name(.ProvinceTerrain, "$province")? }
+    let name_key = own.called(.Regions, "$id", area.part({ one => one.0.clone() }))
+    // What the water is and which provinces lie there is never told of today's file for the campaign's.
+    let (naval_terrain, provinces) = match move (try area.part({ one => (one.1.clone(), one.2.clone()) }).if_same(try own.check_name(.Regions, "$id"))) {
+        .Ok(known) => (Result<Option<str>, str>.Ok(known.0.clone()), known.1.clone())
+        .Err(refused) => return .Some(facts.rules.Area { name_key, sea: .Err(refused.why.clone()), naval_terrain: .Err(refused.why) })
+    }
+    for province in provinces {
+        if (try own.check_name(.ProvinceTerrain, "$province")) is .Err(refused) { return .Some(facts.rules.Area { name_key, sea: .Err(refused.why.clone()), naval_terrain }) }
+    }
     let sea = told(match move (try own.ask(.Provinces) { piece => match piece {
         .Provinces(held) => .Ok(is_at_sea(held.view(), provinces))
         _ => .Err(piece.refusal())
     } }) { .Ok(is_sea) => .Ok((move is_sea).anyway(.EachAsked)), .Err(refused) => .Err(refused) })
-    .Some(facts.rules.Area { name_key: own.vouched(.Regions, "$id", area.part({ one => one.0.clone() })), sea, naval_terrain })
+    .Some(facts.rules.Area { name_key, sea, naval_terrain })
 }
 fn Content.is_region_empty(own: Content, id: u32) -> bool fails { content.Refused } {
     own.check_key(.Regions, "$id")?

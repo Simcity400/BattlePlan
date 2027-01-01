@@ -36,7 +36,8 @@ priv fn refused_by(layers: content.layers.Layers) -> Vec<(str, str)> needs { con
     let leaders = content.names.unit_leader.Leaders.load(layers, names, .None, { _ => .None })?
     let (scientists, _) = content.military.scientist_traits.read(layers, names)?
     let regions = content.map.regions.read(layers)?
-    regions.hold_names(layers.unsure(["map/strategicregions"]))
+    let unsure = layers.unsure(["map/strategicregions"])
+    regions.hold_back(unsure, unsure)
     // The recording has a switch for each of the region's own modifiers and no names.
     let own_modifiers = if regions.regions.get_view(7) is .Some(own) { why_not(try own.switched_on([1i16])) } else { "not there" }
     let waters = if regions.regions.get_view(7) is .Some(own) { why_not(try own.waters()) } else { "not there" }

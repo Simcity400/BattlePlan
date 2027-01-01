@@ -198,8 +198,9 @@ pub fn area_name(area: u32, kind: str) -> value.Value<value.Text> needs { facts.
     partial_text("$kind $area", why)
 }
 /// The least naval dominance that a kind of sea asks for, or that of the open sea where the area names none.
-pub fn naval_minimum(terrain: Option<str>) -> Result<i64, str> needs { facts.kit.Content } {
-    if terrain is .Some(name) {
+pub fn naval_minimum(terrain: Result<Option<str>, str>) -> Result<i64, str> needs { facts.kit.Content } {
+    if terrain is .Err(why) { return .Err(why.clone()) }
+    if terrain is .Ok(.Some(name)) {
         let own = facts.kit.Content.terrain_dominance(name)?
         if own is .Some(units) { return .Ok(units) }
     }

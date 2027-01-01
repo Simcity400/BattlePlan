@@ -384,9 +384,9 @@ fn claim(mut owners: std.BTreeMap<u32, Result<u32, str>>, province: u32, id: u32
     if owners.contains(province) { owners.insert(province, .Err("Province $province belongs to multiple content $kind")) } else { owners.insert(province, .Ok(id)) }
 }
 priv fn Given.read_areas(given: Given) -> Piece needs { Reading } {
-    let regions = match given.plain("strategic regions", try given.layers.recorded_only().kept("regions", "4", { stack => try content.map.regions.read(stack) })) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let regions = match given.plain("strategic regions", try given.layers.recorded_only().kept("regions", "5", { stack => try content.map.regions.read(stack) })) { .Ok(own) => own, .Err(why) => return .Refused(why) }
     // The map and the scripts get them too, and don't ask by themselves.
-    regions.hold_names(given.layers.unsure(["map/strategicregions"]))
+    regions.hold_back(given.layers.unsure(["map/strategicregions"]), given.layers.unsure_names(["map/strategicregions"]))
     let of_province: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()
     regions.regions.for_each { id, own => for province in own.native_provinces({ _ => true }) { claim(mut of_province, province, id, "strategic regions") } }
     .Regions(Box.new(Areas { regions, of_province }))

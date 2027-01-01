@@ -66,13 +66,14 @@ test "of a region or a province that an update changed nobody hears whether it i
                     assert area is .Ok(.Some(sea)) && sea.sea == .Ok(true) && sea.name_key == .Ok("MADE_SEA")
                 }
                 "emptied" => {
-                    assert refuses(is_empty, "7-sea.txt") && refuses(area, "7-sea.txt")
+                    assert refuses(is_empty, "7-sea.txt")
+                    assert area is .Ok(.Some(sea)) && [sea.name_key is .Err(a) && a.contains("7-sea.txt"), sea.sea is .Err(b) && b.contains("7-sea.txt"), sea.naval_terrain is .Err(c) && c.contains("7-sea.txt")] == [true, true, true]
                     assert ground == .Ok(.Some("ocean"))
                 }
                 _ => {
                     // The region itself is the campaign's, but its only province is land today.
                     assert is_empty == .Ok(false)
-                    assert refuses(area, "definition.csv") && refuses(ground, "definition.csv")
+                    assert area is .Ok(.Some(sea)) && sea.name_key == .Ok("MADE_SEA") && sea.sea is .Err(why) && why.contains("definition.csv") && refuses(ground, "definition.csv")
                 }
             }
         }

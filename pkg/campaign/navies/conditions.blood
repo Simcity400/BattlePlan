@@ -94,7 +94,7 @@ priv fn terrain_of(held: Held, combat: u64, province: u32, area: Option<u32>) ->
     if drawn is .Some(_) { return drawn }
     if facts.kit.Content.province_terrain(province) is .Ok(.Some(kind)) { .Some(kind) } else { .None }
 }
-priv fn sea_of(area: Option<u32>) -> Option<str> needs { facts.kit.Content } { if facts.kit.Content.strategic_area(area?) is .Ok(.Some(own)) { own.naval_terrain.clone() } else { .None } }
+priv fn sea_of(area: Option<u32>) -> Option<str> needs { facts.kit.Content } { if facts.kit.Content.strategic_area(area?) is .Ok(.Some(own)) && own.naval_terrain is .Ok(.Some(name)) { .Some(name.clone()) } else { .None } }
 
 /// The conditions of a battle at the hour of the tables. The user's side is the one that attacked.
 fn conditions(held: Held, own: simulator.loadout.Content, centres: Centres, combat: u64, province: u32, mut notes: Notes) -> naval.setup.Conditions needs { facts.kit.Content } {
