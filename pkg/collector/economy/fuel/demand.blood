@@ -1,6 +1,7 @@
 /// Who asks for fuel: the divisions, fleets and air bases of every country, and the armies that its divisions belong to, up to the last army group (Rust: `collector-economy/src/fuel_demand.rs`).
 ///
-/// **Each country is a piece of its own,** the fleets are one, and so is the chain of command. In an ordinary hour the pass names those that differ, and only these are read. `told.blood` says whose rows that may change.
+/// **Each division and each air base is a piece of its own,** the lists of a country that name them are one, the fleets are one, and so is the chain of command. In an ordinary hour the pass names those that differ, and only these are read: one number in one division
+/// costs that division and not its country. `told.blood` puts the countries together again once the gate is open, and says whose rows may have changed.
 ///
 /// **What is kept as in Rust:** the wings over a region share the sums of its weather.
 namespace collector.economy.fuel
@@ -10,16 +11,22 @@ namespace collector.economy.fuel
 priv enum Part { Countries(u32, u32), Navy, Chain }
 priv struct Errand { game: u64, part: Part }
 enum Captured {
-    Country(Result<engine.fuel.FuelDemandCountries, engine.memory.Refused>)
+    /// `.None`: at this place of the game's list there is no country.
+    Roster(Result<Option<engine.fuel.FuelDemandRoster>, engine.memory.Refused>)
+    /// A division or an air base.
+    Part(Result<engine.fuel.FuelDemandCountries, engine.memory.Refused>)
     Navy(Result<engine.fuel.FuelDemandNavy, engine.memory.Refused>)
     Chain(Result<engine.fuel.FuelDemandTopology, engine.memory.Refused>)
 }
-/// A piece as it was read, with all that it goes by. The workers read their own memory, so each brings back its own log.
-priv struct One { key: u64, captured: Captured, withheld: collector.memory.Withheld, reads: collector.raw.Log }
+/// Of which country something is a part, and where it lies: a division, or a base in one of the two lists.
+@derive(Copy)
+struct Whose { slot: u32, pointer: u64, is_site: bool }
+/// A piece as it was read, with all that it goes by. `whose`: nothing for lists, fleets and the chain. The workers read their own memory, so each brings back its own log.
+priv struct One { key: u64, whose: Whose, captured: Captured, withheld: collector.memory.Withheld, reads: collector.raw.Log }
 
 /// The fleets and the chain of command are lists with one or no element, for who looks into an option copies all that is in it.
 struct Asked {
-    /// By the places of the game's list, from the first one on.
+    /// By the places of the game's list, from the first one on. Put together behind the gate (`Demand.join_parts`).
     countries: Vec<engine.fuel.FuelDemandCountries>
     navy: Vec<engine.fuel.FuelDemandNavy>
     /// Without it the countries stand without their armies, and say why.
@@ -30,7 +37,10 @@ struct Asked {
 }
 fn Asked.nothing() -> Asked { Asked { countries: [], navy: [], topology: [], group_why: .None, why: .None } }
 
-/// The keys of the picture: a country has its place in the game's list, and no list is so long.
+/// The keys of the picture: the lists of a country have its place in the game's list, and no list is so long. A division or a base has its address, with the place of its country above it.
+priv const ADDRESS_BITS: u64 = 47
+const NOBODY: Whose = Whose { slot: 0, pointer: 0, is_site: false }
+fn Whose.key(whose: Whose) -> u64 { whose.slot.to_u64() << ADDRESS_BITS | whose.pointer & ((1 << ADDRESS_BITS) - 1) }
 const NAVY: u64 = 1 << 32
 const CHAIN: u64 = NAVY + 1
 /// When all are read, the countries are split into so many jobs.
@@ -39,18 +49,32 @@ struct Demand {
     picture: collector.raw.Picture
     /// How long the game's list of countries was.
     priv count: u32
+    /// By the places of the game's list, from the first one on.
+    rosters: Vec<Option<engine.fuel.FuelDemandRoster>>
+    /// What was read of each division and base, where it stands by its key, and the places that nobody has any more.
+    priv parts: Vec<Kept>
+    places: Map<u64, u64>
+    free: Vec<u64>
+    /// The countries, by their places in the game's list, of which something was read since they were put together.
+    priv apart: Set<u32>
     asked: Asked
     index: Index
     others: Others
     told: ToldDemand
 }
+priv struct Kept { whose: Whose, found: Result<engine.fuel.FuelDemandCountries, engine.memory.Refused> }
 /// Whose demand may be another one than when it was told last. It stays until that is told.
 struct Others { is_all: bool, countries: Set<u32> }
 fn Others.everybody() -> Others { Others { is_all: true, countries: Set.new() } }
 
-fn Demand.new() -> Demand { Demand { picture: collector.raw.Picture.new("FuelDemandParts"), count: 0, asked: Asked.nothing(), index: Index.nothing(), others: Others.everybody(), told: ToldDemand.new() } }
+fn Demand.new() -> Demand { Demand { picture: collector.raw.Picture.new("FuelDemandParts"), count: 0, rosters: [], parts: [], places: Map.new(), free: [], apart: Set.new(), asked: Asked.nothing(), index: Index.nothing(), others: Others.everybody(), told: ToldDemand.new() } }
 fn Demand.forget(mut demand: Demand) {
     demand.count = 0
+    demand.rosters.clear()
+    demand.parts.clear()
+    demand.places.clear()
+    demand.free.clear()
+    demand.apart.clear()
     demand.asked = Asked.nothing()
     demand.index = Index.nothing()
     demand.others = Others.everybody()
@@ -64,38 +88,47 @@ fn Demand.capture(mut demand: Demand, game: u64, mut withheld: collector.memory.
         return
     }
     if demand.count != reader.count() || demand.asked.why.is_some() { demand.forget() }
-    // Out of the way, so that they can change while the picture is asked.
-    let read: Vec<One> = []
-    let differing: Option<Vec<(u64, collector.raw.Seen)>> = if demand.count == 0 { .None } else {
-        demand.picture.again({ key, mut log =>
-            let one = read_one(game, key)
-            log.add(one.reads)
-            read.push(move one)
-        })
-    }
-    if differing.is_none() {
+    if demand.count == 0 || demand.picture.has_nothing_to_say() {
         demand.forget()
         demand.count = reader.count()
         demand.capture_all(game, mut withheld)
         return
     }
-    let others: Vec<(u64, Captured)> = []
-    for one in move read {
-        withheld.add(one.withheld)
-        others.push((one.key, move one.captured))
+    // The lists first, for they say which divisions and bases there are.
+    let lists: Vec<One> = []
+    let are_same = true
+    for slot in 1..demand.count { if demand.picture.piece(slot.to_u64(), { mut log => lists.push(read_noted(game, slot.to_u64(), NOBODY, mut log)) }) != .Same { are_same = false } }
+    for key in [NAVY, CHAIN] { let _ = demand.picture.piece(key, { mut log => lists.push(read_noted(game, key, NOBODY, mut log)) }) }
+    for one in move lists { demand.take_one(move one, mut withheld) }
+    if demand.asked.why.is_some() { return }
+    let read: Vec<One> = []
+    let (parts, places) = (std.mem.take(mut demand.parts), std.mem.take(mut demand.places))
+    let is_done = are_same && demand.picture.again({ key, mut log => if places.lookup(key) is .Some(place) { read.push(read_noted(game, key, parts[place].whose, mut log)) } }).is_some()
+    demand.parts = move parts
+    demand.places = move places
+    if !is_done {
+        // Somebody came or went: each is asked for, and who isn't asked for goes.
+        for slot in 1..demand.count { for whose in demand.parts_of(slot) { let _ = demand.picture.piece(whose.key(), { mut log => read.push(read_noted(game, whose.key(), whose, mut log)) }) } }
+        for key in demand.picture.gone() { if demand.places.remove(key) is .Some(place) { demand.free.push(place) } }
     }
-    demand.goes_on(move others)
+    for one in move read { demand.take_one(move one, mut withheld) }
 }
-/// Everything else is as it was.
-fn Demand.goes_on(mut demand: Demand, move others: Vec<(u64, Captured)>) {
-    if others.is_empty() { return }
-    let has_navy = others.any({ one => one.0 == NAVY })
-    for one in move others {
-        let (key, captured) = move one
-        demand.takes(key, move captured)
-    }
-    demand.index.puts_countries(demand.asked)
-    if has_navy { demand.index.puts_navy(demand.asked) }
+priv fn read_noted(game: u64, key: u64, whose: Whose, mut log: collector.raw.Log) -> One needs { engine.memory.Game } {
+    let one = read_one(game, key, whose)
+    log.add(one.reads)
+    one
+}
+priv fn Demand.take_one(mut demand: Demand, move one: One, mut withheld: collector.memory.Withheld) {
+    let One { key, whose, captured, withheld: own, .. } = move one
+    withheld.add(own)
+    demand.takes(key, whose, move captured)
+}
+/// Whose lists name whom.
+fn Demand.parts_of(demand: Demand, slot: u32) -> Vec<Whose> { if demand.rosters[slot.to_u64() - 1] is .Some(roster) { parts_in(roster, slot) } else { [] } }
+priv fn parts_in(roster: engine.fuel.FuelDemandRoster, slot: u32) -> Vec<Whose> {
+    let parts: Vec<Whose> = [Whose { slot, pointer, is_site: false } for pointer in roster.divisions]
+    for site in roster.sites { if site.pointer is .Ok(pointer) { parts.push(Whose { slot, pointer, is_site: true }) } }
+    parts
 }
 /// Nothing is known yet: all are read, by the crew if there is one.
 priv fn Demand.capture_all(mut demand: Demand, game: u64, mut withheld: collector.memory.Withheld) needs { collector.core.Reading, collector.workers.Crews } {
@@ -105,7 +138,6 @@ priv fn Demand.capture_all(mut demand: Demand, game: u64, mut withheld: collecto
         if collector.workers.Crew.Readers.map<Errand, Vec<One>>(collector.workers.Crews.fuel_part(), move errands) is .Some(done) { for all in move done { demand.adds(move all, mut withheld) } }
         else { demand.asked.why = .Some("fuel demand workers unavailable") }
     } else { for errand in move errands { demand.adds(read_part_of(move errand), mut withheld) } }
-    demand.index = demand.asked.index()
 }
 priv fn shares(count: u32, most: u32) -> Vec<Part> {
     let parts: Vec<Part> = []
@@ -129,47 +161,67 @@ priv fn read_part_of(move errand: Errand) -> Vec<One> needs { engine.memory.Game
     let read: Vec<One> = []
     match errand.part {
         .Countries(first, end) => for slot in first..end {
-            read.push(read_one(errand.game, slot.to_u64()))
-            if read[read.len() - 1].captured is .Country(.Err(_)) { break }
+            let lists = read_one(errand.game, slot.to_u64(), NOBODY)
+            let parts: Vec<Whose> = if lists.captured is .Roster(.Ok(.Some(roster))) { parts_in(roster, slot) } else { [] }
+            let is_refused = lists.captured is .Roster(.Err(_))
+            read.push(move lists)
+            if is_refused { break }
+            for whose in parts { read.push(read_one(errand.game, whose.key(), whose)) }
         }
-        .Navy => read.push(read_one(errand.game, NAVY))
-        .Chain => read.push(read_one(errand.game, CHAIN))
+        .Navy => read.push(read_one(errand.game, NAVY, NOBODY))
+        .Chain => read.push(read_one(errand.game, CHAIN, NOBODY))
     }
     read
 }
-priv fn read_one(game: u64, key: u64) -> One needs { engine.memory.Game } {
+priv fn read_one(game: u64, key: u64, whose: Whose) -> One needs { engine.memory.Game } {
     let withheld = collector.memory.Withheld.nothing()
     let (captured, reads) = provide { engine.memory.Memory.Noting() } {
-        let read = withheld.reading(.CountryFuel, { => capture_one(game, key) })
+        let read = withheld.reading(.CountryFuel, { => capture_one(game, key, whose) })
         (move read, collector.raw.Noted.taken())
     }
     // Whatever is refused is asked again in the next hour.
-    if captured is .Country(.Err(_)) | .Navy(.Err(_)) | .Chain(.Err(_)) { reads.fail_tables(1) }
-    One { key, captured: move captured, withheld: move withheld, reads: move reads }
+    if captured is .Roster(.Err(_)) | .Navy(.Err(_)) | .Chain(.Err(_)) { reads.fail_tables(1) }
+    One { key, whose, captured: move captured, withheld: move withheld, reads: move reads }
 }
-priv fn capture_one(game: u64, key: u64) -> Captured needs { engine.memory.Game } {
+priv fn capture_one(game: u64, key: u64, whose: Whose) -> Captured needs { engine.memory.Game } {
     if key == NAVY { return .Navy(try engine.fuel.FuelDemandNavy.capture(game)) }
     if key == CHAIN { return .Chain(try engine.fuel.FuelDemandTopology.capture(game)) }
-    .Country(try engine.fuel.FuelDemandCountries.capture_range(game, key.to_u32(), key.to_u32() + 1))
+    if whose.slot == 0 { return .Roster(try engine.fuel.FuelDemandRoster.read(game, key.to_u32())) }
+    .Part(if whose.is_site { try engine.fuel.FuelDemandCountries.of_site(game, whose.slot, whose.pointer) } else { try engine.fuel.FuelDemandCountries.of_division(whose.pointer) })
 }
 priv fn Demand.adds(mut demand: Demand, move all: Vec<One>, mut withheld: collector.memory.Withheld) needs { engine.memory.Memory } {
     for one in move all {
         withheld.add(one.withheld)
         let _ = demand.picture.piece(one.key) { mut log => log.add(one.reads) }
-        demand.takes(one.key, move one.captured)
+        demand.takes(one.key, one.whose, move one.captured)
     }
 }
-/// A country that couldn't be read at all leaves nobody's demand, and so do the fleets. Without the chain of command only the armies are missing.
-fn Demand.takes(mut demand: Demand, key: u64, move captured: Captured) {
+/// Lists that couldn't be read at all leave nobody's demand, and so do the fleets. Without the chain of command only the armies are missing.
+fn Demand.takes(mut demand: Demand, key: u64, whose: Whose, move captured: Captured) {
     match move captured {
-        .Country(.Ok(own)) => {
-            for one in own.countries { let _ = demand.others.countries.insert(one.country) }
-            let place = key - 1
-            if place < demand.asked.countries.len() { demand.asked.countries[place] = move own } else { demand.asked.countries.push(move own) }
+        .Roster(.Ok(roster)) => {
+            let _ = demand.apart.insert(key.to_u32())
+            // One before it may have been refused: then it has no list, and each other one still stands at its own place.
+            while demand.rosters.len() < key { demand.rosters.push(.None) }
+            demand.rosters[key - 1] = move roster
+        }
+        .Part(found) => {
+            let _ = demand.apart.insert(whose.slot)
+            let kept = Kept { whose, found: move found }
+            if demand.places.lookup(key) is .Some(place) { demand.parts[place] = move kept } else {
+                let place = demand.parts.len()
+                if demand.free.is_empty() { demand.parts.push(move kept) } else {
+                    place = demand.free[demand.free.len() - 1]
+                    demand.free.truncate(demand.free.len() - 1)
+                    demand.parts[place] = move kept
+                }
+                let _ = demand.places.insert(key, place)
+            }
         }
         .Navy(.Ok(navy)) => {
             if demand.asked.navy.is_empty() { demand.others.is_all = true } else { demand.asked.push_other_sailors(demand.index, navy, mut demand.others) }
             demand.asked.navy = [move navy]
+            demand.index.puts_navy(demand.asked)
         }
         .Chain(.Ok(chain)) => {
             demand.others.is_all = true
@@ -183,12 +235,33 @@ fn Demand.takes(mut demand: Demand, key: u64, move captured: Captured) {
             demand.asked.group_why = .Some(refused.why.clone())
             demand.index.puts_chain(demand.asked)
         }
-        .Country(.Err(refused)) | .Navy(.Err(refused)) => {
+        .Roster(.Err(refused)) | .Navy(.Err(refused)) => {
             demand.others.is_all = true
             if demand.asked.why.is_none() { demand.asked.why = .Some(refused.why.clone()) }
         }
     }
 }
+/// Once the gate is open: puts those countries together of which something was read, and names them.
+fn Demand.join_parts(mut demand: Demand) {
+    // Where something was refused nobody's demand is known, and not every division that a list names was read. The next hour reads all of it.
+    if demand.apart.is_empty() || demand.asked.why.is_some() { return }
+    while demand.asked.countries.len() < demand.rosters.len() { demand.asked.countries.push(engine.fuel.FuelDemandCountries.nobody()) }
+    for at in 0..demand.rosters.len() {
+        if !demand.apart.contains(at.to_u32() + 1) { continue }
+        let own = demand.joined(at)
+        for one in own.countries { let _ = demand.others.countries.insert(one.country) }
+        demand.asked.countries[at] = move own
+    }
+    demand.apart.clear()
+    demand.index.puts_countries(demand.asked)
+}
+priv fn Demand.joined(demand: Demand, at: u64) -> engine.fuel.FuelDemandCountries {
+    let .Some(roster) = demand.rosters[at] else { return engine.fuel.FuelDemandCountries.nobody() }
+    let slot = at.to_u32() + 1
+    engine.fuel.FuelDemandCountries.join(roster, { pointer, is_site => demand.found(Whose { slot, pointer, is_site }) })
+}
+/// Whoever a list names was read with it.
+priv fn Demand.found(demand: Demand, whose: Whose) -> view Result<engine.fuel.FuelDemandCountries, engine.memory.Refused> from { demand } { demand.parts[demand.places.lookup(whose.key()) ?? std.u64.MAX].found }
 /// Names the countries whose fleets ask otherwise than those that are known. `index` is still theirs.
 priv fn Asked.push_other_sailors(asked: Asked, index: Index, now: engine.fuel.FuelDemandNavy, mut others: Others) {
     let before: view engine.fuel.FuelDemandNavy = asked.navy[0]

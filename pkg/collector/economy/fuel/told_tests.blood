@@ -20,6 +20,21 @@ priv fn country(place: u64, mut dice: Dice) -> engine.fuel.FuelDemandCountries n
     own.countries = [engine.fuel.FuelDemandCountry { slot: place.to_u32() + 1, country: NUMBERS[place], instance: .Some(place.to_u32()), divisions: span(0, count), army_reason: .None, sites: span(0, 0), air_reason: .None }]
     own
 }
+/// The demand gets a country as the pieces that the game's lists name: one for the lists and one for each division. Those that it had there before go.
+priv fn Demand.gets(mut demand: Demand, place: u64, own: engine.fuel.FuelDemandCountries) {
+    let slot = place.to_u32() + 1
+    if place < demand.rosters.len() { for whose in demand.parts_of(slot) { if demand.places.remove(whose.key()) is .Some(at) { demand.free.push(at) } } }
+    let country = own.countries[0]
+    let roster = engine.fuel.FuelDemandRoster { slot, country: country.country, instance: country.instance, divisions: [0x9000 - one.reference * 16 for one in own.divisions] }
+    demand.takes(slot.to_u64(), NOBODY, .Roster(.Ok(.Some(roster))))
+    for one in own.divisions {
+        let part = engine.fuel.FuelDemandCountries.nobody()
+        part.names = own.names.clone()
+        part.divisions = [engine.fuel.FuelDemandDivision { country: 0, ordinal: 0, ..one.clone() }]
+        let whose = Whose { slot, pointer: 0x9000 - one.reference * 16, is_site: false }
+        demand.takes(whose.key(), whose, .Part(.Ok(part)))
+    }
+}
 /// Fleets of two of the countries. The name of the first may be longer, and then all others lie elsewhere.
 priv fn sailors(mut dice: Dice) -> engine.fuel.FuelDemandNavy {
     let long = dice.below(2)
@@ -50,20 +65,17 @@ test "what is told of the countries that ask otherwise makes the table of all" {
     provide { engine.memory.Memory.Recorded(world(0).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let dice = Dice { seed: 11 }
         let (demand, held) = (Demand.new(), collector.projection.Rows.new<record.tables.domains.economy.FuelDemandPartRow>())
-        for place in 0u64..4 { demand.takes(place + 1, .Country(.Ok(country(place, mut dice)?))) }
-        demand.takes(NAVY, .Navy(.Ok(sailors(mut dice))))
-        demand.takes(CHAIN, .Chain(.Ok(armies(mut dice))))
-        demand.index = demand.asked.index()
+        for place in 0u64..4 { demand.gets(place, country(place, mut dice)?) }
+        demand.takes(NAVY, NOBODY, .Navy(.Ok(sailors(mut dice))))
+        demand.takes(CHAIN, NOBODY, .Chain(.Ok(armies(mut dice))))
         let stretch = collector.projection.Stretch.from_hour(1, 0)
         let table: Map<uint.U128, record.tables.domains.economy.FuelDemandPartRow> = Map.new()
         let (parts, wholes, spared): (u64, u64, u64) = (0, 0, 0)
         let lives: [u32; 4] = [0, 1, 2, 3]
         for hour in 0i32..500 {
-            let others: Vec<(u64, Captured)> = []
-            for place in 0u64..4 { if dice.below(5) == 0 { others.push((place + 1, .Country(.Ok(country(place, mut dice)?)))) } }
-            if dice.below(4) == 0 { others.push((NAVY, .Navy(.Ok(sailors(mut dice))))) }
-            if dice.below(12) == 0 { others.push((CHAIN, .Chain(.Ok(armies(mut dice))))) }
-            demand.goes_on(move others)
+            for place in 0u64..4 { if dice.below(5) == 0 { demand.gets(place, country(place, mut dice)?) } }
+            if dice.below(4) == 0 { demand.takes(NAVY, NOBODY, .Navy(.Ok(sailors(mut dice)))) }
+            if dice.below(12) == 0 { demand.takes(CHAIN, NOBODY, .Chain(.Ok(armies(mut dice)))) }
             if dice.below(15) == 0 { lives[dice.below(4)] += 10 }
             // One that the demand doesn't know has a stock, and one that it knows has none.
             let stocks: Vec<engine.fuel.CountryFuelStatusRow> = [stock(NUMBERS[place], lives[place]) for place in 0u64..4]
@@ -96,5 +108,27 @@ test "what is told of the countries that ask otherwise makes the table of all" {
         }
         // Both ways were gone, and most countries were left alone.
         assert parts > 200 && wholes > 20 && spared > parts
+    }
+}
+
+test "behind lists that can't be read nobody's demand is told, whoever read the others, and nothing breaks off" {
+    provide { engine.memory.Memory.Recorded(world(0).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let roster = engine.fuel.FuelDemandRoster { slot: 2, country: NUMBERS[1], instance: .Some(1), divisions: [0x9000] }
+        let whose = Whose { slot: 2, pointer: 0x9000, is_site: false }
+        let stocks: Vec<engine.fuel.CountryFuelStatusRow> = [stock(NUMBERS[0], 0), stock(NUMBERS[1], 1)]
+        // Another share of the countries read those behind the refused one; or an ordinary hour, in which the division that came is not read any more.
+        for is_first in [true, false] {
+            let demand = Demand.new()
+            if !is_first {
+                demand.gets(0, country(0, mut Dice { seed: 3 })?)
+                let _ = demand.lay(stocks, true)
+            }
+            demand.takes(1, NOBODY, .Roster(.Err(engine.memory.Refused { why: "torn" })))
+            demand.takes(2, NOBODY, .Roster(.Ok(.Some(roster.clone()))))
+            if is_first { demand.takes(whose.key(), whose, .Part(.Err(engine.memory.Refused { why: "torn" }))) }
+            assert demand.rosters.len() == 2 && demand.rosters[1] is .Some(own) && own == roster
+            let _ = demand.lay(stocks, true)
+            for one in stocks { assert demand.rest_of(one.country).reason == std.bytes.of_str("torn") }
+        }
     }
 }

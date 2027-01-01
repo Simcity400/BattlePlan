@@ -503,6 +503,9 @@ priv fn based() -> engine.naval.Made {
     made.references([(FAMOUS_NAME, FAMOUS), (ESCORT_NAME, ESCORT + engine.parts.AirWing.SECONDARY.offset), (FIELD_NAME, FIELD), (RAIDER_NAME, RAIDER + engine.parts.AirWing.SECONDARY.offset)])
     made
 }
+priv fn captured_at(made: engine.naval.Made, slot: u32) -> FuelDemandCountries fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { FuelDemandCountries.capture(engine.naval.MADE_GAME, [slot])? }
+}
 priv fn captured(made: engine.naval.Made) -> FuelDemandCountries fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { FuelDemandCountries.capture(engine.naval.MADE_GAME, [2, 1])? }
 }
@@ -513,6 +516,32 @@ test "a country's wings are found at its bases, and a base that is none costs on
     assert found.sites[0] == FuelDemandSite { list: 1, ordinal: 0, base: FIELD_NAME, container_owner: .Some(2), capacity: .Some(90_000), demilitarized: .Some(0), wings: engine.memory.Span { start: 0, length: 1 }, reason: .None }
     assert found.sites[1].reason == .Some("fuel demand object identity mismatch") && found.sites[1].wings == engine.memory.Span { start: 1, length: 0 }
     assert found.wings.len() == 1 && found.wings[0].reference == RAIDER_NAME && found.wings[0].owner == .Ok((2, 2)) && found.wings[0].context == .Some(0) && found.names == std.bytes.of_str("Raiders")
+}
+/// A country read piece by piece and put together, as the collector does it.
+priv fn put_together(made: engine.naval.Made, slot: u32) -> FuelDemandCountries fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+        let .Some(roster) = FuelDemandRoster.read(engine.naval.MADE_GAME, slot)? else { return FuelDemandCountries.nobody() }
+        let read: Vec<((u64, bool), Result<FuelDemandCountries, engine.memory.Refused>)> = [((pointer, false), try FuelDemandCountries.of_division(pointer)) for pointer in roster.divisions]
+        for site in roster.sites { if site.pointer is .Ok(pointer) { read.push(((pointer, true), try FuelDemandCountries.of_site(engine.naval.MADE_GAME, slot, pointer))) } }
+        FuelDemandCountries.join(roster, { pointer, is_site => read[read.find_index({ one => one.0 == (pointer, is_site) }) ?? 0].1 })
+    }
+}
+priv fn is_like(a: FuelDemandCountries, b: FuelDemandCountries) -> bool { a.countries == b.countries && a.divisions == b.divisions && a.sites == b.sites && a.wings == b.wings && a.contexts == b.contexts && a.names == b.names }
+test "a country put together from its pieces is the one that is read at once, also when some of it can't be read" {
+    let differ: u64 = 0
+    for list in [2u32, 4] {
+        let made = based()
+        // The same base twice, and one that lies nowhere: a wing's region stands once.
+        if list == 4 { made.longs(FIELD + 0x2000 + engine.world.StrategicAir.SECOND_AIR_SITES, FIELD + 0x2200, [FIELD, 0, FIELD, 0x7777_0000]) }
+        for slot in [1u32, 2] { assert is_like(put_together(made, slot)?, captured_at(made, slot)?) }
+        assert captured_at(made, 2)?.contexts.len() == 1 && captured_at(made, 2)?.wings.len() == list.to_u64() / 2
+        let _ = made.tear { torn => for slot in [1u32, 2] {
+            let (whole, pieces) = (try captured_at(torn, slot), try put_together(torn, slot))
+            let is_same = match whole { .Ok(a) => pieces is .Ok(b) && is_like(a, b), .Err(_) => pieces is .Err(_) }
+            if !is_same { differ += 1 }
+        } }
+    }
+    assert differ == 0
 }
 test "a list of bases that ends before its count is told, and not filled up" {
     let made = based()
