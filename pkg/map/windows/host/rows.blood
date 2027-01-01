@@ -353,6 +353,8 @@ struct KeptList {
     uniform: Option<([i32; 2], u64)>
     sizes: Vec<[i32; 2]>
     position: f32
+    /// Where its rows stand (`map.gui.files.resting`).
+    rest: f32
     range: f32
     step: f32
     is_vertical: bool
@@ -393,10 +395,15 @@ priv fn Form.list_in(mut form: Form, given: map.gui.files.Given<map.gui.sprites.
     form.list_at += 1
     form.now.extras.push(.List(own))
     if own < form.lists.len() && form.lists[own].stands(spot, holder, uniform, sizes, position) { return form.lists[own].seen.clone() }
-    let current: Option<f32> = if position > 0.0f32 { .Some(position) } else { .None }
+    let rest = position
+    if is_smooth {
+        let from = if own < form.lists.len() && form.lists[own].spot == spot { form.lists[own].rest } else { 0.0f32 }
+        rest = map.gui.files.resting(from, position)
+    }
+    let current: Option<map.gui.files.Scrolled> = if position > 0.0f32 { .Some(map.gui.files.Scrolled { value: position, rows: rest }) } else { .None }
     let (first, last): (u64, u64) = (0, count)
     if uniform is .Some(same) {
-        let seen = seen_range(is_smooth, is_vertical, fields, same.0, count, position)
+        let seen = seen_range(is_smooth, is_vertical, fields, same.0, count, rest)
         first = seen.0
         last = seen.1
     }
@@ -410,7 +417,7 @@ priv fn Form.list_in(mut form: Form, given: map.gui.files.Given<map.gui.sprites.
             []
         }
         .Ok(rows) => {
-            let kept = KeptList { spot, holder, uniform, sizes: if sizes is .Each(all) { all.to_vec() } else { [] }, position, range, step: list_step(is_smooth, is_vertical, sizes), is_vertical, rows, bounds: [0, 0, 0, 0], seen: [] }
+            let kept = KeptList { spot, holder, uniform, sizes: if sizes is .Each(all) { all.to_vec() } else { [] }, position, rest, range, step: list_step(is_smooth, is_vertical, sizes), is_vertical, rows, bounds: [0, 0, 0, 0], seen: [] }
             kept.find_seen(first, sizes)
             let seen = kept.seen.clone()
             if own < form.lists.len() { form.lists[own] = move kept } else { form.lists.push(move kept) }
