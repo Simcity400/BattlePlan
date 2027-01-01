@@ -2957,9 +2957,9 @@ test "a room that goes from one memory to the one that takes its place tells of 
         let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
         defer on.close()
         on.hold_epochs()
-        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, from_a_thousand(record.file.RunHour { run: 1, hour: 1_200 }))
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_200 }, read_from: 1_000 })
         fill_all(mut held, on)
-        for (from, to) in [((1u32, 1_050i32), (3u32, 1_400i32)), ((3, 1_050), (1, 1_400)), ((1, 1_050), (1, 1_700)), ((3, 1_500), (3, 1_900))] {
+        for (from, to) in [((1u32, 9_000i32), (3u32, 10_200i32)), ((3, 10_150), (1, 5_000)), ((2, 8_700), (1, 9_000)), ((1, 1_050), (1, 5_000)), ((3, 10_120), (3, 10_300))] {
             // Whole, and while only some of their columns have come: these lie in the order in which they came.
             for most in [5_000u64, 2, 3, 5, 9] {
                 let (here, there) = (record.file.RunHour { run: from.0, hour: from.1 }, record.file.RunHour { run: to.0, hour: to.1 })
@@ -2971,6 +2971,7 @@ test "a room that goes from one memory to the one that takes its place tells of 
                 // Twice in the first, so that it stands somewhere in the changes, and three times in the other.
                 let guest = Guest { room: map.hour.Pair.of(one.history, held.all), reads: [], since: .None, cells: 0, rows: 0 }
                 for hour in [here.hour, here.hour + 7] { guest.look_in(on, one, held.all, record.file.RunHour { run: here.run, hour })? }
+                assert most < 5_000 || guest.cells > 0 && guest.rows > 0
                 guest.since = .None
                 guest.cells = 0
                 guest.rows = 0
@@ -2995,7 +2996,9 @@ priv fn Guest.look_in(mut guest: Guest, on: record.file.Recording, held: Held, a
     let _ = guest.room.shown.follow(held.history)
     let _ = guest.room.spare.follow(held.history)
     let chosen = guest.room.shown.choose(all)
-    if !guest.room.go_held(on, held.history, from_a_thousand(at), chosen) { return }
+    let .Some(run) = on.run(at.run) else { return }
+    assert run.directory.first <= at.hour && at.hour <= run.directory.through
+    if !guest.room.go_held(on, held.history, map.hour.Moment { at, read_from: run.directory.first }, chosen) { return }
     // What stays with the file nobody has read yet.
     let told = map.hour.Wanted.nothing()
     for place in chosen.columns { if guest.room.shown.columns[place].is_read { told.add(guest.room.shown.columns[place].column) } }
@@ -3017,9 +3020,6 @@ priv fn Guest.look_in(mut guest: Guest, on: record.file.Recording, held: Held, a
     }
     guest.since = hour.rows_hour()
 }
-/// This hour, in a run that is read from its thousandth on.
-priv fn from_a_thousand(at: record.file.RunHour) -> map.hour.Moment { map.hour.Moment { at, read_from: 1_000 } }
-
 priv fn fill_some(mut held: Held, on: record.file.Recording, most: u64) needs { record.file.Reading, std.tasks.Tasks } {
     for _ in 0..most {
         let .Some(step) = held.next() else { return }
