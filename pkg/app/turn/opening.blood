@@ -658,15 +658,15 @@ fn Keeping.open(mut keeping: Keeping, ask: OpeningAsk, known: campaign.open.Know
     }
 }
 /// Has the folders watched in which the last mount of these files looked, before anybody looks there for the next one: what stays quiet from then on nobody has to look at again.
-fn watch_for(identity: content.layers.Identity, places: content.layers.ResolveOptions, inbox: Inbox) needs { content.Reading, window.changes.Callbacks, sys.threads.Native, std.sys.Clock } {
-    window.changes.listen_at(inbox.walks.ears, content.layers.folders_before(identity, places), WATCH_WAIT)
+fn watch_for(identity: content.layers.Identity, places: content.layers.ResolveOptions, inbox: Inbox, within: u64 = WATCH_WAIT) needs { content.Reading, window.changes.Callbacks, sys.threads.Native, std.sys.Clock } {
+    window.changes.listen_at(inbox.walks.ears, content.layers.folders_before(identity, places), within)
     inbox.walks.ears.settle()
 }
 /// The folders that are known only behind the mount, as at a first opening. What happened there meanwhile is looked for once.
-fn watch_rest(mount: content.layers.Mount, inbox: Inbox) needs { window.changes.Callbacks, sys.threads.Native, std.sys.Clock, std.sys.Fs } {
+fn watch_rest(mount: content.layers.Mount, inbox: Inbox, within: u64 = WATCH_WAIT) needs { window.changes.Callbacks, sys.threads.Native, std.sys.Clock, std.sys.Fs } {
     let more = mount.unheard()
     if more.is_empty() { return }
-    window.changes.listen_at(inbox.walks.ears, more, WATCH_WAIT)
+    window.changes.listen_at(inbox.walks.ears, more, within)
     mount.listen(inbox.walks.ears)
 }
 /// So long, in nanoseconds, a mount waits for the system to watch its folders. One that takes longer is looked at as if nobody watched.
