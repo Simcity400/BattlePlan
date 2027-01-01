@@ -347,6 +347,22 @@ test "whatever is done on a page that plays while its job is away, every widget 
             assert page.leaves[0].tiles[low].shown_hour == .Some(made_for)
             assert away.len() == 1 && page.leaves[0].fields[0].naming == 1
         }
+        // The clock stands although time plays, for a script that waits until all is there: behind a slow job the next one is sent for an hour ahead, and the one behind that for the hour that is shown.
+        {
+            let (page, ticket, away): (Page, u64, Vec<PlayJob>) = (Page.new(), 0, [])
+            page.show(whole, kit.cx())
+            assert go_on(mut page, track, opened, at, 3, mut ticket, mut away) == 3
+            page.leaves[0].fields[0].takes = 0.1
+            let now = Moment { position: 5_100.0, ..at }
+            for _ in 0..placements.len() + 3 {
+                turn_of(mut page, track, now, mut ticket, mut away)
+                bring(mut page, kinds, opened, now, mut away)
+            }
+            turn_of(mut page, track, now, mut ticket, mut away)
+            assert page.leaves[0].tiles[low].shown_hour == .Some(5_100) && page.leaves[0].tiles.all({ tile => tile.coming.len() <= 1 })
+            let _ = resting.read(track, opened, Moment.resting(5_100))
+            assert same_page(resting, page) && page.waiting() == resting.waiting()
+        }
         // A hand sets the clock on while the job is away: that says nothing of how long it took.
         {
             let (page, ticket, away): (Page, u64, Vec<PlayJob>) = (Page.new(), 0, [])
