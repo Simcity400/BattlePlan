@@ -130,25 +130,20 @@ priv fn Pass.drops_unshown(mut pass: Pass) needs { Comparing } {
         pass.shown[block] = 0
     }
 }
-pub fn Pass.runs(mut pass: Pass) needs { Comparing } { pass.runs_shared({ jobs => for job in jobs { do_share(job) } }) }
-/// The same for whoever has threads to help: `work` hands each of the numbers to `do_share` once, on whatever thread, and comes back when all are done.
-pub fn Pass.runs_shared(mut pass: Pass, work: ([u64]) -> ()) needs { Comparing } {
+/// One thread does it. Comparing is nothing but fetching memory, and all threads fetch from the same: seven made it only half as quick again (5.1 to 3.3 ms in an hour of June 1942), and each of them was at it all that time. A thread of the game that stands at the gate helps (`help`), for it has nothing else to do.
+pub fn Pass.runs(mut pass: Pass) needs { Comparing } { pass.runs_beside({ => }) }
+/// `beside`: what goes on once the comparison is open and before this thread begins with it.
+fn Pass.runs_beside(mut pass: Pass, beside: () -> ()) needs { Comparing } {
     assert pass.is_open
     pass.drops_unshown()
     if pass.has_compared {
-        let turns = Comparing.opens(pass.list)
-        if turns > 1 {
-            let jobs: [u64; 8] = [pass.list, NO_LIST, NO_LIST, NO_LIST, NO_LIST, NO_LIST, NO_LIST, NO_LIST]
-            let count = std.num.min(turns.to_u64(), 8)
-            work(jobs[..count])
-        } else { do_share(pass.list) }
+        let _ = Comparing.opens(pass.list)
+        beside()
+        Comparing.does(pass.list)
         pass.has_compared = Comparing.shuts(pass.list) != 0
     }
     pass.is_open = false
 }
-/// No list is there: whoever is given this helps with the one that is open.
-priv const NO_LIST: u64 = 0
-pub fn do_share(job: u64) needs { Comparing } { if job == NO_LIST { let _ = Comparing.help() } else { Comparing.does(job) } }
 /// Every picture once more. What found no memory in the pass is walked whole, and `Picture.cost` counts it.
 pub fn Pass.takes(mut pass: Pass, mut picture: Picture) needs { Comparing } {
     assert !pass.is_open && picture.is_lent
