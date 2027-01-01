@@ -132,11 +132,26 @@ fn LiveMap.input_job(mut own: LiveMap, asked: AskedFor, question: Question, move
 /// Who looks at the hour on the screen. None while the layers don't say so.
 fn LiveMap.seen(own: LiveMap, source: map.view.Source) -> Option<JobSeen> {
     let slot: view map.view.HourSlot = own.view_[0].slot
-    // A country or a fog that was chosen since the layers were made is not in them, and what is read with them would pass for an answer to the new choice.
-    let with: view Option<map.layers.run.MapOptions> = slot.layers.options
-    if with is .Some(options) && (options.country != own.choices.options.country || options.fog != own.choices.options.fog) { return .None }
-    let extent = own.window_size ?? map.gui.sprites.extent_of(own.view_[0].shape.size, own.ui_scale)
-    JobSeen.of(slot, source, extent, own.choices.card_style(), own.pictures)
+    if own.has_other_eyes() { return .None }
+    JobSeen.of(slot, source, own.extent_of_windows(), own.choices.card_style(), own.pictures)
+}
+/// A country or a fog that was chosen since the layers were made is not in them, and what is read with them would pass for an answer to the new choice.
+priv fn LiveMap.has_other_eyes(own: LiveMap) -> bool {
+    let with: view Option<map.layers.run.MapOptions> = own.view_[0].slot.layers.options
+    with is .Some(options) && (options.country != own.choices.options.country || options.fog != own.choices.options.fog)
+}
+priv fn LiveMap.extent_of_windows(own: LiveMap) -> [i32; 2] { own.window_size ?? map.gui.sprites.extent_of(own.view_[0].shape.size, own.ui_scale) }
+/// The same of an hour of which a hand that drags has only the ground: who looks is of the ground, and from that follows who shares his sight.
+fn LiveMap.seen_on_ground(own: LiveMap, source: map.view.Source) -> Option<JobSeen> {
+    let slot: view map.view.HourSlot = own.view_[0].slot
+    let hour = slot.hour(source.held.history)
+    if own.has_other_eyes() { return .None }
+    let .Some(layer) = slot.layers.slot(.Viewer) else { return .None }
+    if layer.refused || !layer.stands_at(hour) { return .None }
+    let viewer = map.layers.counters.Made.of(slot.layers, hour).viewer?
+    let vision = map.reads.Vision.of_friends(viewer, own.choices.options.fog)?
+    let moment = slot.pair.shown.moment()?
+    .Some(JobSeen { extent: own.extent_of_windows(), line: source.line.to_owned(), moment, viewer: viewer.to_owned(), vision, engagements: map.reads.Engagements.nothing(), style: own.choices.card_style(), pictures: own.pictures.clone(), knows_friends_alone: true })
 }
 /// Use the same viewer, visibility and engagements for a card prepared ahead
 /// as for one requested directly from the displayed layers.
@@ -402,6 +417,14 @@ fn LiveMap.ask_for_window(mut own: LiveMap, given: map.view.MapGiven, source: ma
         let ask = own.over[0].windows[slot].ask(own.choices.options.country, own.choices.options.fog, own.choices.counter_settings().nato)
         // An hour that was read stands, until the still map has more pictures than it had then.
         let .Some(with_tactics) = own.over[0].windows[slot].wants(screen, given.world, given.facts is .Some(_), !own.lacks_pictures(given)) else { continue }
+        if own.view_[0].has_ground_alone() {
+            if move ask is .Some(passing) && own.follows_hand(slot, screen.seek) && own.seen_on_ground(source) is .Some(seen) {
+                own.follows = .Some(Follows { slot, seek: screen.seek, in_vain: (if own.follows is .Some(last) && last.slot == slot && last.seek == screen.seek { last.in_vain } else { 0u64 }) + 1 })
+                // Nobody waits for it: no picture, no click and no hour goes behind it.
+                return .Some(MapJob { opens: false, ..own.input_job(.Window(slot), question, .Window { ask: move passing, seek: screen.seek, seen }) })
+            }
+            continue
+        }
         if move ask is .Some(wanted) && own.seen(source) is .Some(seen) {
             wanted.tactics = with_tactics
             if own.over[0].windows[slot].awaits_first() { own.wait_for_rows_of(slot, wanted.selection) }
@@ -415,6 +438,19 @@ fn LiveMap.ask_for_window(mut own: LiveMap, given: map.view.MapGiven, source: ma
     }
     .None
 }
+/// A window that was asked for while a hand drags. `in_vain`: how often since one came. Where it needs all of sight none ever does, and the hand is not followed by it.
+@derive(Copy)
+struct Follows { slot: u64, seek: u64, in_vain: u64 }
+priv const OFTEN_IN_VAIN: u64 = 3
+/// Whether the window may be written for the hour under a hand that drags: the one of a state, while nothing else is under way but the hour of the next picture.
+priv fn LiveMap.follows_hand(own: LiveMap, slot: u64, seek: u64) -> bool {
+    if !own.has_idle_worker || own.under_way.any({ held => held.asked != .NextHour }) || !(own.over[0].windows[slot].selection is .Some(.State(_))) { return false }
+    !(own.follows is .Some(last) && last.slot == slot && last.seek == seek && last.in_vain >= OFTEN_IN_VAIN)
+}
+/// How many processors a hand that drags keeps at work: one draws, one makes the hour of the next picture, and one does what these two hand out. Measured: with a window beside it the drag stands as long as without on four, and longer on two and three.
+pub const AT_WORK_IN_A_DRAG: u64 = 3
+/// Whether a processor is left for what nobody waits for.
+pub fn LiveMap.set_idle_worker(mut own: LiveMap, has: bool) { own.has_idle_worker = has }
 /// Its place in `LiveMap.rows_took`.
 fn kind_of(selection: map.reads.combat.Selection) -> u64 {
     match selection { .Land(_) => 0, .Naval(_) => 1, .NavalResult(_) => 2, .AirRegion(_) => 3, .State(_) => 4, .NavalRegion(_) => 5, .Raid(_) => 6, .RaidReport(_) => 7 }
@@ -676,6 +712,7 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
         .Window(made) => {
             // Those of a click at rest alone: while time plays the rooms are cold, and a refresh is quicker than what somebody opens.
             if own.rests && own.over[0].windows[window_of(made.ask.selection)].awaits_first() { own.rows_took[kind_of(made.ask.selection)].comes(made.elapsed_ns) }
+            own.follows = .None
             own.offer_window(move made)
         }
         .Names(index) => own.offer_names(move index)

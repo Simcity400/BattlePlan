@@ -319,7 +319,7 @@ priv fn Fold.hand_over(mut fold: Fold, mut out: Vec<Option<u8>>) {
 }
 
 /// Whether everybody's ties are known, no two countries share a slot, and the viewer is one of them.
-priv fn fits(viewer: Viewer) -> bool { viewer.ties.are_known && !viewer.has_twins && viewer.ours != 0 && viewer.slots.any({ slot => slot == viewer.ours }) }
+fn fits(viewer: Viewer) -> bool { viewer.ties.are_known && !viewer.has_twins && viewer.ours != 0 && viewer.slots.any({ slot => slot == viewer.ours }) }
 
 /// Who may use whose air bases, and who sent whom an attache. Nearly all rows have neither, so the codes are looked through first.
 priv fn Fold.read_links(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
@@ -372,7 +372,7 @@ priv fn Fold.take_link(mut fold: Fold, key: u64, bits: u8, viewer: Viewer, mut o
 }
 
 /// Who shares our sight and whom we fight.
-priv fn settle_friends(viewer: Viewer, mut seen: map.base.sight.Vision) {
+fn settle_friends(viewer: Viewer, mut seen: map.base.sight.Vision) {
     let (ours, ties): (u32, view Ties) = (viewer.ours, viewer.ties)
     seen.shares.clear()
     seen.wars.clear()

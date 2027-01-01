@@ -60,6 +60,8 @@ struct JobSeen {
     style: map.cards.CardStyle
     /// The pictures of plane designs that were answered, for the window of an air region.
     pictures: map.windows.land_combat.host.DesignPictures
+    /// Only the ground of the hour was read, for a hand that drags (`Vision.of_friends`).
+    knows_friends_alone: bool = false
 }
 /// The card of whatever lies under the pointer.
 @derive(Eq)
@@ -715,7 +717,7 @@ fn window_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.Ma
     map.windows.land_combat.host.WindowGiven {
         on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, engagements: seen.engagements
         // Who looks and what he sees was copied for this hour, and nobody knows how long it stays.
-        settled: record.hour.Held.at(seen.moment.at.hour), weather: files.weather, rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming, way: files.way
+        settled: record.hour.Held.at(seen.moment.at.hour), weather: files.weather, rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming, way: files.way, knows_friends_alone: seen.knows_friends_alone
     }
 }
 fn read_names(seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> map.windows.controls.SearchIndex needs { MapWorking } fails { map.hour.Withheld } {
@@ -735,7 +737,7 @@ priv fn MapBench.write_window(mut bench: MapBench, ticket: u64, ask: map.windows
         // Once more with them, before anybody has seen it: a round between the two costs a picture.
         if brought.len_linear() != 0 { made = bench.read_window(ask, seek, seen, given, MapFiles { coming: .Some(brought[0]), ..files }) }
     }
-    if made.timed_out || map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
+    if made.timed_out || made.needs_sight || map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)).and_pictures(move brought) }
     made.ask.is_unseen = false
     if files.marks is .Some(own) { own.at({ => "map window: ${bench.took()}" }) }
     MapDone.with(ticket, .Window(move made)).and_pictures(move brought)

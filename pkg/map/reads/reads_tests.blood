@@ -170,6 +170,33 @@ priv fn write_landing_recording(path: str) needs { record.write.Writing } fails 
     writer.finish_run(0, [])?
 }
 
+/// We are in slot 1, in one faction with slot 2, and nothing to slot 3.
+priv fn looking() -> Viewer {
+    let viewer = Viewer.nothing()
+    viewer.ours = 1
+    viewer.slots = [1, 2, 3]
+    viewer.ties.are_known = true
+    viewer.ties.slots = 4
+    viewer.ties.words = 1
+    viewer.ties.faction = [0, 7, 7, 0]
+    viewer.ties.wars = [0, 0, 0, 0]
+    viewer.ties.subjects = [0, 0, 0, 0]
+    viewer
+}
+test "friends are told by the ties of whoever looks, and only where nobody can pass for somebody else" {
+    let few = Vision.of_friends(looking(), true)
+    assert few is .Some(own) && own.shares(1) && own.shares(2) && !own.shares(3)
+    let twins = looking()
+    twins.has_twins = true
+    let nobody = looking()
+    nobody.ours = 0
+    let stranger = looking()
+    stranger.ours = 9
+    let unknown = looking()
+    unknown.ties.are_known = false
+    for viewer in [twins, nobody, stranger, unknown] { assert Vision.of_friends(viewer, true) is .None }
+}
+
 test "a held vision still sees the right units after the rows change places" {
     let held = Vision.nothing()
     held.seen.fog = true
