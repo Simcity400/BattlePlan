@@ -196,6 +196,17 @@ test "a shared queue replaces the standing count only for its own kind and a ref
     assert queue_entries(.NotRecorded)?.is_none()
 }
 
+test "sea region estimates add their own salts to the recorded campaign seed" {
+    let clock = record.derive.wanted_of(.Clock, "seed speed")
+    let columns = record.derive.gathered(reads(.NavalRegion(1)))
+    assert columns.any({ own => own.table == .Clock && (own.mask & clock.mask) == clock.mask })
+    assert SeaEstimate.Ships.seed(-1) == 0x8a && SeaEstimate.Convoys.seed(-1) == 0xa93
+    let limits: [i64; 3] = [20_000, 80_000, 30_000]
+    let range = map.base.guessed_count(120, 30_000, SeaEstimate.Ships.seed(33), 43_800_000, limits)
+    assert range == map.base.guessed_count(120, 30_000, 172, 43_800_743, limits)
+    assert range != map.base.guessed_count(120, 30_000, SeaEstimate.Convoys.seed(33), 43_800_000, limits)
+}
+
 test "an unseen shared factory hover uses the planned sum and the seeded monthly lower bound less one" {
     let limits: [i64; 3] = [20_000, 80_000, 30_000]
     assert known_factories(0, 0, 33, 8, 43_800_000, limits) == 0

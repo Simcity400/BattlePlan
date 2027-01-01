@@ -168,9 +168,13 @@ fn area_clock(desk: map.windows.land_combat.host.Desk, province: u32) -> map.car
 // How much is there on both sides
 
 priv fn range_text(range: [i32; 2]) -> str { if range[0] == range[1] { "${range[0]}" } else { "${range[0]}-${range[1]}" } }
-/// Draws the guesses of ships and of convoys apart.
-priv const SHIP_SEED: u32 = 0x8b
-priv const CONVOY_SEED: u32 = 0xab5
+
+/// The game adds a different salt to the campaign seed for each monthly estimate.
+@derive(Copy)
+enum SeaEstimate { Ships, Convoys }
+fn SeaEstimate.seed(kind: SeaEstimate, campaign: i32) -> u32 {
+    campaign.to_u32().wrapping_add(match kind { .Ships => 0x8b, .Convoys => 0xa94 })
+}
 
 /// How many ships of a country have a mission here.
 priv struct Ledgers { frame: view record.derive.Frame, area: u32, ships: Map<u64, i32>, numbers: Map<u32, u32> }
@@ -225,11 +229,18 @@ priv fn Sea.enemy_ships(sea: Sea, read: Result<Ledgers, content.Refused>) -> str
     let ledgers = read_of(read)?
     let limits = map.cards.lent(part_of(sea.desk.world)?.ship_intel)?.to_owned()
     sea.check_links()?
+    sea.enemy_estimate(.Ships, limits[0], [limits[1], limits[2], limits[3]], { slot => try ledgers.count(slot) })?
+}
+/// The game rounds each enemy's bounds before adding them to the region's total.
+priv fn Sea.enemy_estimate(sea: Sea, kind: SeaEstimate, most: i64, limits: [i64; 3], count_of: u32 -> Result<i32, content.Refused>) -> str fails { content.Refused } {
+    let seeds = map.cards.column_in(sea.desk.frame, .Clock, "seed")?
+    if seeds.len() != 1 { fail map.cards.refused("the naval estimate needs one Clock row") }
+    let seed = kind.seed(seeds.number(0).to_i32())
     let sum: [i32; 2] = [0, 0]
     for raw in sea.enemies()? {
         let slot = sea.enemy_slot(raw)?
-        let count = ledgers.count(slot)?
-        let range = map.base.guessed_count(count, civilian_intel(sea.desk, slot, limits[0])?, SHIP_SEED, sea.desk.frame.hour, [limits[1], limits[2], limits[3]])
+        let count = count_of(slot)?
+        let range = map.base.guessed_count(count, civilian_intel(sea.desk, slot, most)?, seed, sea.desk.frame.hour, limits)
         sum = [sum[0].wrapping_add(range[0]), sum[1].wrapping_add(range[1])]
     }
     range_text(sum)
@@ -309,14 +320,7 @@ priv fn Sea.enemy_convoys(sea: Sea, read: Result<Convoys, content.Refused>) -> s
     let own = part_of(sea.desk.world)?
     let most = map.cards.lent(own.ship_intel)?.to_owned()[0]
     let limits = map.cards.lent(own.convoy_intel)?.to_owned()
-    let sum: [i32; 2] = [0, 0]
-    for raw in sea.enemies()? {
-        let slot = sea.enemy_slot(raw)?
-        let count = convoys.count(slot)?
-        let range = map.base.guessed_count(count, civilian_intel(sea.desk, slot, most)?, CONVOY_SEED, sea.desk.frame.hour, limits)
-        sum = [sum[0].wrapping_add(range[0]), sum[1].wrapping_add(range[1])]
-    }
-    range_text(sum)
+    sea.enemy_estimate(.Convoys, most, limits, { slot => try convoys.count(slot) })?
 }
 
 // Mines

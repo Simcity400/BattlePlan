@@ -220,7 +220,7 @@ priv const STATE_READS: [record.derive.Reads; 34] = [
 priv const SEA_READS: [record.derive.Reads; 16] = [
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .NavalRegionAccess, columns: "mode" }
     record.derive.Reads { table: .NavalProvinceCombats, columns: "combats kinds" }, record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea" }
-    record.derive.Reads { table: .Clock, columns: "speed" }, record.derive.Reads { table: .ConvoyClients, columns: "category owner other route_class route_country route_other convoys_assigned" }
+    record.derive.Reads { table: .Clock, columns: "speed seed" }, record.derive.Reads { table: .ConvoyClients, columns: "category owner other route_class route_country route_other convoys_assigned" }
     record.derive.Reads { table: .ResourceOrigins, columns: "list convoys_assigned" }, record.derive.Reads { table: .TradeRoutes, columns: "kind from to path" }, record.derive.Reads { table: .Ships, columns: "task_force" }
     record.derive.Reads { table: .NavalMissionLedgers, columns: "task_forces" }, record.derive.Reads { table: .CountryIntel, columns: "civilian" }, record.derive.Reads { table: .RaidAirScores, columns: "friendly enemy" }
     record.derive.Reads { table: .AirCountryRelations, columns: "other" }, record.derive.Reads { table: .NavalSupremacy, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask weather_suspend" }
