@@ -231,10 +231,11 @@ class Runners(unittest.TestCase):
                          [("test 1/2", True, True), ("test 2/2", True, True), ("blood", False, False), ("ship", True, False)])
 
     def test_windows_machines_start_early_while_all_of_them_fit(self):
-        leg = {"stage": False}, {"stage": True}
+        leg = {"stage": False, "target": "linux"}, {"stage": True, "target": "windows"}
         for local, staged, early in ((13, 3, True), (14, 3, False), (6, 7, False), (4, 3, True)):
-            legs = ci.start_early([leg[0]] * local + [leg[1]] * staged)
+            legs = ci.with_the_rest([leg[0]] * (local - 1) + [{**leg[0], "target": ""}] + [leg[1]] * staged)
             self.assertEqual([each["early"] for each in legs], [False] * local + [early] * staged, (local, staged))
+            self.assertEqual([each["marks"] for each in legs], [False] * (local - 1) + [True] + [False] * staged, "one machine that compiles nothing leaves the mark for main")
 
     def test_an_early_machine_ends_when_the_build_does_and_hands_nothing_over(self):
         steps = workflow("ci-machine")["jobs"]["early"]["steps"]

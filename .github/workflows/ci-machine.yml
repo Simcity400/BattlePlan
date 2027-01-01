@@ -7,6 +7,10 @@ on:
         description: What tools/ci.py planned for this machine, as JSON.
         type: string
         required: true
+      mark:
+        description: The name under which main looks for these files and this parent. Main believes it only when the whole run passed.
+        type: string
+        default: ''
       tier:
         type: string
         required: true
@@ -94,6 +98,17 @@ jobs:
           retention-days: 1
           overwrite: true
 
+      - if: inputs.mark != '' && fromJSON(inputs.leg).marks
+        shell: bash
+        run: echo "$GITHUB_RUN_ID" > tested.txt
+      - if: inputs.mark != '' && fromJSON(inputs.leg).marks
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.mark }}
+          path: tested.txt
+          retention-days: 7
+          overwrite: true
+
   windows:
     needs: here
     if: fromJSON(inputs.leg).stage && !fromJSON(inputs.leg).early
@@ -127,7 +142,7 @@ jobs:
           BUILD: ${{ fromJSON(inputs.leg).name }} / build
           NAME: programs-${{ fromJSON(inputs.leg).artifact }}
         run: |
-          sleep 25
+          sleep 14
           # gh writes over no file, and the checkout has some of these already.
           handed="$RUNNER_TEMP/handed"
           take() { rm -rf "$handed" && gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" --dir "$handed" 2>"$RUNNER_TEMP/why"; }
