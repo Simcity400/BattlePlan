@@ -28,6 +28,8 @@ pub fn spot(key: u64) -> Spot {
 }
 /// The country's slot, without looking at the rest: for whoever drops the spans of other countries.
 pub fn spot_holder(key: u64) -> u32 { ((key & ~READ) >> 32).to_u32() }
+/// Whether it tells of a slot, that it is there or what was read of it, and not of a piece of research. There is a reading for each day of each slot, so nearly all spans are of this kind.
+pub fn is_of_slot(key: u64) -> bool { key & COVERED != 0 }
 /// Two numbers as the lane of a span: the country's slot and one of its own.
 priv fn lane_of(holder: u32, own: u32) -> u64 { (holder.to_u64() << 32) | own.to_u64() }
 /// The technology of a span with `Spot.Run` or `Spot.Ended`, by its `id`, and the hour at which it was seen first.

@@ -56,7 +56,7 @@ priv fn research_list(options: views.shared.Options, on: views.shared.Ground, mu
     work.has_countries(on)
     work.at_this_hour()
     let picks = chosen_folders(on, options, research_folders_option(), FOLDERS_ASK, mut work)?
-    let items = researched_in(research_past(work.spans(0)?.spans, follower), follower)
+    let items = researched_in(research_past(work.spans(0)?.spans, follower, false), follower)
     let wanted: Vec<u64> = [item.technology for item in items]
     let names = numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, wanted)?
     let shown: Vec<Researched> = [item.clone() for item in items if is_in_folders(picks, names.text(facts.research.TECHNOLOGY_FOLDER_KEY, item.technology))]
@@ -93,7 +93,7 @@ fn technologies(options: views.shared.Options, on: views.shared.Ground, mut work
     work.has_countries(on)
     work.at_this_hour()
     let picks = chosen_folders(on, options, research_folders_option(), FOLDERS_ASK, mut work)?
-    let all_items = researched_in(research_past(work.spans(0)?.spans, follower), follower)
+    let all_items = researched_in(research_past(work.spans(0)?.spans, follower, false), follower)
     let now = slots_now(on, options, work)
     let first = follower.first
     let pre_names: Option<Numbered> = .None

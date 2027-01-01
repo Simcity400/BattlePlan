@@ -109,7 +109,7 @@ test "a technology that changed its slot took all of its days" {
 
 test "the hours without research say what they were when they have one cause" {
     // Slot 0 opened at hour 400 and worked from then on.
-    let past = research_past([there(std.u32.MAX.to_u64(), 100, true), there(0, 400, false), worked(0, 7, 400, .None), read_of(0, 40_000, 400, .None)], one_country())
+    let past = research_past([there(std.u32.MAX.to_u64(), 100, true), there(0, 400, false), worked(0, 7, 400, .None), read_of(0, 40_000, 400, .None)], one_country(), true)
     assert past.slots.len() == 1 && past.watched == [(100, 1_000)] && past.works.len() == 1 && past.slots[0].reads.len() == 1
     assert blank_of(100, 1_000, past.slots[0].open, [(400, 1_000)], past.watched, []) == .Some("Not yet opened")
     let closed: Clipped = Clipped { start: 100, end: .Some(500), id: 0, key: 0, lane: 0, held_before: true, unseen: false }
@@ -118,7 +118,13 @@ test "the hours without research say what they were when they have one cause" {
 }
 
 test "what was researched has its days, as far as they are known" {
-    let past = research_past([worked(0, 7, 240, .Some(479)), ended(0, 7, 240, 480, COMPLETED, true), worked(1, 9, 100, .None), worked(2, 8, 240, .Some(400)), ended(2, 8, 240, 401, SWITCHED, true)], one_country())
+    let told = [worked(0, 7, 240, .Some(479)), ended(0, 7, 240, 480, COMPLETED, true), worked(1, 9, 100, .None), worked(2, 8, 240, .Some(400)), ended(2, 8, 240, 401, SWITCHED, true)]
+    let past = research_past(told, one_country(), true)
+    // What was read of the slots changes nothing about what was worked on.
+    let with_reads = told.to_vec()
+    for span in [there(0, 100, false), read_of(0, 40_000, 264, .Some(287)), read_of(0, 50_000, 288, .None)] { with_reads.push(span) }
+    let without_slots = research_past(with_reads, one_country(), false)
+    assert without_slots.slots.is_empty() && [item.key for item in researched_in(without_slots, one_country())] == [item.key for item in researched_in(past, one_country())]
     let all = researched_in(past, one_country())
     assert [own.technology for own in all] == [7u64, 9] && all[0].completed == .Some(480) && figure_said(all[0].days) == "10" && !all[0].is_before
     // The other was there when the recording began: it has taken at least so long.
