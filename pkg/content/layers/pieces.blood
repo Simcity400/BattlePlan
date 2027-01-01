@@ -21,12 +21,8 @@ struct PiecesHeld {
     /// Empty where nothing is kept.
     folder: str = ""
     program: str = ""
-    /// What was asked for each thing that others are made of, by its name, and for those that it is made of itself.
-    rests: Map<str, Vec<Answered>> = Map.new()
-    /// A digest of what each kept piece holds, as its file says it or as it was made (`Mount.ground`).
-    holds: Map<str, [u8; 32]> = Map.new()
-    /// Of these names the ones whose answers this mount gave itself.
-    answered: Set<str> = Set.new()
+    /// What is known of each thing that others are made of, by its name: once for each way in which it was read.
+    known: Map<str, Vec<PieceKnown>> = Map.new()
     waiting: Vec<Waiting> = []
     /// One, once a recording's mount had to know it.
     installed: Vec<InstalledWords> = []
@@ -45,6 +41,12 @@ struct PiecesHeld {
     live_stamps: Map<(u64, u64), Option<FileStamp>> = Map.new()
     folder_same: Map<(u64, u64), bool> = Map.new()
 }
+/// The layers that a reader saw, and how. With visual mods over a recording the map reads the models twice, and each is another piece under the same name.
+@derive(Copy, Eq, Ord)
+struct SeenSo { sees: Sees, draws: bool, strict: bool }
+priv fn Layers.seen_so(layers: Layers) -> SeenSo { SeenSo { sees: layers.sees, draws: layers.draws(), strict: layers.strict } }
+/// `rests`: what was asked for it, and for those that it is made of itself. `holds`: a digest of what it holds, if it is kept, as its file says it or as it was made (`Mount.ground`). `is_own`: this mount gave the answers itself, and not the one before it.
+struct PieceKnown { by: SeenSo, rests: Vec<Answered>, holds: Option<[u8; 32]>, is_own: bool }
 /// A file that is to be written, without its head, with all answers that it rests on, also those behind what it is made of; and the new parts that
 /// belong behind it (see `shelf`). A file with parts is written if one of these may be.
 struct Waiting { path: str, key: [u8; 32], file: content.kept.Packed, rests: Vec<Answered>, leaves: Vec<WaitingLeaf> }
@@ -136,9 +138,7 @@ pub fn Mount.keep_soon(mount: Mount, folder: str, program: str) needs { content.
 /// Other visual mods are shown, or none.
 fn Pieces.forget_rests(pieces: Pieces) {
     pieces.held.with { mut held =>
-        held.rests = Map.new()
-        held.holds = Map.new()
-        held.answered = Set.new()
+        held.known = Map.new()
         held.live_stamps = Map.new()
         held.folder_same = Map.new()
     }
@@ -195,7 +195,7 @@ priv fn Layers.kept_with<T: content.kept.Keep>(layers: Layers, name: str, form: 
                     layers.notes.add { mut all => all.merge(notes) }
                     let asked: Vec<Asked> = [row.asked.clone() for row in now]
                     layers.pass_on(asked, words)
-                    layers.mount.remember(name, now, beside, .Some(holds))
+                    layers.remember(name, now, beside, .Some(holds))
                     return (value, content.kept.Held.behind(bytes, at))
                 }
             }
@@ -248,7 +248,11 @@ priv fn Layers.made_for_later<T>(layers: Layers, name: str, place: Option<(str, 
 priv struct Ground { before: Vec<Answered>, rows: Vec<Answered>, rests: Vec<Answered> }
 /// A piece that may be kept waits to be written, and those that are made of it learn what it holds.
 priv fn Layers.lay_by(layers: Layers, name: str, path: str, key: [u8; 32], move ground: Ground, words: Vec<u32>, holds: [u8; 32], move tail: content.kept.Packed) needs { content.Reading } {
-    layers.mount.pieces.held.with { mut held => held.holds.insert(name.clone(), holds) }
+    let by = layers.seen_so()
+    layers.mount.pieces.held.with { mut held =>
+        let known = [if own.by == by { PieceKnown { holds: .Some(holds), ..own.clone() } } else { own.clone() } for own in (held.known.get_cloned(name) ?? [])]
+        held.known.insert(name.clone(), known)
+    }
     layers.mount.wait(Waiting { path: path.clone(), key, file: piece_of(ground, words, holds, move tail), rests: ground.rests, leaves: [] })
 }
 /// Answers the questions of a piece that was made, for those that are made of it. None if it may not be kept.
@@ -258,7 +262,7 @@ priv fn Layers.settle_piece(layers: Layers, name: str, after: [str], asked: [Ask
     let .Some(all) = beside else { return .None }
     let .Some(before) = ground else { return .None }
     let rows = layers.answers(asked, words)
-    layers.mount.remember(name, rows, beside, .None)
+    layers.remember(name, rows, beside, .None)
     if !are_known(all) || !are_known(rows) { return .None }
     // What a mount of the installation has read needs no second look.
     let rests: Vec<Answered> = []
@@ -285,7 +289,7 @@ priv fn Mount.settle_deferred(mount: Mount) needs { content.Reading } {
                 if place is .Some((path, key)) {
                     if layers.settle_piece(name, after, asked, words) is .Some(ground) { layers.lay_by(name, path, key, move ground, words, digest_of(tail.whole()), move tail) }
                 } else if mount.beside(after) is .Some(before) {
-                    mount.remember(name, layers.answers(asked, words), .Some(before), .None)
+                    layers.remember(name, layers.answers(asked, words), .Some(before), .None)
                 }
             }
             .Parts { path, key, after, leaves } => {
@@ -365,50 +369,51 @@ pub fn Layers.followed_after<T>(layers: Layers, name: str, after: [str], make: (
     let (asked, words) = trail.close()
     layers.pass_on(asked, words)
     if made is .Ok(_) && layers.mount.failed_reads() == failed {
-        if layers.mount.beside(after) is .Some(before) { layers.mount.remember(name, layers.answers(asked, words), .Some(before), .None) }
+        if layers.mount.beside(after) is .Some(before) { layers.remember(name, layers.answers(asked, words), .Some(before), .None) }
     }
     (move made)?
 }
-priv fn Mount.remember(mount: Mount, name: str, rows: Vec<Answered>, before: Option<Vec<Answered>>, holds: Option<[u8; 32]>) {
-    let all = rows.clone()
+priv fn Layers.remember(layers: Layers, name: str, rows: Vec<Answered>, before: Option<Vec<Answered>>, holds: Option<[u8; 32]>) {
+    let (by, all) = (layers.seen_so(), rows.clone())
     if before is .Some(more) { for row in more { all.push(row.clone()) } }
-    mount.pieces.held.with { mut held =>
-        held.rests.insert(name.clone(), all.clone())
-        let _ = held.answered.insert(name.clone())
-        if holds is .Some(own) { held.holds.insert(name.clone(), own) } else { let _ = held.holds.remove(name) }
+    layers.mount.pieces.held.with { mut held =>
+        // What the mount before knew of it counts until somebody has read it of this one.
+        let known: Vec<PieceKnown> = [own.clone() for own in (held.known.get_cloned(name) ?? []) if own.is_own && own.by != by]
+        known.push(PieceKnown { by, rests: all.clone(), holds, is_own: true })
+        known.sort_by { a, b => std.Ord.cmp(a.by, b.by) }
+        held.known.insert(name.clone(), known)
     }
 }
 /// The answers of these layers to the same questions, if they are the same. A mount doesn't change: what this one has answered once isn't asked again.
 priv fn Layers.answers_now(layers: Layers, name: str, rows: Vec<Answered>, words: [u32]) -> Option<Vec<Answered>> needs { content.Reading } {
-    let stands = layers.mount.pieces.held.with { mut held =>
-        held.answered.contains(name) && held.rests.get_view(name) is .Some(known) && known.len() >= rows.len() && known[..rows.len()] == rows[..]
-    }
+    let by = layers.seen_so()
+    let stands = layers.mount.pieces.held.with { mut held => held.known.get_view(name) is .Some(known) && known.any({ own => own.is_own && own.by == by && own.rests.len() >= rows.len() && own.rests[..rows.len()] == rows[..] }) }
     if stands { return .Some(rows.clone()) }
     layers.same_answers(rows, words)
 }
 /// Whether a piece was read of this mount, so that another one can be made of it and kept (`Layers.kept_after`). Before the words of the program are known it is among those that wait for them.
 pub fn Mount.has_read(mount: Mount, name: str) -> bool {
-    mount.pieces.held.with { mut held => held.rests.contains(name) || held.deferred.any({ own => match own { .Piece { name: said, .. } => said == name, _ => false } }) }
+    mount.pieces.held.with { mut held => held.known.contains(name) || held.deferred.any({ own => match own { .Piece { name: said, .. } => said == name, _ => false } }) }
 }
+fn Mount.known_as(mount: Mount, name: str) -> Option<Vec<PieceKnown>> { mount.pieces.held.with { mut held => held.known.get_cloned(name) } }
 /// What the things rest on that a piece is made of. None if nobody has read one of them.
 fn Mount.beside(mount: Mount, after: [str]) -> Option<Vec<Answered>> {
     let out: Vec<Answered> = []
     for name in after {
-        let own: Option<Vec<Answered>> = mount.pieces.held.with { mut held => held.rests.get_cloned(name) }
-        let .Some(rows) = own else { return .None }
-        for row in rows { out.push(row.clone()) }
+        for own in mount.known_as(name)? { for row in own.rests { out.push(row.clone()) } }
     }
     .Some(out)
 }
 /// The same for a piece that is kept: what these things hold and not what they were read from, where that is known. So nothing is made anew behind a file that changed none of them.
-/// Whoever makes a piece names in `after` all that he uses, for what those hang on tells nobody of it any more.
+/// Whoever makes a piece names in `after` all that he uses, for what those hang on tells nobody of it any more. Of a thing that was read in several ways all count, for the name doesn't say which one he used.
 fn Mount.ground(mount: Mount, after: [str]) -> Option<Vec<Answered>> {
     let out: Vec<Answered> = []
     for name in after {
-        let own: Option<[u8; 32]> = mount.pieces.held.with { mut held => held.holds.get_cloned(name) }
-        if own is .Some(digest) { out.push(Answered { asked: Asked { sees: .Recorded, draws: false, question: .Holds(name.clone()) }, state: State { bytes: .Some(digest), dated: .None } }) } else {
-            for row in mount.beside([name.clone()])? { out.push(row.clone()) }
+        let digests: Vec<[u8; 32]> = []
+        for own in mount.known_as(name)? {
+            if own.holds is .Some(digest) { if !digests.contains(digest) { digests.push(digest) } } else { for row in own.rests { out.push(row.clone()) } }
         }
+        for digest in digests { out.push(Answered { asked: Asked { sees: .Recorded, draws: false, question: .Holds(name.clone()) }, state: State { bytes: .Some(digest), dated: .None } }) }
     }
     .Some(out)
 }
@@ -584,7 +589,7 @@ pub fn file_word(name: [u8]) -> str {
 }
 /// The files and folders of a piece that the recording has otherwise than the installed game, for reports.
 pub fn Mount.own_answers(mount: Mount, name: str) -> Vec<str> needs { content.Reading } {
-    let rows: Vec<Answered> = mount.pieces.held.with { mut held => held.rests.get_cloned(name) ?? [] }
+    let rows: Vec<Answered> = mount.beside([name.clone()]) ?? []
     let answering = mount.layers().answering()
     let out: Vec<str> = []
     for row in rows {

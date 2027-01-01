@@ -410,6 +410,35 @@ test "a piece that is made of another one hangs on what that one holds, and not 
         }
     }
 }
+test "a piece hangs on every way in which the one that it is made of was read: on what a visual mod shows as well as on what was recorded" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-both-ways")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        put("$root/mods/Look/descriptor.mod", "name=\"Look\"\n")?
+        let look = choose_mod_folder("$root/mods/Look")?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", mod_folders: [look.clone()] }
+        // The recorded one says the same each time, and is read last.
+        for (text, is_new) in [("one", true), ("one", false), ("two", true), ("two", false)] {
+            put("$root/mods/Look/gfx/flags/GER.tga", text)?
+            let mount = keeping(root, "1", 1)?
+            let _ = try apply_visual(mut mount, options, [content.layers.visual.Choice { id: look.id(), name: look.name.clone() }], [], Stop.new())
+            let got = try flag_both_ways(mount.layers())
+            let made = mount.made()
+            let faults = mount.keep_made()
+            let _ = mount.close()
+            let (shown, places) = got?
+            assert shown == text && places == "places of $text" && faults.is_empty() && made.contains("places") == is_new
+        }
+    }
+}
+/// A flag as it is shown, and what is made of it after it was read as it was recorded, too.
+fn flag_both_ways(layers: Layers) -> (str, str) needs { content.Reading } fails { content.Failure } {
+    let shown = layers.presentation().kept("flag", "1", { stack => try text_at(stack, "gfx/flags/GER.tga") })?
+    let _ = layers.recorded_only().kept("flag", "1", { stack => try text_at(stack, "gfx/flags/GER.tga") })?
+    (shown, layers.kept_after("places", "1", ["flag"], { _ => .Ok("places of $shown") })?)
+}
 /// Names, what is made of them, and what is made of that: the first and the last.
 fn names_to_borders(layers: Layers) -> (str, str) needs { content.Reading } fails { content.Failure } {
     let read = layers.kept("names", "1", { stack => match (try text_at(stack, "common/names.txt")) { .Ok(all) => .Ok("${all[..std.bytes.find_byte(std.bytes.of_str(all), 0, all.len(), '#')]}"), .Err(failure) => .Err(failure) } })?

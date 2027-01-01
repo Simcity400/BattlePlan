@@ -87,8 +87,8 @@ priv fn same_start_paths(layers: Vec<Layer>, before: Mount) -> bool {
 pub fn Mount.used_file(mount: Mount, piece: str, path: str) -> bool {
     let lower = content.parser.lower(path)
     mount.pieces.held.with { mut held =>
-        let .Some(rows) = held.rests.get_view(piece) else { return false }
-        rows.any { row =>
+        let .Some(known) = held.known.get_view(piece) else { return false }
+        known.any { own => own.rests.any { row =>
             match row.asked.question {
                 .File(name) | .From(name) | .Copy { path: name, .. } => content.parser.same_word(name, path)
                 .Listed { start, ending } => std.bytes.starts_with(lower, start) && std.bytes.ends_with(lower, ending)
@@ -98,21 +98,15 @@ pub fn Mount.used_file(mount: Mount, piece: str, path: str) -> bool {
                 }
                 _ => false
             }
-        }
+        } }
     }
 }
 
 /// A piece retained across an edit still needs its original file queries
 /// for the next edit. Keep the witnesses of the new mount itself.
 pub fn Mount.retain_queries(mount: Mount, before: Mount, piece: str) {
-    let (rows, holds) = before.pieces.held.with { mut held => (held.rests.get_cloned(piece), held.holds.get_cloned(piece)) }
-    if move rows is .Some(answers) {
-        mount.pieces.held.with { mut held =>
-            held.rests.insert(piece.clone(), answers.clone())
-            if holds is .Some(own) { held.holds.insert(piece.clone(), own) } else { let _ = held.holds.remove(piece) }
-            // These are the answers of the mount before.
-            let _ = held.answered.remove(piece)
-        }
+    if before.known_as(piece) is .Some(known) {
+        mount.pieces.held.with { mut held => held.known.insert(piece.clone(), [PieceKnown { is_own: false, ..own.clone() } for own in known]) }
     }
 }
 
@@ -183,11 +177,11 @@ pub fn Mount.times_read(mount: Mount, path: str) -> u32 { mount.standing.held.wi
 pub fn Mount.rests_on(mount: Mount, path: str) -> bool {
     mount.pieces.held.with { mut held =>
         let found = false
-        held.rests.for_each { _, rows =>
-            found = found || rows.any { row => match row.asked.question {
+        held.known.for_each { _, known =>
+            found = found || known.any { own => own.rests.any { row => match row.asked.question {
                 .File(name) | .Copy { path: name, .. } => content.parser.same_word(name, path)
                 _ => false
-            } }
+            } } }
         }
         found
     }
@@ -198,8 +192,8 @@ pub fn Mount.has_not_read(mount: Mount, now: Mount, path: str) -> bool {
 }
 /// What was made of the mount before stands, and hangs on the files that it hung on. Behind whatever was compared or checked of this one.
 pub fn Mount.go_on_from(mount: Mount, before: Mount) {
-    let rests: Map<str, Vec<Answered>> = before.pieces.held.with { mut held => held.rests.clone() }
-    mount.pieces.held.with { mut held => rests.for_each { piece, rows => if !held.rests.contains(piece) { held.rests.insert(piece.clone(), rows.clone()) } } }
+    let all: Map<str, Vec<PieceKnown>> = before.pieces.held.with { mut held => held.known.clone() }
+    mount.pieces.held.with { mut held => all.for_each { piece, known => if !held.known.contains(piece) { held.known.insert(piece.clone(), [PieceKnown { holds: .None, is_own: false, ..own.clone() } for own in known]) } } }
     let read: Map<str, u32> = before.standing.held.with { mut held => held.mods_read.clone() }
     mount.standing.held.with { mut held => held.mods_read = read }
 }
