@@ -262,6 +262,11 @@ priv fn HourSlot.go_whole(mut slot: HourSlot, source: Source, asked: map.hour.Mo
 fn HourSlot.go_later(mut slot: HourSlot, source: Source, asked: map.hour.Moment, hand: map.hour.Moment, ask: HourAsk, part: map.layers.run.Part) -> Option<map.hour.Moment> needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
     let history: view map.hour.History = source.held.history
     let (stood, changed) = (slot.pair.shown.moment(), slot.pair.shown.follow(history))
+    // A worker can already have brought this exact hour. After following the memory, only missing columns can still need unpacking.
+    if part != .Beside && slot.is_held_back && stood == .Some(asked) && slot.pair.shown.has_all(history, slot.every) {
+        slot.is_held_back = false
+        slot.held_since = 0
+    }
     let awaits = slot.is_held_back || slot.awaits(source.held, slot.every, ask, asked.at.hour)
     if part != .Beside {
         // A step can also unset the columns of the hour we kept. Read back only what the new memory lacks, once for this change, before lending that hour again.
