@@ -88,3 +88,22 @@ test "the pass stands beside the units, and each unit has what its pictures cost
     assert ordinary.pass_ns == 12 && ordinary.units.map.get_cloned("air") is .Some(air) && air == UnitCost { lines: 68, compared: 12, walked: 8, copied: 4, unseen: 0, kept: 400, gate_ns: 4, beside_ns: 0 }
     assert std.json.encode(costs.stages()) == "{\"totals\":[{\"stage\":\"pass\",\"calls\":2,\"wall_ns\":12},{\"stage\":\"air\",\"calls\":2,\"wall_ns\":4}],\"slowest\":{\"hour\":10,\"held_ns\":9,\"stages\":[{\"stage\":\"pass\",\"wall_ns\":7},{\"stage\":\"air\",\"wall_ns\":2}]}}"
 }
+
+test "what is worked between two borders belongs to the stage that ends, and all stages together are what the thread has worked" {
+    provide { collector.slots.Native, std.sys.Clock.Live } {
+        let costs = Costs.new()
+        let sum: u64 = 0
+        let begun = collector.slots.Native.thread_cycles()
+        costs.begins()
+        for (stage, rounds) in [(Stage.Looking, 1u64), (.Comparing, 400_000), (.Reading, 1), (.Telling, 100_000), (.Comparing, 1)] {
+            for i in 0..rounds { sum = sum.wrapping_mul(31).wrapping_add(i) }
+            costs.ends(stage)
+        }
+        let all = collector.slots.Native.thread_cycles() - begun
+        assert sum != 0
+        let worked = costs.status(UnheardStatus { count: 0, hooks: [] }).worked
+        let found: Vec<u64> = [worked.map.get_cloned(name) ?? 0 for name in ["looking", "comparing", "reading", "telling", "handing", "settling"]]
+        assert found[1] > found[3] && found[3] > 0 && found[4] == 0 && found[5] == 0
+        assert found[0] + found[1] + found[2] + found[3] <= all
+    }
+}

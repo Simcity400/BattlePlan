@@ -40,13 +40,16 @@ pub fn Parts.read_alone(mut parts: Parts, at: collector.projection.At, stretch: 
     parts.read_with(at, stretch, move given, standing, mut costs, true)
 }
 priv fn Parts.read_with(mut parts: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, move given: HourGiven, standing: Standing, mut costs: Costs, is_alone: bool) -> Option<HourRead> needs { collector.core.Reading, collector.raw.Comparing, collector.workers.Crews, collector.workers.balance.Balances } {
+    costs.ends(.Looking)
     parts.compare(at, given.closing, mut costs)
+    costs.ends(.Comparing)
     // Out of the way, for it is lent to all while they change.
     let known = std.mem.replace(mut parts.known, engine.intel.CountryMemory.new())
     costs.reading(.Sampling) { mut times => times.timed(.Countries) { mut _times => known.prepare(at.game) } }
     let read = provide { engine.memory.Known.Countries(known), engine.equipment.PreImages.Logged } { parts.read_known(at, stretch, move given, standing, known, mut costs, is_alone) }
     parts.known = move known
     parts.count_pictures(at.hour, mut costs)
+    costs.ends(.Reading)
     read
 }
 

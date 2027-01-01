@@ -176,6 +176,7 @@ pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { co
 }
 
 priv fn Reader.read(mut reader: Reader, capture: collector.core.Capture) -> collector.core.Answer needs { collector.core.Capturing } {
+    reader.costs.begins()
     reader.listen()
     // Without memory for their texts the hooks would have to stop the recording; an hour is lost instead.
     if !collector.memory.prepare_texts() { return .NoRoom }
@@ -203,6 +204,7 @@ priv fn Reader.read(mut reader: Reader, capture: collector.core.Capture) -> coll
         return reader.give_up_in(world, seen, .Unreadable)
     }
     if !reader.check_content() { return .Failed }
+    reader.costs.ends(.Opening)
     match reader.tell(move head, move read) {
         .Staged => {
             reader.stands = .Some(move seen)
@@ -309,6 +311,7 @@ priv fn Reader.tell(mut reader: Reader, move head: collector.spool.Head, move re
     reader.told_last = head.hour
     let hour = collector.spool.Hour.new(move head, reader.mode)
     reader.telling.tell(mut reader.parts, move read, reader.stretch, reader.standing, mut reader.costs, mut hour)
+    reader.costs.ends(.Telling)
     hour.limit_columns(reader.columns)
     let owed = collector.capture.sampling.Owed.nothing()
     if reader.again.asks(hour) is .Some(table) { owed.add(table) }
@@ -319,10 +322,13 @@ priv fn Reader.tell(mut reader: Reader, move head: collector.spool.Head, move re
         carried.told_last = told_last
     }
     collector.capture.sampling.leave_word(reader.costs, reader.looked, reader.standing.layout, { => reader.unheard.status({ hook => collector.core.hook_name(hook) }) })
-    match collector.spool.hand_over(move hour) {
+    let handed = collector.spool.hand_over(move hour)
+    reader.costs.ends(.Handing)
+    match handed {
         .Staged => {
             reader.owed = owed
             reader.parts.settled()
+            reader.costs.ends(.Settling)
             .Staged
         }
         .Unreadable => .Unreadable
