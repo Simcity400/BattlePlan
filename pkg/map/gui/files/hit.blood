@@ -121,9 +121,12 @@ pub fn Layout.hit_area(layout: Layout, hit_region: Region, origin: [i32; 2]) -> 
     .Some(HitArea { form: own.form, world, pivot, scale: chain.scale, shape: own.shape, clip, alpha: own.alpha })
 }
 
-/// Where the element stands, in whole pixels. A scaled picture is drawn from its lower edge, so its rectangle can begin a part of a pixel higher.
+/// Where the element stands, in whole pixels. A scaled picture is drawn from its lower edge, and only its whole rows count: its rectangle can begin a part of
+/// a pixel higher. The rectangle knows the scale of every window around it, the hit shape doesn't.
 pub fn Region.corner(own: Region) -> [i32; 2] {
-    if own.hit is .Some(shape) && shape.shape is .Sprite { .. } { shape.position } else { [own.rect[0].to_i32(), own.rect[1].to_i32()] }
+    let top = own.rect[1]
+    if own.hit is .Some(shape) && shape.shape is .Sprite { size, frame, .. } && frame[1] > 0.0f32 { top += own.rect[3] * (1.0f32 - size[1].to_f32() / frame[1]) }
+    [own.rect[0].round().to_i32(), top.round().to_i32()]
 }
 
 /// The rectangle around it on the screen, one pixel wider on each side as the game has it. None if its clip leaves nothing.

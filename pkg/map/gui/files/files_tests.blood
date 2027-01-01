@@ -661,16 +661,19 @@ test "a loss flag's overlay does not extend its hover onto the number below" {
 test "a scaled picture stands where its file puts it, though it is drawn from its lower edge" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = Bench.new()?
-        let interface = sample_interface("containerWindowType = { name = w size = { width = 100 height = 50 } iconType = { name = icon spriteType = GFX_plain scale = 0.75 position = { x = 5 y = 6 } } }")
+        let interface = sample_interface("containerWindowType = { name = w size = { width = 100 height = 50 } iconType = { name = icon spriteType = GFX_plain scale = 0.75 position = { x = 5 y = 6 } }
+            containerWindowType = { name = half scale = 0.5 position = { x = 10 y = 10 } size = { width = 60 height = 30 } iconType = { name = inner spriteType = GFX_plain scale = 0.75 position = { x = 4 y = 6 } } } }")
         let given = Given.of(interface, bench.texts, bench.art)
         let window = Window.new(given, b"w")?
         let instance = Instance.new(given, window, [800, 600], mut bench.walk)?
         instance.gui_show(window, window.root())
         let _ = instance.lay(given, window, PLAIN, mut bench.walk)
         let .Some(layout) = instance.layout() else { assert false }
-        let icon = at_name(window, "icon")
-        let .Some(at) = std.slice.find_index(layout.regions, { own => own.path == icon }) else { assert false }
-        // Ten rows are seven and a half now, and seven of them count.
-        assert layout.regions[at].rect[1] == 5.5f32 && layout.regions[at].corner() == [5, 6]
+        // Ten rows are seven and a half now, and seven of them count. The window around the other one is half as large: four and six pixels are two and three.
+        let wanted: Vec<(str, f32, [i32; 2])> = [("icon", 5.5f32, [5, 6]), ("inner", 12.75f32, [12, 13])]
+        for (name, top, corner) in wanted {
+            let .Some(at) = std.slice.find_index(layout.regions, { own => window.element(own.path).path.ends_with(name) }) else { assert false }
+            assert layout.regions[at].rect[1] == top && layout.regions[at].corner() == corner
+        }
     }
 }
