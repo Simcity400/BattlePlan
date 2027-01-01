@@ -28,23 +28,24 @@ enum Question {
     /// The names of the DLC, those that come with the game included, and which of them are not installed.
     DlcNames
 }
+/// `draws`: by whoever only draws (`Layers.for_drawing`), who may have another answer.
 @derive(Eq, Ord, content.kept.Keep)
-struct Asked { sees: Sees, question: Question }
+struct Asked { sees: Sees, draws: bool, question: Question }
 /// An answer by a digest of what the files hold, where their bytes were compared, and by the size and dates of an installed file. Neither where
 /// nobody can say.
 @derive(Copy, Eq, content.kept.Keep)
-struct State { bytes: Option<[u8; 32]>, dated: Option<[u8; 32]> }
+pub struct State { bytes: Option<[u8; 32]>, dated: Option<[u8; 32]> }
 @derive(Eq, content.kept.Keep)
 struct Answered { asked: Asked, state: State }
 
-const NOBODY_KNOWS: State = State { bytes: .None, dated: .None }
+pub const NOBODY_KNOWS: State = State { bytes: .None, dated: .None }
 priv fn told_state(kind: str, text: [u8]) -> State {
     let all = std.hash.Blake3.new()
     push_field(mut all, kind)
     push_field(mut all, text)
     State { bytes: .Some(all.finish()), dated: .None }
 }
-fn State.is_same(own: State, other: State) -> bool {
+pub fn State.is_same(own: State, other: State) -> bool {
     if own.bytes is .Some(a) && other.bytes is .Some(b) { return a == b }
     own.dated is .Some(a) && other.dated is .Some(b) && a == b
 }
@@ -193,7 +194,8 @@ fn Layers.asks(layers: Layers, move question: Question) {
     let .Some(trail) = layers.trail else { return }
     // Without visual mods all but the plain game are one stack.
     let sees: Sees = if layers.sees == .Base || layers.mount.shown.len() > 0 || layers.mount.shown_defines.len() > 0 { layers.sees } else { .RecordedOnly }
-    trail.held.with { mut held => held.asked.push(Asked { sees, question: question.clone() }) }
+    let draws = layers.draws()
+    trail.held.with { mut held => held.asked.push(Asked { sees, draws, question: question.clone() }) }
 }
 /// What somebody else asked for in this reader's name.
 fn Layers.pass_on(layers: Layers, asked: [Asked], words: [u32]) {
@@ -357,7 +359,7 @@ fn Layers.answering(layers: Layers) -> Answering from { layers } {
 }
 /// `words` are those of the files that go with the question. `live`: what `live_stamps` said of its file.
 fn Answering.state(own: Answering, asked: Asked, words: [u32], live: Live) -> State needs { content.Reading } {
-    let layers = Layers { sees: asked.sees, trail: .None, ..own.layers }
+    let layers = Layers { sees: asked.sees, is_drawing: asked.draws, trail: .None, ..own.layers }
     match asked.question {
         .File(path) => match (try own.found(layers, path)) {
             .Ok(.None) => told_state("none", b"")
@@ -413,10 +415,40 @@ priv fn Answering.found(own: Answering, layers: Layers, path: [u8]) -> Option<Hi
 /// The file that a question is about, if it is about one.
 priv fn Answering.file_asked(own: Answering, asked: Asked) -> Option<Hit> needs { content.Reading } {
     match asked.question {
-        .File(path) => (try own.found(Layers { sees: asked.sees, trail: .None, ..own.layers }, path)).ok() ?? .None
+        .File(path) => (try own.found(Layers { sees: asked.sees, is_drawing: asked.draws, trail: .None, ..own.layers }, path)).ok() ?? .None
         .Copy { layer, path } => copy_in(own.layers.mount, own.layers.mount.layers.find_index({ one => copy_owner(one) == layer })?, path)
         _ => .None
     }
+}
+/// The file that these layers answer with, as it was when they were mounted: a read fails where it is another one since. By what it holds where a digest of
+/// that is known, and by where it lies and its size and dates, so that two stacks say the same of the same file.
+pub fn Layers.made_of(layers: Layers, path: str) -> State needs { content.Reading } {
+    let .Some(name) = sanitize(std.bytes.of_str(path)) else { return NOBODY_KNOWS }
+    let .Ok(.Some(hit)) = (try find(layers, name, false)) else { return NOBODY_KNOWS }
+    if hit.fact is .Some(file) { return State { bytes: .Some(layers.mount.packs[0].pieces[file.to_u64()].digest), dated: .None } }
+    let layer: view Layer = layers.mount.layers[hit.layer]
+    let .Some(member) = hit.member else { return NOBODY_KNOWS }
+    let file = layer.inventory.member(member)
+    let stamp = match layer.source { .Archive(_) => layer.inventory.stamp, .Folder(_) => file.stamp }
+    let dated: Option<[u8; 32]> = .None
+    if stamp is .Some(date) {
+        let named = std.hash.Blake3.new()
+        push_field(mut named, layer.path())
+        push_field(mut named, hit.path)
+        push_stamp(mut named, date)
+        dated = .Some(named.finish())
+    }
+    State { bytes: if file.covered && layer.hashed { .Some(file.digest) } else { .None }, dated }
+}
+/// Whether that file is still as it was then.
+pub fn Layers.is_unwritten(layers: Layers, path: str) -> bool needs { content.Reading } {
+    let .Some(name) = sanitize(std.bytes.of_str(path)) else { return false }
+    let .Ok(.Some(hit)) = (try find(layers, name, false)) else { return false }
+    let layer: view Layer = layers.mount.layers[hit.layer]
+    if hit.fact is .Some(_) || !(layer.source is .Folder(_)) { return true }
+    let .Some(member) = hit.member else { return false }
+    let known = layer.inventory.member(member).stamp
+    known is .Some(_) && live_stamp(layer, member) == known
 }
 /// Names the file by its bytes where their digest is known, and by its size and dates where it is installed.
 priv fn Answering.state_of(own: Answering, mount: Mount, hit: Hit, live: Live) -> State needs { content.Reading } {
@@ -483,12 +515,12 @@ priv fn is_asked(layer: Layer, at: u64, endings: Vec<Vec<u8>>, counting: bool) -
 /// made with such a one may be kept.
 pub fn Layers.is_recordings_own(layers: Layers, path: [u8]) -> bool needs { content.Reading } {
     let .Some(own) = sanitize(path) else { return false }
-    layers.mount.carries_files() && layers.answering().is_own(Asked { sees: layers.sees, question: .File(own) })
+    layers.mount.carries_files() && layers.answering().is_own(Asked { sees: layers.sees, draws: layers.draws(), question: .File(own) })
 }
 /// Whether the recording's answer is surely not the installed game's, as far as the mount has seen it. Only the installed files themselves tell
 /// that it is the same.
 fn Answering.is_own(own: Answering, asked: Asked) -> bool needs { content.Reading } {
-    let layers = Layers { sees: asked.sees, trail: .None, ..own.layers }
+    let layers = Layers { sees: asked.sees, is_drawing: asked.draws, trail: .None, ..own.layers }
     match asked.question {
         .File(path) | .From(path) => {
             if (try own.found(layers, path)) is .Ok(.Some(hit)) { return if hit.member is .Some(at) { layers.mount.layers[hit.layer].inventory.member(at).is_own } else { false } }

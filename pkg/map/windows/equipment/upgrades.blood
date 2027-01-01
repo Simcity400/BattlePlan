@@ -31,7 +31,9 @@ fn limits_of(texts: content.texts.localisation.Localisation, upgrade: content.na
         for line in details { limits.lines.push(line.clone()) }
         if unlocked_only && !met && level <= limits.maximum {
             limits.maximum = if level == 0 { 0 } else { level - 1 }
+            // The mark stands before the first condition, without a space of its own.
             limits.blocked = details
+            if limits.blocked.len() > 0 { limits.blocked[0] = "$prefix${limits.blocked[0]}" }
         }
     }
     limits
@@ -74,8 +76,10 @@ priv fn Site.step_hint(site: Site, saving: Saving, upgrade: content.names.equipm
     let up = to > from
     let direction = if up { "NEXT" } else { "PREV" }
     let lines: Vec<str> = []
-    if site.database.upgrade_stats(key) is .Some(group) { lines = site.level_lines(step_stats(group, up), mut warnings) }
-    match (try resource_change(upgrade, from, to)) {
+    let same = try site.given.files.withheld.key(key)
+    if same is .Err(refused) { warnings.push(refused.why.clone()) }
+    if same is .Ok(_) && site.database.upgrade_stats(key) is .Some(group) { lines = site.level_lines(step_stats(group, up), mut warnings) }
+    if same is .Ok(_) { match (try resource_change(upgrade, from, to)) {
         .Ok(changes) => if !changes.is_empty() {
             match (try site.resource_change_text(changes)) {
                 .Ok(text) => {
@@ -88,9 +92,9 @@ priv fn Site.step_hint(site: Site, saving: Saving, upgrade: content.names.equipm
             }
         }
         .Err(why) => warnings.push(why.why.clone())
-    }
+    } }
     let facts = Costs { site, equipment: [.None, .None] }
-    match (try saving.step_cost(facts, site.database, key, from, to)) {
+    if same is .Ok(_) { match (try saving.step_cost(facts, site.database, key, from, to)) {
         .Ok(cost) => {
             let what = if cost < 0 { "REFUND" } else { "COST" }
             let amount = if cost < 0 { 0i64.wrapping_sub(cost) } else { cost }
@@ -99,7 +103,7 @@ priv fn Site.step_hint(site: Site, saving: Saving, upgrade: content.names.equipm
             lines.push(said(texts, "EQUIPMENT_UPGRADE_${direction}_UPGRADE_$what", [("XPICON", .Text(picture_mark(experience.icon()))), ("COST", .Fixed5(amount))]))
         }
         .Err(why) => warnings.push(why.why.clone())
-    }
+    } }
     lines.push("")
     for line in upgrade_clicks(texts, up) { lines.push(line.clone()) }
     map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_UPGRADE_${direction}_UPGRADE_GRANTS"), body: .Some(std.text.join(lines, "\n")) }
@@ -107,20 +111,29 @@ priv fn Site.step_hint(site: Site, saving: Saving, upgrade: content.names.equipm
 
 fn Site.tank_hints(site: Site, saving: Saving, upgrade: content.names.equipment.design.UpgradeDesign, key: str, level: u8, step: Step, unlocked_only: bool, mut warnings: Vec<str>) -> UpgradeHints {
     let texts = site.given.given.texts
-    let lines = if site.database.upgrade_stats(key) is .Some(group) { site.level_lines(group, mut warnings) } else { [] }
+    let same = try site.given.files.withheld.key(key)
+    if same is .Err(refused) { warnings.push(refused.why.clone()) }
+    let lines = if same is .Ok(_) && site.database.upgrade_stats(key) is .Some(group) { site.level_lines(group, mut warnings) } else { [] }
     let label = map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_UPGRADE_EACH_LEVEL_STAT_HEADER"), body: .Some(std.text.join(lines, "\n")) }
     let up = map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_UPGRADE_ALREADY_AT_HIGHEST_LEVEL") }
-    match (try limits_of(texts, upgrade, site.hour.researched, unlocked_only)) {
+    if same is .Ok(_) { match (try limits_of(texts, upgrade, site.hour.researched, unlocked_only)) {
         .Ok(limits) => {
             let maximum = said(texts, "EQUIPMENT_UPGRADE_CURRENT_MAX_LEVEL", [("LEVEL", .Int32(limits.maximum.to_i32()))])
             label.later = .Some("$maximum\n${std.text.join(limits.lines, "\n")}")
             if level < (upgrade.max_level ?? 0) && level >= limits.maximum && !limits.blocked.is_empty() {
                 up.title = coloured("R", up.title)
-                up.body = .Some("\n${text_or_key(texts, "EQUIPMENT_UPGRADE_NEXT_LEVEL_BLOCKED_BY")}\n${std.text.join(limits.blocked, "\n")}")
+                // What the level would give and the clicks follow all the same, only without a price.
+                let more = limits.blocked.clone()
+                more.push("")
+                more.push(text_or_key(texts, "EQUIPMENT_UPGRADE_NEXT_UPGRADE_GRANTS"))
+                for line in lines { more.push(line.clone()) }
+                more.push("")
+                for line in upgrade_clicks(texts, true) { more.push(line.clone()) }
+                up.body = .Some("\n${text_or_key(texts, "EQUIPMENT_UPGRADE_NEXT_LEVEL_BLOCKED_BY")}\n${std.text.join(more, "\n")}")
             }
         }
         .Err(why) => warnings.push(why.why.clone())
-    }
+    } }
     if step.up is .Ok(_) { up = site.step_hint(saving, upgrade, key, level, level + 1, mut warnings) }
     let down = if step.down is .Some(_) { site.step_hint(saving, upgrade, key, level, level - 1, mut warnings) } else {
         map.windows.host.Hover { title: text_or_key(texts, "EQUIPMENT_UPGRADE_ALREADY_AT_LOWEST_LEVEL") }

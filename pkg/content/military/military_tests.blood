@@ -497,6 +497,29 @@ test "what a technology gives" {
     }
 }
 
+test "the technology that a building waits for is told only where all technologies are those of the campaign" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-steps")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        for (path, text) in made_technologies([]) { content.layers.put("$root/steamapps/common/Game/$path", text)? }
+        let addon = "$root/steamapps/workshop/content/394360/111/common/technologies/mod.txt"
+        content.layers.put(addon, "technologies = { early = { enable_building = { building = made_fort level = 1 } } }")?
+        let (identity, packed) = content.layers.remembered_in(root)?
+        for is_other in [false, true] {
+            if is_other { content.layers.put(addon, "technologies = { }")? }
+            let mount = content.layers.mounted_again(root, identity, packed)?
+            defer content.script.close_sample(move mount)
+            mount.words = content.script.sample_words()
+            let names = names_with_units()?
+            let read = try content.military.technology.descriptions.BuildingSteps.read(mount.layers(), names, content.names.equipment.read(mount.layers(), names)?)
+            // Without the mod's own the lowest that is left would pass for the one that was wanted.
+            match read { .Ok(steps) => assert !is_other && steps.of_building("made_fort").any({ step => step == ("early", 1) }), .Err(failure) => assert is_other && failure.why.contains("not all the campaign's") }
+        }
+    }
+}
+
 test "which technology allows a piece of equipment" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?

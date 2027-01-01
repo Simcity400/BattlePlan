@@ -174,20 +174,12 @@ pub fn weather_tooltip(words: map.windows.land_combat.texts.Wording, name: str, 
 
 /// What the game's files say of kinds of sea besides the terrain itself. Read once.
 pub struct Seas {
-    /// The kinds of ships, in the order in which the game counts them.
-    ship_classes: Vec<Vec<u8>>
+    /// The kinds of ships, in the order in which the game counts them, or why these may be others in the campaign.
+    ship_classes: Result<Vec<Vec<u8>>, str>
     dominance_ratio: Result<i64, str>
 }
 pub fn Seas.of(units: content.script.sub_units.SubUnits, defines: content.defines_values.Defines) -> Seas fails { content.Refused } {
-    let ship_classes: Vec<Vec<u8>> = []
-    let index: u32 = 1
-    while units.name(index) is .Some(named) {
-        match named {
-            .Ok(name) => ship_classes.push(std.bytes.of_str(name))
-            .Err(why) => fail content.Refused { why: why.clone() }
-        }
-        index += 1
-    }
+    let ship_classes: Result<Vec<Vec<u8>>, str> = if (try units.all_hold()) is .Err(refused) { .Err(refused.why) } else { .Ok(units.in_content_order()) }
     Seas { ship_classes, dominance_ratio: (try defines.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")).map_err({ move failure => failure.why }) }
 }
 /// The first half of the hover over the picture: the terrain's name, who may rule there, and what it does to each kind of ship. `tag` is the country that looks, or why nobody knows it.
@@ -205,7 +197,9 @@ pub fn Seas.prefix(seas: Seas, words: map.windows.land_combat.texts.Wording, ter
     let (common, lost) = map.windows.land_combat.texts.Block.build(definitions, category.modifiers)?
     for key in lost { dropped.push("Naval terrain $shown common modifier $key has no recorded definition and is dropped as the game drops it.") }
     let any_class = false
-    for class in seas.ship_classes {
+    // Only where the terrain does something else to some of them does it matter which there are.
+    let classes: Vec<Vec<u8>> = if category.classes.is_empty() { [] } else { lent(seas.ship_classes)?.to_owned() }
+    for class in classes {
         let .Some(row) = category.classes.find_index({ own => own.0 == class }) else { continue }
         let (block, gone) = map.windows.land_combat.texts.Block.build(definitions, category.classes[row].1)?
         for key in gone { dropped.push("Naval terrain $shown class ${std.text.from_utf8_lossy(class)} modifier $key has no recorded definition and is dropped as the game drops it.") }
@@ -247,21 +241,29 @@ priv fn adjusts(own: content.script.terrain.TerrainAdjuster) -> bool { own.movem
 /// let text = sky_text(words, prefix, Block.of_values([(rain, -20_000)]), Block.of_values([]), ["weather_rain_light"], definitions)?
 /// ```
 pub fn sky_text(words: map.windows.land_combat.texts.Wording, prefix: str, weather: map.windows.land_combat.texts.Block, night: map.windows.land_combat.texts.Block, active: [str], definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } {
-    let listed = map.windows.land_combat.texts.Describing { prefix: LISTED, mask: 1 }
-    let by_weather = weather.describe(definitions, words, listed)?
-    let by_night = night.describe(definitions, words, listed)?
+    let by_weather = listed_block(words, weather, definitions, 1)?
+    let by_night = listed_block(words, night, definitions, 1)?
     let names: Vec<str> = []
     for name in active { names.push(words.token(name, [])?) }
     if active.is_empty() { names.push(words.token("weather_none", [])?) }
     let heading = words.say("WEATHER_MODIFIERS", [("WEA", .Text(std.text.join(names, ", ")))])?
     let text = "${map.base.with_newlines(prefix, 2)}\u{11}H$heading\u{11}!\n"
-    if !by_weather.is_empty() { text.push("$LISTED${without_marks(by_weather)}") }
+    text.push(by_weather)
     if !by_night.is_empty() {
-        text = "${map.base.with_newlines(text, 2)}\n\u{11}H${words.say("NIGHT_MODIFIERS", [])?}\u{11}!\n$LISTED${without_marks(by_night)}"
+        text = "${map.base.with_newlines(text, 2)}\n\u{11}H${words.say("NIGHT_MODIFIERS", [])?}\u{11}!\n$by_night"
     }
     text
 }
 priv const LISTED: str = "  - "
+/// The modifiers of one of the categories in `mask`, a line for each behind a mark. Without any it is empty.
+///
+/// ```blood
+/// let lines = listed_block(words, Block.of_values([(rain, -20_000)]), definitions, 2)?
+/// ```
+pub fn listed_block(words: map.windows.land_combat.texts.Wording, block: map.windows.land_combat.texts.Block, definitions: map.windows.land_combat.texts.Definitions, mask: u32) -> str fails { content.Refused } {
+    let lines = block.describe(definitions, words, map.windows.land_combat.texts.Describing { prefix: LISTED, mask })?
+    if lines.is_empty() { "" } else { "$LISTED${without_marks(lines)}" }
+}
 /// Without the marks at the beginning, however many there are.
 priv fn without_marks(text: str) -> str {
     let rest: view str = text

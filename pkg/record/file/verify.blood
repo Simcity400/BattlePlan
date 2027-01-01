@@ -448,7 +448,7 @@ pub fn read_alone(raw: [u8], coding: Coding) fails { Refused } {
         }
         .LogRows => { let _ = LogRows.decode(raw, coding)? }
         .LogAmendments => { let _ = Amendments.decode(raw, coding, [.Number, .Bytes, .Number, .Bytes])? }
-        .Pack | .Bundle => { let _ = slot_weights(raw)? }
+        .Pack | .Bundle => { let _ = slot_weights(raw, coding)? }
         _ => ()
     }
 }

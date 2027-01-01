@@ -14,11 +14,11 @@ pub struct StraitVerdicts {
     rules: u64
     runs: Vec<RunVerdicts>
     refusals: Vec<str>
-    priv known: std.BTreeMap<str, u32>
+    known: std.BTreeMap<str, u32>
     /// The tables that scripts were found to miss, for the next hours.
     priv tables: Vec<record.tables.Table>
     /// Whether every rule can be followed; none before anybody has looked.
-    priv all_steady: Option<bool>
+    all_steady: Option<bool>
 }
 
 /// What stands in a recording for the whole of a run, for these countries (straits_stored.blood).

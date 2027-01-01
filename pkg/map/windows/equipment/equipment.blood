@@ -27,18 +27,19 @@ pub fn design_of(subject: str) -> u64 fails { map.windows.host.Unshown } {
 /// the same frame. More of them once a module, a role or a company is changed or chosen, because scripts then decide. Fails when `sub_view` or
 /// `saved_edit` is no `Edit`.
 pub fn reads_of(view_: map.windows.host.WindowView) -> Vec<record.derive.Reads> fails { map.windows.host.Unshown } {
-    let (scripted, comparing) = hour_needs(view_)?
+    let (scripted, comparing, judged) = hour_needs(view_)?
     let reads = reads_with(scripted)
+    if judged { for own in USE_READS { reads.push(record.derive.Reads { table: own.table, columns: own.columns.clone() }) } }
     if comparing { reads.push(record.derive.Reads { table: .CountryIntel, columns: "army air navy" }) }
     reads
 }
 /// Whether the view also needs role definitions and the tables for naming ideas.
 pub fn asks_scripts(view_: map.windows.host.WindowView) -> bool fails { map.windows.host.Unshown } { hour_needs(view_)?.0 }
-/// Both decisions belong in the hour cache key.
-pub fn hour_needs(view_: map.windows.host.WindowView) -> (bool, bool) fails { map.windows.host.Unshown } {
+/// The three decisions belong in the hour cache key. The last one: whether Save asks if the original is in use.
+pub fn hour_needs(view_: map.windows.host.WindowView) -> (bool, bool, bool) fails { map.windows.host.Unshown } {
     let edit = Edit.read(view_.sub_view)?
     let saved = Edit.read(view_.saved_edit)?
-    (edit.uses_scripts(needs_teams(edit, saved) || view_.presets.browsing), edit.comparison is .Some(_))
+    (edit.uses_scripts(needs_teams(edit, saved) || view_.presets.browsing), edit.comparison is .Some(_), edit.is_edited() && !view_.is_draft && view_.saved_edit is .None)
 }
 /// The list already needs the module conditions, before any choice is hovered or fitted.
 fn Edit.uses_scripts(edit: Edit, with_teams: bool) -> bool {
@@ -103,8 +104,8 @@ pub trait DesignSource {
     fn find(mut own: Self, icon: map.windows.host.Icon) -> Finding
     /// The pictures that a country may choose for a kind of equipment, each once.
     fn pictures(own: Self, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str>
-    /// The models that it may choose and that the game declares, the best first. `maker`: whose ideology and culture count. `unit`: the sub-unit that carries it.
-    fn models(own: Self, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<str>, str>
+    /// The models that the pools give it and that the game declares, the heaviest first. `maker`: whose ideology and culture count. `unit`: the sub-unit that carries it.
+    fn models(own: Self, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<content.graphics.equipment_graphics.Candidate>, str>
     /// None: the idea is called by its token.
     fn idea_name(own: Self, ask: IdeaAsk) -> Result<Option<IdeaText>, str>
 }

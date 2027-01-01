@@ -21,8 +21,8 @@ enum Named {
     Saved(str)
 }
 
-/// A recording that has its place, and why it kept a name that is out of date.
-struct PlacedAt { path: str, unrenamed: Option<str> = .None, by_tag: Option<str> = .None, unconfirmed: Option<str> = .None }
+/// A recording that has its place, and why it kept a name that is out of date. `original`: where the one of November 2026 is now that was waiting unseen beside it.
+struct PlacedAt { path: str, unrenamed: Option<str> = .None, by_tag: Option<str> = .None, unconfirmed: Option<str> = .None, original: Option<str> = .None }
 
 priv fn load_settings(naming: Naming) -> record.settings.RecorderSettings needs { publish.Outside } fails { publish.Failed } { record.settings.RecorderSettings.load(naming.settings) catch { why => fail failure(naming.settings, why.why) } }
 
@@ -53,8 +53,15 @@ priv fn several_in(heard: publish.live.Heard, spans: [record.session.Span]) -> O
 }
 
 /// Puts a recording that is saved for the first time into the recordings' folder, and gives any other a better name than it has, if
-/// the user didn't choose it.
+/// the user didn't choose it. What lay beside it unseen comes along, also when somebody was cut off right before that.
 fn place(places: Places, campaign: str, path: str, naming: Naming, named: Named) -> PlacedAt needs { publish.Outside } fails { publish.Failed } {
+    let placed = placed_itself(places, campaign, path, naming, named)?
+    if is_unsaved_recording(placed.path) { return placed }
+    placed.original = publish.live.bring_originals(record.settings.unsaved_folder(places.recordings), campaign, placed.path)
+    if placed.original is .Some(own) { say("Campaign $campaign: its original of November 2026 is $own") }
+    placed
+}
+priv fn placed_itself(places: Places, campaign: str, path: str, naming: Naming, named: Named) -> PlacedAt needs { publish.Outside } fails { publish.Failed } {
     let is_unsaved = is_unsaved_recording(path)
     if named is .Live && !is_unsaved { return PlacedAt { path: path.clone() } }
     let (stem, by_tag): (str, Option<str>) = ("", .None)

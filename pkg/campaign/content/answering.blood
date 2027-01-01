@@ -30,6 +30,7 @@ pub layer Recorded(own: view Content, countries: view Countries, telling: view T
     fn elided_filled(key: str, fills: [facts.rules.Fill]) -> Option<str> { own.elided_text(key, fills) }
     fn needs_fill(key: str, name: str, fills: [facts.rules.Fill]) -> bool { own.wants_fill(key, name, fills) }
     fn expand_for(scope: facts.rules.Scope, hour: i32, key: str, text: str) -> Result<str, str> { own.tell_with(telling, .Some(countries), on, line, hour, .About(scope.clone()), key, text) }
+    fn event_text_key(about: facts.rules.Occurrence, hour: i32, token: str, is_title: bool) -> Result<str, str> { own.tell_with(telling, .Some(countries), on, line, hour, .EventKey { about: about.clone(), is_title }, token, "") }
     fn scripted_focus_icon(tag: str, hour: i32, token: str, continuous: bool) -> Result<str, str> { own.tell_with(telling, .Some(countries), on, line, hour, .FocusIcon { tag: tag.clone(), is_continuous: continuous }, token, "") }
     fn worlds_wanted(most: u64) -> Option<facts.kit.CarriedWants> { telling.wanted(most).carry() }
     fn awaits_worlds() -> bool { !telling.is_beside && telling.has_waiting() }

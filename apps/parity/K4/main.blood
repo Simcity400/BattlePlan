@@ -251,7 +251,7 @@ priv fn Playing.call(mut playing: Playing, mut script: Script) needs { Played } 
         return
     }
     if (if own is .Some(hook) { Option<collector.timing.Family>.Some(hook.family()) } else { family_saying(site) }) is .Some(family) { playing.families.push(family) }
-    if site == DAILY_GRANTS { playing.text.push("grants ${arguments[0]}\n") }
+    if site == DAILY_GRANTS { playing.text.push("grants ${arguments[0]}${folders_of(arguments[0]) ?? ""}\n") }
     playing.say_whose(site, arguments[0], " shares")
     let call = collector.core.Call.made(own ?? .NuclearImpact, caller, arguments)
     call.kept = FILLED

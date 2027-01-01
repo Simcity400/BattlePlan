@@ -1,7 +1,10 @@
 namespace content.politics
 
 /// A file of a mod for each reader that tells what a definition says, and what is asked of it.
-priv const FILES: [(str, str); 17] = [
+priv const FILES: [(str, str); 21] = [
+    ("common/units/equipment/a.txt", "equipments = { made_tank = { is_archetype = yes year = 1936 } }")
+    ("common/weather.txt", "settings = { temperature = { } }")
+    ("common/dynamic_modifiers/a.txt", "made_burden = { made_speed = 1 }"), ("common/map_modes/a.txt", "made_mode = { top = { type = none } }")
     ("common/factions/templates/a.txt", "made_template = { name = THEN }"), ("common/occupation_laws/a.txt", "made_law = { icon = 5 tooltip = tip }"), ("common/scientist_traits/a.txt", "made_trait = { name = N }")
     ("common/combat_tactics.txt", "phases = { } made_tactic = { }"), ("common/military_industrial_organization/organizations/a.txt", "made_firm = { icon = GFX_firm }")
     ("common/military_industrial_organization/policies/a.txt", "made_policy = { name = P icon = GFX_p }"), ("common/unit_leader/a.txt", "leader_traits = { made_one = { } }"), ("common/abilities/a.txt", "ability = { made_push = { icon = GFX_push } }")
@@ -12,9 +15,10 @@ priv const FILES: [(str, str); 17] = [
     ("common/country_leader/a.txt", "leader_traits = { made_minister = { equipment_bonus = { made_tank = { made_speed = 1 } } } }")
 ]
 /// A common reward and a group that a file of the mod had, and that no file has after the update.
-priv const GONE: [(str, str); 2] = [("common/special_projects/prototype_rewards/b.txt", "gone_shared = { option = { token = o } }"), ("common/equipment_groups/b.txt", "gone_group = { equipment_type = { b } }")]
+priv const GONE: [(str, str); 3] = [("common/units/equipment/b.txt", "equipments = { gone_tank = { is_archetype = yes year = 1936 } }"), ("common/special_projects/prototype_rewards/b.txt", "gone_shared = { option = { token = o } }"), ("common/equipment_groups/b.txt", "gone_group = { equipment_type = { b } }")]
 /// Files that nobody changes. What the game asks to name its map.
-priv const KEPT: [(str, str); 3] = [
+priv const KEPT: [(str, str); 4] = [
+    ("common/units/equipment/c.txt", "equipments = { made_child = { archetype = made_tank } made_orphan = { archetype = gone_tank } } duplicate_archetypes = { made_copy = { archetype = made_tank } }")
     ("common/occupation_laws/b.txt", "kept_law = { icon = 5 }")
     ("common/special_projects/projects/b.txt", "kept_project = { unique_prototype_rewards = { own_kept = { option = { token = o } } } generic_prototype_rewards = { made_shared gone_shared } }")
     ("map/default.map", "definitions = \"definition.csv\"\nprovinces = \"provinces.bmp\"\npositions = \"positions.txt\"\nterrain = \"terrain.bmp\"\nrivers = \"rivers.bmp\"\nheightmap = \"heightmap.bmp\"\ntree_definition = \"trees.bmp\"\ncontinent = \"continent.txt\"\nadjacency_rules = \"adjacency_rules.txt\"\nadjacencies = \"adjacencies.csv\"\nambient_object = \"ambient_object.txt\"\nseasons = \"seasons.txt\"\n")
@@ -22,6 +26,8 @@ priv const KEPT: [(str, str); 3] = [
 /// What each reader refuses, by the names of the definitions.
 priv fn refused_by(layers: content.layers.Layers) -> Vec<(str, str)> needs { content.Reading } fails { content.Failure, content.Refused } {
     let names = content.script.sample_names()
+    let equipment = content.names.equipment.read(layers, names)?
+    equipment.withhold(layers.unsure(["common/units/equipment"]))
     let laws = content.politics.occupation_laws.read(layers, names)?
     let firms = content.military.mio_traits.read(layers, names)?
     firms.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))
@@ -52,6 +58,11 @@ priv fn refused_by(layers: content.layers.Layers) -> Vec<(str, str)> needs { con
     let trait_why = if leaders.traits.get("made_one") is .Some(own) { std.text.join(own.unsupported, "; ") } else { "not there" }
     let region_why = if regions.regions.get_view(7) is .Some(own) { match own.name_key { .Ok(key) => if key == "REGION_7" { "" } else { key.clone() }, .Err(why) => why.clone() } } else { "not there" }
     [
+        ("made_tank", why_not(try equipment.holds(b"made_tank"))), ("made_tank", why_not(try equipment.all_hold()))
+        // Those whose archetype is another one now or gone, one copied from it, and one that no file has any more.
+        ("made_child", why_not(try equipment.holds(b"made_child"))), ("made_orphan", why_not(try equipment.holds(b"made_orphan"))), ("made_copy", why_not(try equipment.holds(b"made_copy"))), ("made_tank", why_not(try equipment.none_gone())), ("gone_tank", why_not(try equipment.holds(b"gone_tank")))
+        ("made_weather", match (try content.weather.province_modifier_rules(layers)) { .Ok(_) => "", .Err(failure) => failure.why.clone() })
+        ("made_burden", why_not(try content.politics.dynamic_modifiers.read(layers, names)?.find("made_burden"))), ("made_mode", why_not(try content.map.scripted_map_modes.read(layers)?.known.holds("made_mode")))
         ("made_template", why_not(try content.politics.faction_templates.read(layers, names)?.get("made_template"))), ("made_law", why_not(try laws.find("made_law"))), ("kept_law", why_not(try laws.find("kept_law")))
         ("made_trait", why_not(try content.politics.seen(scientists.get("made_trait")?)?.display_key())), ("made_tactic", tactics.tactics[0].unproven.clone() ?? ""), ("made_firm", why_not(try firms.tree("made_firm")))
         ("made_firm", why_not(try organisations.template(b"made_firm"))), ("made_policy", why_not(try organisations.policies.policy(b"made_policy"))), ("made_one", trait_why)

@@ -31,6 +31,7 @@
 /// With `bill` the camera stands, pans and plays at six heights (with `rests HOURS` it stands while so many hours a second play, and with `jumps` as well it leaps between the two places), and every picture tells what each of its parts cost the card (`map.view.Mark`), with the interface in a picture like the window's. `wide` makes
 /// every picture 3440 x 1440.
 ///
+/// `places`: near the ground too, land is looked up by its place on the map while the camera moves (`map.ground.ColouredGround`). With `tells` each picture says what lies there.
 /// `proves`: in every fifth picture, and in each in which ground of other colours or snow was drawn anew, the land that was kept is held against the same land drawn whole, texel for texel. Its times say nothing.
 /// With `even` it looks in each picture where the figure and the counter of every stack are drawn beside where the rows of the hours have its units (even.blood). That costs time, so such a flight says nothing about the cost.
 /// With `parts` a second list says for each picture what every part of it costs the thread that draws (`sys.marks.Laps`), in cycles, which layers it built itself, how long the parts took by the clock, and when it began;
@@ -141,6 +142,45 @@ priv fn legs_billed(place: [f32; 2]) -> Vec<Leg> {
     }
     legs.push(Leg { name: "zooms in", doing: .Turns(1, 2), pictures: 120 })
     legs.push(Leg { name: "zooms out", doing: .Turns(-1, 2), pictures: 120 })
+    legs
+}
+/// Of two pictures of four bytes a texel: how far the block of 16 by 16 that is farthest apart is, in the mean of its three colours, in hundredths of a step; and how many texels are apart by more than one step.
+priv fn farthest_block(a: Vec<u8>, b: Vec<u8>, size: [u32; 2]) -> (u64, u64) {
+    let (wide, high, most, more): (u64, u64, u64, u64) = (size[0].to_u64() / 16, size[1].to_u64() / 16, 0, 0)
+    for down in 0..high { for across in 0..wide {
+        let sums: [i64; 3] = [0, 0, 0]
+        for y in 0..16u64 {
+            let row = ((down * 16 + y) * size[0].to_u64() + across * 16) * 4
+            if a[row..row + 64] == b[row..row + 64] { continue }
+            for x in 0..16u64 {
+                let far = false
+                for part in 0..3u64 {
+                    let by = a[row + x * 4 + part].to_i64() - b[row + x * 4 + part].to_i64()
+                    sums[part] += by
+                    if by > 1 || by < -1 { far = true }
+                }
+                if far { more += 1 }
+            }
+        }
+        for sum in sums { most = std.num.max(most, (sum.unsigned_abs() * 100 / 256)) }
+    } }
+    (most, more)
+}
+/// With `turns` each height above the fog is gone through four times, by turns with land looked up by its place and as ever: the camera stands until the light of the day does, and then is pulled along. With `stills` fog and water stand, as with reduced motion. With `plays` time goes on meanwhile, with `only HEIGHT` it is that height alone.
+priv fn legs_by_turns(place: [f32; 2], plays: bool, only: Option<f64>) -> Vec<Leg> {
+    let (legs, word): (Vec<Leg>, str) = ([], if plays { "plays" } else { "stands" })
+    // Behind an opening the card colours the rest of the map, 2 ms a picture on a weak one, for some 700 pictures: over before the first turn, or one side would pay for it.
+    legs.push(Leg { name: "to come to rest", doing: .Goes(place, if only is .Some(own) { own.to_f32() } else { 700.0f32 }), pictures: 900 })
+    for (height, name) in BILLED {
+        if only is .Some(own) && own != height.to_f64() || only is .None && height < 500.0f32 { continue }
+        legs.push(Leg { name: "to $name", doing: .Goes(place, height), pictures: 60 })
+        for turn in 0..4 {
+            let way = if turn % 2 == 0 { "by place" } else { "as ever" }
+            legs.push(Leg { name: "$word $name $way", doing: .Rests, pictures: 110 })
+            legs.push(Leg { name: "${if plays { "plays, pulled" } else { "pans" }} $name $way", doing: .Drags([if turn < 2 { -9.37f32 } else { 9.37f32 }, 3.41f32]), pictures: 44 })
+            legs.push(Leg { name: "${if plays { "plays, stops" } else { "stops" }} $name $way", doing: .Rests, pictures: 40 })
+        }
+    }
     legs
 }
 /// With `rests HOURS` the camera stands still at each height while the campaign plays so many hours a second.
@@ -323,6 +363,8 @@ fn flight(whole: WholeHour, mut card: wgpu.Card, mut out: Out) needs { All, std.
     // Which raids could be started is worked out from the scripts of the hour, for seconds and on a thread of its own: M22's, and no part of this.
     let graphics = whole.options.graphics
     graphics.raid_icons = false
+    // As the app has it unless somebody switches it off.
+    if whole.bench.says("nights") { graphics.day_night = true }
     let options = map.layers.run.MapOptions { graphics, overlay: map.layers.run.Overlay.shown(graphics, .None), ..whole.options.to_owned() }
     // `sees TAG`: as this country, for the front of another one than the player's.
     let seen_as = whole.bench.args.view_of().find_index({ own => own == "sees" })
@@ -457,7 +499,7 @@ priv fn both_flights(of: WholeHour, given: map.view.MapGiven, mut memory: map.vi
         course.drags = name == "dragged" || course.steps
         course.plays = course.plays && name != "let go" && name != "leapt"
         course.leaps = if name == "leapt" { .Some(speed.to_i32()) } else { .None }
-        if name == "bill" { course.legs = if of.bench.says("jumps") { legs_jumped(course.places[0], course.places[1]) } else if of.bench.number("rests") is .Some(_) { legs_rested(course.places[0]) } else { legs_billed(course.places[0]) } } else if name == "opened near" { course.legs = if course.clicks is .Some(_) { legs_clicked() } else { legs_opened(if of.bench.says("even") { .Some(course.places[0]) } else { .None }) } } else if name == "leapt" { course.legs = legs_leapt() } else if name == "flung" { course.legs = legs_flung() } else if course.steps { course.legs = legs_stepped(course.places[0]) } else if name == "dragged" || name == "let go" { course.legs = if course.swings is .Some(_) && name == "dragged" { legs_swung() } else { legs_dragged() } } else if name != "cold" && name != "warm" {
+        if name == "bill" { course.legs = if of.bench.says("turns") { legs_by_turns(course.places[0], of.bench.says("plays"), of.bench.number("only")) } else if of.bench.says("jumps") { legs_jumped(course.places[0], course.places[1]) } else if of.bench.number("rests") is .Some(_) { legs_rested(course.places[0]) } else { legs_billed(course.places[0]) } } else if name == "opened near" { course.legs = if course.clicks is .Some(_) { legs_clicked() } else { legs_opened(if of.bench.says("even") { .Some(course.places[0]) } else { .None }) } } else if name == "leapt" { course.legs = legs_leapt() } else if name == "flung" { course.legs = legs_flung() } else if course.steps { course.legs = legs_stepped(course.places[0]) } else if name == "dragged" || name == "let go" { course.legs = if course.swings is .Some(_) && name == "dragged" { legs_swung() } else { legs_dragged() } } else if name != "cold" && name != "warm" {
             course.legs = if name == "playing" { legs_played() } else { legs_fast() }
             course.plays = true
             course.motion.place(mut course.camera, course.places[0], .Some(2900.0f32), of.bench.basis.picked_land())
@@ -762,7 +804,7 @@ fn picture(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, mut
     let (hour, fraction) = course.hour(of)
     let is_paced = !log.paced.is_empty() && course.is_held && course.drags
     if is_paced { wait_for_hour(given, source, hour, mut view_, beside, mut log)? }
-    let turn = map.view.ViewTurn { hour, fraction, seek: course.leapt, pace: if course.drags { .Jumps } else if course.plays { .Runs(course.speed) } else { .Stands }, clocks: map.view.Clocks { ambient: course.clock, gliding: course.clock }, camera: course.camera, target: course.motion.target(), options: course.options, marked: course.marked(of.marked), interface: true }
+    let turn = map.view.ViewTurn { hour, fraction, seek: course.leapt, pace: if course.drags { .Jumps } else if course.plays { .Runs(course.speed) } else { .Stands }, clocks: map.view.Clocks { ambient: if bench.says("stills") { 1.0f32 } else { course.clock }, gliding: course.clock }, camera: course.camera, target: course.motion.target(), options: course.options, marked: course.marked(of.marked), interface: true }
     let is_measured = bench.says("parts")
     log.laps.begin(is_measured)
     view_.laps.begin(is_measured)
@@ -781,6 +823,7 @@ fn picture(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, mut
     let drawn = went
     if gone != .Same {
         let (seconds, speed, is_even) = (course.clock, course.speed, bench.says("even") && course.plays)
+        if bench.says("turns") { view_.pause_colours(leg.ends_with("as ever")) }
         view_.clock = if !timer.parts.is_empty() && timer.next < TIMED { .Some(map.view.CardClock { times: timer.parts[0].places, first: timer.first() }) } else { .None }
         view_.laps.begin(is_measured)
         // On a thread beside the picture, as the app lays its interface.
@@ -795,6 +838,7 @@ fn picture(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, mut
         let (filled, written) = lay_and_write(mut view_, picture, given, now, source, lent, card, course.screen, mut ring)
         lent.close_drain { move own => over.push_linear(move own) }
         view_.give_back(move picture)
+        if bench.says("tells") { std.sys.Stdio.eprintln("$leg ${log.lines.len()} ${view_.colours_told()}") }
         if written is .Err(fault) { fail Broken { why: fault.why.clone() } }
         if filled is .Some(fault) { fail Broken { why: fault.why.clone() } }
         if is_even {
@@ -808,7 +852,18 @@ fn picture(of: WholeHour, given: map.view.MapGiven, source: map.view.Source, mut
         send(given.world, mut view_, mut over, mut timer, mut card, mut ring, mut log) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
         log.laps.lap(.HandOver)
     } else { log.card_at.push(std.u64.MAX) }
-    if bench.says("proves") && gone != .Same {
+    if (bench.says("places") || bench.says("turns")) && bench.says("proves") && gone != .Same {
+        let both = view_.land_both_ways(given.world, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+        if both is .Some(own) {
+            let before = 0u64
+            for line in log.land { if line.starts_with("both\t$leg\t") { before += 1 } }
+            let (apart, by_more) = farthest_block(own[2], own[3], course.screen)
+            log.land.push("both\t$leg\t$before\t$apart\t$by_more\t${view_.colours_told()}")
+            // Two of each height, one while time plays: a picture has 16 MB.
+            if leg.starts_with("pans") && before is 10 | 11 || leg.starts_with("stands") && before == 20 || leg.starts_with("plays") && before == 40 { for at in 0..2u64 { log.pictures.push(("both $leg $before ${if at == 0 { "looked up" } else { "in place" }}", own[at].clone())) } }
+            if leg.starts_with("stands") && before == 20 { for at in 0..2u64 { log.pictures.push(("shown $leg ${if at == 0 { "looked up" } else { "in place" }}", own[at + 2].clone())) } }
+        }
+    } else if bench.says("proves") && gone != .Same {
         let compared = view_.compare_land(given.world, log.lines.len() % 5 != 0, mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
         if compared is .Some((step, others)) { log.land.push("$leg\t${log.lines.len()}\t$step\t$others") }
     }

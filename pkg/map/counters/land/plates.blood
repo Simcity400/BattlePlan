@@ -120,7 +120,6 @@ struct Counter {
 /// What counters are worked out from.
 @derive(Copy)
 struct PlateGiven {
-    made: map.layers.counters.Made
     countries: view map.layers.counters.Countries
     part: view LandCounters
     art: view map.gui.sprites.Art

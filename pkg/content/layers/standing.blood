@@ -57,6 +57,15 @@ fn Seen.note(mut seen: Seen, path: str, move witness: Witness) -> bool {
     seen.paths.insert(path.clone(), known)
     true
 }
+/// What stands there now in place of what was seen the same way. A path that nobody has looked at stays unknown.
+fn Seen.see_again(mut seen: Seen, path: str, witness: Witness) {
+    let known = seen.paths.get_cloned(path) ?? []
+    let at = known.find_index({ old => same_way(old, witness) })
+    if at is .Some(own) {
+        known[own] = witness.clone()
+        seen.paths.insert(path.clone(), known)
+    }
+}
 fn Seen.link(mut seen: Seen, path: str, link: Link) {
     if seen.links.contains(path) { return }
     seen.links.insert(path.clone(), link.clone())
@@ -194,6 +203,54 @@ priv fn still(path: str, witness: Witness, doubted: Set<str>) -> bool needs { co
     now == witness
 }
 
+/// A digest of all that the mount's layers were on the disk: where they lie, which files they have, the size, the number and the dates of each, and which of them can be seen. Whoever finds it the same has the same files before him, compared or not, and so the
+/// comparison says the same of them. None where the stamp of a file is not to be believed.
+fn Mount.looked_at(mount: Mount) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    if mount.standing.held.with({ held => !held.doubted.is_empty() || !held.seen.doubted.is_empty() }) { return .None }
+    let all = std.bytes.Bytes.new()
+    for layer in mount.layers {
+        let path = layer.path()
+        push_seen(mut all, layer.id)
+        push_seen(mut all, path)
+        push_seen(mut all, layer.withheld.clone() ?? "")
+        push_seen(mut all, layer.art_unmounted.clone() ?? "")
+        push_seen(mut all, layer.unproven.clone() ?? "")
+        push_seen(mut all, layer.name())
+        if layer.inventory.stamp is .Some(archive) { push_stamp_in(mut all, archive) }
+        for folder in layer.inventory.folders {
+            push_seen(mut all, folder.path)
+            all.push_bytes(folder.names)
+            all.push_bytes(folder.stamps)
+        }
+        // The folder tells nothing sure of a file that has several names, or that a link leads to.
+        let asked = layer.inventory.several.clone()
+        for at in 0..layer.inventory.count() { if layer.inventory.member(at).link { asked.push(at) } }
+        for at in asked {
+            let .Ok(name) = (try text_of(layer.inventory.path(at))) else { return .None }
+            let .Ok(stamp) = (try stamp_of(joined(path, name))) else { return .None }
+            push_stamp_in(mut all, stamp)
+        }
+    }
+    // Which layer answers for each file, whatever has decided it: a mod's descriptor may lie outside its folder, and it says which folders of the game the mod takes the place of.
+    push_stack(mut all, mount.recorded)
+    for stack in mount.shown { push_stack(mut all, stack) }
+    for stack in mount.shown_defines { push_stack(mut all, stack) }
+    push_seen(mut all, mount.names_withheld.clone() ?? "")
+    push_seen(mut all, mount.names_of_today.clone() ?? "")
+    .Some(std.hash.blake3(all))
+}
+priv fn push_stack(mut all: std.bytes.Bytes, stack: Stack) {
+    all.push_u64_le(stack.at.len())
+    for at in stack.at { all.push_u64_le(at) }
+    all.push_u64_le(stack.effective.len())
+    for top in stack.effective { all.push_u64_le(top.layer.to_u64() << 32 | top.member.to_u64()) }
+}
+priv fn push_seen(mut all: std.bytes.Bytes, word: str) {
+    all.push_u64_le(word.len())
+    all.push_bytes(std.bytes.of_str(word))
+}
+priv fn push_stamp_in(mut all: std.bytes.Bytes, stamp: FileStamp) { for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { all.push_u64_le(word) } }
+
 priv fn names_in(entries: sys.files.Listing) -> [u8; 32] {
     let all = std.bytes.Bytes.with_capacity(entries.len() * 40)
     for at in 0..entries.len() {
@@ -208,7 +265,7 @@ priv fn stamps_digest(stamps: Vec<FileStamp>) -> [u8; 32] {
     for stamp in stamps { for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { all.push_u64_le(word) } }
     std.hash.blake3(all)
 }
-priv fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
+fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
     let words = std.bytes.Bytes.new()
     for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { words.push_u64_le(word) }
     hash.update(words)
@@ -237,6 +294,10 @@ struct Held {
     quiet: Option<u64>
     /// What was read, by its true place and a digest of its bytes, in layers whose files have none that could refuse them.
     read: Map<str, u64>
+    /// How often the pictures of the mods were read, by the names that their layers have for them, in small letters. Only up: who came later counts too.
+    pictures_read: Map<str, u32> = Map.new()
+    /// Files that changed under the mount and whose new state it stands for since (`Mount.take_over`), by their places.
+    taken_over: Map<str, FileStamp> = Map.new()
     /// The first file that a read found changed.
     met: Option<str>
     /// Paths changed since this installation was read, including changes before the watches began.
@@ -343,6 +404,20 @@ fn Standing.reads_alike(standing: Standing, file: str, name: str, bytes: [u8], s
         alike
     }
 }
+fn Standing.count_picture(standing: Standing, name: [u8]) {
+    let lower = content.parser.lower(name)
+    if !content.layers.is_picture(lower) { return }
+    let key = display(lower)
+    standing.held.with { mut held =>
+        let times = (held.pictures_read.get_cloned(key) ?? 0) + 1
+        held.pictures_read.insert(key.clone(), times)
+    }
+}
+/// Whether the mount stands for this state of a file that is another one than when it was listed.
+fn Standing.stands_for(standing: Standing, path: str, now: FileStamp) -> bool {
+    // As the list of a folder has it, which knows less of a file than the file itself.
+    standing.held.with { mut held => if held.taken_over.get_cloned(path) is .Some(listed) { same_content_stamp(listed, now) } else { false } }
+}
 /// A read has found a file that is not the one that was mounted.
 fn Standing.meet(standing: Standing, why: str, path: str) {
     standing.held.with { mut held =>
@@ -354,7 +429,7 @@ fn Standing.count(standing: Standing, failure: content.Failure) {
     if failure.cause is .NotFound | .Content { return }
     standing.held.with { mut held =>
         held.failed += 1
-        if failure.cause is .System | .Denied | .Unread { held.interrupted = .Some((held.failed, failure.why.clone())) }
+        if failure.is_passing() { held.interrupted = .Some((held.failed, failure.why.clone())) }
     }
 }
 
@@ -375,11 +450,15 @@ priv fn Mount.folders_for(mount: Mount, mods: bool) -> Vec<(str, bool)> {
         for layer in mount.layers {
             if mods && !(layer.role is .Mod | .Visual) { continue }
             if layer.art_unmounted is .Some(_) { continue }
-            match layer.source {
-                .Folder(root) => add_place(mut all, root, true)
-                .Archive(path) => add_place(mut all, folder_above(path), false)
+            let places: Vec<(LayerSource, Option<str>)> = [(layer.source.clone(), layer.descriptor.clone())]
+            if layer.gave_way is .Some(own) { places.push(own.clone()) }
+            for (source, descriptor) in places {
+                match source {
+                    .Folder(root) => add_place(mut all, root, true)
+                    .Archive(path) => add_place(mut all, folder_above(path), false)
+                }
+                if descriptor is .Some(path) { add_place(mut all, held.seen.truly(folder_above(path)), false) }
             }
-            if layer.descriptor is .Some(path) { add_place(mut all, held.seen.truly(folder_above(path)), false) }
         }
         if mods && all.is_empty() { return [] }
         if !mods { for folder in held.seen.broken { add_place(mut all, folder, true) } }
@@ -414,7 +493,7 @@ pub fn Mount.mod_edited(mount: Mount, folders: Vec<(str, bool)>) -> bool needs {
     for (path, witness) in asked { if !still(path, witness, doubted) { return true } }
     false
 }
-priv fn Mount.mod_rows(mount: Mount, folders: Vec<(str, bool)>) -> Vec<(str, Witness)> {
+fn Mount.mod_rows(mount: Mount, folders: Vec<(str, bool)>) -> Vec<(str, Witness)> {
     let watched = watched_by(folders)
     mount.standing.held.with { mut held =>
         let out: Vec<(str, Witness)> = []
@@ -506,6 +585,8 @@ priv fn look_again(mount: Mount, all: bool, gives_way: bool = false) needs { con
 }
 /// Whether nothing that is made from this mount may be kept: a file changed under it, or one could not be read.
 pub fn Mount.is_unsound(mount: Mount) -> bool { mount.standing.held.with { mut held => held.met is .Some(_) || !held.stale.is_empty() || held.interrupted is .Some(_) } }
+/// Whether what is made from this mount may lack something only because a file didn't answer: a mount made a little later may have it.
+pub fn Mount.may_answer_later(mount: Mount) -> bool { mount.unanswered_since(0) is .Some(_) || mount.layers.any({ layer => layer.is_unread }) }
 /// Whether a file under this mount changed since it was mounted (not merely could not be read).
 pub fn Mount.has_changed(mount: Mount) -> bool { mount.standing.changed.with { flag => flag.load(std.sync.Ordering.Acquire) } }
 /// How many reads have failed. A result is whole only if this is the same before and after it was made.

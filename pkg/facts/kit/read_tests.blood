@@ -261,7 +261,7 @@ test "a table that the first format cannot name was not recorded, as the convert
         let older = PRODUCTION_LINES.field("variant")
         let at = record.file.RunHour { run: 1, hour: 6_999 }
         let kept = record.hour.Kept.nothing()
-        // Read real columns only with the file's own codec. The format override below tests directory lookup alone.
+        // Read real columns only with the file's own codec. What the first format wrote is made up below, for the look into the directory alone.
         on.hold_epochs()
         let absent = Field { table: STOCK.table, column: 4, letter: 'n' }
         let (source, _) = read_tables(on, kept, wanted([absent]), at)?
@@ -275,8 +275,10 @@ test "a table that the first format cannot name was not recorded, as the convert
         assert single.missing is .None && chart.missing is .None
         assert !single.keys.is_empty() && [key.low for key in chart.keys] == [key.high for key in single.keys]
         assert !single.sayings.is_empty() && chart.figures[0].said == single.figures[0].said && chart.sayings == single.sayings
-        for (format, stand) in [(on.container.format, Stand.Unavailable), (1, Stand.NotRecorded)] {
-            on.container.format = format
+        for (is_of_first, stand) in [(false, Stand.Unavailable), (true, Stand.NotRecorded)] {
+            if is_of_first {
+                for own in mut on.runs { for table in mut own.directory.tables { for column in mut table.columns { column.coding = .Early } } }
+            }
             let (tables, held) = read_tables(on, kept, wanted([newer, older]), at)?
             assert tables.at(PRODUCTION_LINE_CONVERSIONS).stand == stand && !tables.at(PRODUCTION_LINE_CONVERSIONS).in_run() && held.holds(7_000)
             // Of a table that the first format knows, the run alone lacks it.

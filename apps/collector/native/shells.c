@@ -52,7 +52,6 @@ static COLLECTOR_NOINLINE int stand_aside(Thread *t, u32 depth) {
 COLLECTOR_INLINE void writer_enters(Thread *t, u32 depth, u32 duty, u32 family) {
     int waited = 0, asked = 0;
     int first = depth == 0 && duty != HOUR;
-    if (duty == VOIDS) core_word_loads();
     if (duty == VOIDS) core_read_before_load();
     if (depth && duty != HOUR && (hour_is_due() == DUE || atomic_load_explicit(&core_gate, memory_order_relaxed))) {
         if (stand_aside(t, depth)) bump(&t->passed[family].waited);

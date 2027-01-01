@@ -23,6 +23,7 @@ pub fn air_carrier_capable(units: content.script.sub_units.SubUnits, name: [u8],
     if wing.first_requirement is .Some(required) { required_equipment(equipment, name, required)? } else { false }
 }
 priv fn required_equipment(equipment: content.names.equipment.Database, name: [u8], required: Vec<u8>) -> bool fails { content.Refused } {
+    equipment.holds(required)?
     let .Some(item) = equipment.named(required) else { fail content.Refused { why: "sub-unit ${content.script.native.lossy(name)} requires unknown equipment ${content.script.native.lossy(required)}" } }
     item.carrier_capable
 }

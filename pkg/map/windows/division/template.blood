@@ -140,24 +140,26 @@ fn Template.names(template: Template) -> Option<str> {
 }
 
 /// RecalculateDerivedStats keeps the first strictly highest
-/// positive priority times count. GetPrioritySubUnit falls back to cell 0,0.
-fn priority_token(units: [record.tables.base.TemplateSubunit], priority: (u32) -> i32) -> Option<u32> {
-    if units.is_empty() { return .None }
-    let token = units[0].token
+/// positive priority times count. GetPrioritySubUnit falls back to the first
+/// battalion's square, which is free while only support companies are left.
+fn priority_token(units: [record.tables.base.TemplateSubunit], first: Option<u32>, priority: (u32) -> i32) -> Option<u32> {
+    let token = first
     let highest = 0i32
     for unit in units {
         let score = priority(unit.token).wrapping_mul(unit.count)
         if score > highest {
             highest = score
-            token = unit.token
+            token = .Some(unit.token)
         }
     }
-    .Some(token)
+    token
 }
-fn priority_unit(given: DivisionGiven, template: Template, units: [record.tables.base.TemplateSubunit]) -> str {
+fn priority_unit(given: DivisionGiven, template: Template, layout: record.tables.base.TemplateLayout) -> str {
+    let units = facts.land.grouped(layout)
     if units == template.subunits { return template.unit.clone() }
+    let first: Option<u32> = if cell_at(layout.regiments, 0, 0) is .Some(own) { .Some(own.token) } else { .None }
     let frame: view record.derive.Frame = given.hour.now.tables.frame
-    let top = priority_token(units) { token =>
+    let top = priority_token(units, first) { token =>
         if given.content.sheets is .Ok(sheets) && map.windows.host.word_of(frame, token) is .Some(key) && sheets.subunit(key) is .Some(unit) { unit.priority } else { 0 }
     }
     if top is .Some(token) { map.windows.host.word_of(frame, token) ?? "" } else { "" }

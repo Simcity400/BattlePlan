@@ -215,6 +215,8 @@ pub struct Source {
     pub past: Option<view HeldPast> = .None
     /// The script's slow-map-reads delay, shared by the live map and its workers.
     pub read_delay_ms: Option<view std.sync.Atomic<u64>> = .None
+    /// Asked while somebody waits for what he has clicked and no time plays: an hour that nobody has gone to is given up for that (`NextHour.work_with_card`).
+    pub way: Option<view map.base.GiveWay> = .None
 }
 /// What the hours before tell, for a picture that is made now.
 fn Source.known(source: Source) -> view HeldPast from { source } { if source.past is .Some(own) { own } else { source.held.past } }

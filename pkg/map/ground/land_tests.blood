@@ -224,6 +224,13 @@ test "an hour that knows the same provinces is no change" {
     assert !shown.copy_from(SnowHour { unknown: [0u8, 1] }) && shown.copy_from(SnowHour { unknown: [1u8, 1] }) && shown.copy_from(SnowHour {}) && shown.unknown.is_empty()
 }
 
+test "the snow of an hour is faded in from a known one, and is there at once behind one that nobody knew" {
+    let (known, half) = (SnowHour { provinces: [1u32, 2] }, SnowHour { provinces: [1u32, 0], unknown: [0u8, 1], known: [true, false] })
+    let nothing = SnowHour { provinces: [0u32, 0], unknown: [1u8, 1], known: [false, false] }
+    assert known.fades_from(known) && half.fades_from(known) && nothing.fades_from(known) && half.fades_from(half)
+    assert !known.fades_from(half) && !known.fades_from(nothing) && !half.fades_from(nothing)
+}
+
 test "trees: the list in sight holds every tree whose foot is in the picture, in the game's order, and few others" {
     provide { sys.maths.C } {
         // A tree on every pixel of a picture, of two kinds that stand among one another.

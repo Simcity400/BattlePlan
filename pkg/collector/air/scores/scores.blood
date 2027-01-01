@@ -11,6 +11,10 @@ namespace collector.air.scores
 /// which `AIR_CLEARS` tells; then everything is read.
 ///
 /// **Most scores are nothing.** Those keep a place in the picture and no bytes. A region of which anything has changed is told from its copy, once the gate is open.
+///
+/// **Where nobody flies nobody has a score.** When it is a region's turn the game empties the scores of all countries in it and then goes over those who have a mission there: only their friends and enemies get anything, and each is a friend of himself.
+/// So as long as a region is empty, the scores of those who have wings say it for all 439 countries. Whoever has had a pool of wings once counts as one of them until everything is read anew.
+/// **That is proved and not only believed:** of the empty regions of an hour one is compared whole, each in its turn. If it isn't empty it is told right then and named (`Picture.unheard`), and from then on every region is compared whole.
 struct Raids {
     priv picture: collector.raw.Picture
     priv roots: Option<engine.raids.ScoreRoots>
@@ -24,15 +28,30 @@ struct Raids {
     priv renewed: Option<Vec<u32>>
     /// Which countries have anything in a region, by its place, as the walk over it has found: the others have no row there.
     priv some: Vec<Vec<u32>>
+    priv flyers: Flyers
     /// How the reading of the hour went. `.None`: there was none.
     priv went: Option<Result<(), engine.memory.Refused>>
     priv held: collector.projection.Held<RaidNote>
 }
-fn Raids.new() -> Raids { Raids { picture: collector.raw.Picture.in_turns("RaidAirScores"), roots: .None, stamp: .None, table: engine.raids.ScoredRows.new(), is_whole: false, changed: [], renewed: .None, some: [], went: .None, held: collector.projection.Held.new() } }
+fn Raids.new() -> Raids { Raids { picture: collector.raw.Picture.in_turns("RaidAirScores"), roots: .None, stamp: .None, table: engine.raids.ScoredRows.new(), is_whole: false, changed: [], renewed: .None, some: [], flyers: Flyers.new(), went: .None, held: collector.projection.Held.new() } }
 fn Raids.each_picture(mut raids: Raids, visit: (mut collector.raw.Picture) -> ()) { visit(mut raids.picture) }
 
-/// The key of the piece on which all others rest. The others have the place of their region.
+/// The countries that have wings, by their places among the scores of a region, and what their scores in an empty region say.
+priv struct Flyers {
+    places: Vec<u32>
+    /// How many there were when the piece of a region was walked last, and whether any of them had something there.
+    seen: Vec<(u64, bool)>
+    /// Which of the empty regions is compared whole next.
+    turn: u64
+    /// The rule didn't hold.
+    is_broken: bool
+}
+priv fn Flyers.new() -> Flyers { Flyers { places: [], seen: [], turn: 0, is_broken: false } }
+
+/// The key of the piece on which all others rest, and of the one that says who has wings. A region has its place, and what those who have wings have in it stands under that with this bit.
 priv const ROOTS: u64 = 1 << 32
+priv const POOLS: u64 = ROOTS + 1
+priv const FLYERS_OF: u64 = 1 << 33
 /// This table's bit in a log.
 priv const SCORES: u32 = 1
 
@@ -54,6 +73,8 @@ priv fn Raids.forget(mut raids: Raids) {
     raids.roots = .None
     raids.is_whole = false
     raids.some.clear()
+    raids.flyers.places.clear()
+    raids.flyers.seen.clear()
 }
 priv fn Raids.look(mut raids: Raids, at: collector.projection.At) needs { collector.core.Reading } fails { engine.memory.Refused } {
     let read: Option<engine.raids.ScoreRoots> = look_at_roots(mut raids.picture, at.game)?
@@ -71,11 +92,64 @@ priv fn Raids.look(mut raids: Raids, at: collector.projection.At) needs { collec
     let slots = if raids.is_whole { roots.turn(at.hour)? } else { roots.all() }
     // Most scores are nothing, and keep a place for each part.
     if !raids.is_whole { raids.picture.expects(slots.len() * roots.countries_in_all() * engine.raids.ScoreRoots.NOTHING.len(), 0) }
-    for slot in slots { if look_at_region(mut raids.picture, roots, slot, mut raids.some) != .Same || !raids.is_whole { raids.changed.push(slot) } }
-    let next: Vec<u64> = [ROOTS]
-    for slot in roots.turn(at.hour.wrapping_add(1))? { next.push(slot.to_u64()) }
+    look_at_pools(mut raids.picture, roots, mut raids.flyers)
+    let proof = raids.proof_of(roots, slots)
+    for slot in slots {
+        let is_empty = raids.is_whole && raids.is_empty(roots, slot)
+        let somebody_flies = is_empty && look_at_flyers(mut raids.picture, roots, slot, mut raids.flyers)
+        if is_empty && !somebody_flies && proof != .Some(slot) { continue }
+        let seen = look_at_region(mut raids.picture, roots, slot, mut raids.some)
+        if seen != .Same || !raids.is_whole { raids.changed.push(slot) }
+        if is_empty && !somebody_flies && !raids.some[slot.to_u64()].is_empty() {
+            raids.flyers.is_broken = true
+            raids.picture.breaks_rule(slot.to_u64())
+        }
+    }
+    let following = roots.turn(at.hour.wrapping_add(1))?
+    raids.flyers.turn += 1
+    let proof = raids.proof_of(roots, following)
+    let next: Vec<u64> = [ROOTS, POOLS]
+    for slot in following {
+        let is_empty = raids.is_empty(roots, slot)
+        if is_empty { next.push(FLYERS_OF | slot.to_u64()) }
+        if !is_empty || proof == .Some(slot) { next.push(slot.to_u64()) }
+    }
     raids.picture.asks_next(next)
     raids.roots = .Some(move roots)
+}
+/// Whether nobody had anything in a region when it was looked at last. The last region has a row for everybody, so it is always compared whole.
+priv fn Raids.is_empty(raids: Raids, roots: engine.raids.ScoreRoots, slot: u32) -> bool { !raids.flyers.is_broken && !roots.is_last(slot) && slot.to_u64() < raids.some.len() && raids.some[slot.to_u64()].is_empty() }
+/// The empty region among these that is compared whole all the same.
+priv fn Raids.proof_of(raids: Raids, roots: engine.raids.ScoreRoots, slots: [u32]) -> Option<u32> {
+    let empty = [slot for slot in slots if raids.is_empty(roots, slot)]
+    if empty.is_empty() { .None } else { .Some(empty[raids.flyers.turn / roots.hours_of_a_round() % empty.len()]) }
+}
+/// Who has wings now, besides those that had some before.
+priv fn look_at_pools(mut picture: collector.raw.Picture, roots: engine.raids.ScoreRoots, mut flyers: Flyers) needs { engine.memory.Memory } {
+    let have: Vec<bool> = []
+    let seen = picture.piece(POOLS) { mut log =>
+        have.clear()
+        // Of whom that can't be read nobody can say that he has none.
+        for place in roots.pools() { have.push((log.read<u32>(place, SCORES) ?? 1) != 0) }
+    }
+    if seen == .Same && !flyers.places.is_empty() { return }
+    let is_known: Vec<bool> = Vec.filled(roots.countries_in_all(), false)
+    for place in flyers.places { is_known[place.to_u64()] = true }
+    for i in 0..have.len() { if have[i] && !is_known[i] { flyers.places.push(i.to_u32()) } }
+}
+/// Whether anybody who has wings has something in a region.
+priv fn look_at_flyers(mut picture: collector.raw.Picture, roots: engine.raids.ScoreRoots, slot: u32, mut flyers: Flyers) -> bool needs { engine.memory.Memory } {
+    let (at, key) = (slot.to_u64(), FLYERS_OF | slot.to_u64())
+    while flyers.seen.len() <= at { flyers.seen.push((0, true)) }
+    let count = flyers.places.len()
+    // Somebody has got his first wing since.
+    if flyers.seen[at].0 != count { picture.walk_again(key) }
+    let scores = roots.scores(slot)
+    let own = [scores[place.to_u64()] for place in flyers.places]
+    let has_any = flyers.seen[at].1
+    let _ = picture.piece(key) { mut log => has_any = log.have_something(own, engine.raids.ScoreRoots.NOTHING).any({ one => one }) }
+    flyers.seen[at] = (count, has_any)
+    has_any
 }
 /// `.None`: they are what they were.
 priv fn look_at_roots(mut picture: collector.raw.Picture, game: u64) -> Option<engine.raids.ScoreRoots> needs { engine.memory.Game } fails { engine.memory.Refused } {

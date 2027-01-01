@@ -79,6 +79,8 @@ pub struct HoverState {
     showing: bool = false
     hiding: bool = false
     visible: bool = false
+    /// The last answer expired while the pointer stayed on this target.
+    resume: bool = false
     pub text: str = ""
     candidate: str = ""
     pub point: [f32; 2] = [0.0, 0.0]
@@ -109,11 +111,17 @@ priv fn add_paragraph(mut text: str, more: str) {
 }
 
 /// Takes what the pointer is over now. True when `text` is shown at `point`.
-pub fn HoverState.shown(mut state: HoverState, hit: Option<TooltipHit>, point: Option<[f32; 2]>, now: u64, timing: [f32; 3]) -> bool {
+/// A missing answer for a new hour must not leave old figures up through the hide delay.
+pub fn HoverState.shown(mut state: HoverState, hit: Option<TooltipHit>, point: Option<[f32; 2]>, now: u64, timing: [f32; 3], expire: bool = false) -> bool {
     if state.clock is .None { state.clock = .Some(now) }
     let seconds = seconds_between(state.clock ?? now, now)
     if point is .Some(own) { state.point = own }
     state.candidate.clear()
+    let same = point is .Some(_) && hit is .Some(current) && state.target == .Some(current.rect)
+    if !same {
+        state.resume = false
+        if !state.showing { state.show_deadline = 0.0 }
+    }
     let found = false
     if point is .Some(_) && hit is .Some(own) && (!own.text.is_empty() || has_words(own.delayed) || has_words(own.shortcut)) {
         found = true
@@ -126,10 +134,25 @@ pub fn HoverState.shown(mut state: HoverState, hit: Option<TooltipHit>, point: O
         if !state.delayed_pending && own.delayed is .Some(more) && !more.is_empty() { add_paragraph(mut state.candidate, more) }
         if own.shortcut is .Some(more) && !more.is_empty() { add_paragraph(mut state.candidate, more) }
     }
+    if !found { state.delayed_pending = false }
+    if state.candidate.is_empty() && expire {
+        // A gap in the answers does not restart either delay on the same target.
+        state.resume = same && (state.visible || state.resume)
+        if !same {
+            state.show_deadline = 0.0
+            if !found { state.target = .None; state.entered = .None }
+        }
+        state.showing = false
+        state.visible = false
+        state.hiding = false
+        state.hide_deadline = 0.0
+        state.text.clear()
+        return false
+    }
     if !found {
         state.target = .None
         state.entered = .None
-        state.delayed_pending = false
+        state.resume = false
     }
     if state.candidate.is_empty() {
         state.show_deadline = 0.0
@@ -148,6 +171,7 @@ pub fn HoverState.shown(mut state: HoverState, hit: Option<TooltipHit>, point: O
         state.hide_deadline = 0.0
         state.hiding = false
         std.mem.swap(mut state.text, mut state.candidate)
+        if state.resume { state.visible = true; state.resume = false }
         if !state.visible {
             state.showing = true
             if state.show_deadline <= 0.0f32 { state.show_deadline = seconds + timing[0] }

@@ -147,6 +147,8 @@ struct Asked {
     diagnostics_shown: bool = false
     diagnostics_visit: u64 = 0
     cache: Option<CacheMeasure> = .None
+    are_kept_mods_asked: bool = false
+    kept_mods: Option<content.layers.KeptMods> = .None
 }
 
 /// Before anybody has looked the map is as the game is made.
@@ -166,6 +168,8 @@ struct Heading {
     listed_hour: Option<i32> = .None
     listed_line: Option<u64> = .None
     country: Vec<app.bars.HeadCountry> = []
+    /// Which campaign `country` is of, and which file of it told it.
+    country_of: Option<(settings.campaigns.RecordingId, settings.paths.Path)> = .None
     is_pending: bool = false
     flags: Vec<app.bars.Flag> = []
     /// The slot that owns each entry of `flags`, for O(1) swap-remove on incremental updates.
@@ -238,8 +242,6 @@ struct Ui {
     announcement: Option<str> = .None
     /// Whether the details of what didn't open stand below it.
     is_plate_open: bool = false
-    /// Why the map didn't show the hour of the timeline when it was drawn last.
-    map_refused: Option<str> = .None
     copied: Option<str> = .None
     wheel: Option<(Wheeling, f64)> = .None
     zoom: Zooming = Zooming {}
@@ -260,6 +262,10 @@ enum Wheeling { Page, Widget(settings.pages.PlacementId) }
 struct Said {
     /// When the system was last asked whether memory is short, and what it said.
     looked_at_room: f64 = -1.0
+    /// `App.has_room_ahead`, as of that look.
+    has_room_ahead: bool = true
+    /// `App.gives_rooms_back` has been followed.
+    has_given_rooms: bool = false
     is_short: bool = false
     laid: Laid = Laid {}
     /// What the user's pages want of a campaign (wanting.blood).

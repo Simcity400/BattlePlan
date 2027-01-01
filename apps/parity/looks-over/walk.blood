@@ -60,7 +60,7 @@ fn walk(path: str, columns: str, seed: u64, count: u64) -> std.bytes.Bytes needs
         if turn % 4 > 1 { history.cut_weight = if length > 20_000 { 2 } else { 16 } }
         let chosen = shown.choose(wanted)
         let plans: Vec<map.hour.FillPlan> = []
-        let stop = std.sync.Atomic.new(false)
+        let stop = record.write.Stop.new()
         let done = false
         for picture in 0..40u64 {
             let at = map.hour.Moment { at: record.file.RunHour { run: own.run, hour: std.num.min(std.num.max(hour + picture.to_i32() * step, own.first), own.through) }, read_from: own.first }
@@ -111,7 +111,6 @@ fn walk(path: str, columns: str, seed: u64, count: u64) -> std.bytes.Bytes needs
                 done = plans[0].is_done()
             }
         }
-        let _ = std.sync.Atomic.into_inner(move stop)
         chapters = std.num.max(chapters, history.chapter_starts().len())
     }
     out.push_str("$hours hours from $count first pictures, up to $chapters chapters, $cells cells and $looks cells of looks, $filling of these while a plan filled, $from_file hours from the file, $wrong wrong\n")

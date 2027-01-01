@@ -57,6 +57,7 @@ struct EarlyStates { states: content.map.states.States, notes: Vec<str>, provinc
 struct Land {
     terrain_rules: content.layers.reach.Catalogue
     province_rules: content.layers.reach.Catalogue
+    building_rules: content.layers.reach.Catalogue
     terrain: content.script.terrain.TerrainDefinitions
     files: content.script.terrain.DefaultMap
     bitmaps: Bitmaps
@@ -106,6 +107,7 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
         // At a very first opening nobody waits for them: `Basis.keep` finds them.
         .Words => if !layers.mount.is_deferred() { layers.mount.find_words() }
         .Provinces => {
+            if facts.moved_provinces() is .Some(line) { out.warnings.push(line) }
             let (ground, geometry) = facts.kept("provinces", "3", { stack => try read_ground(stack) })?
             out.geometry.push(geometry)
             out.ground.push(ground)
@@ -116,7 +118,7 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             out.regions.push(regions)
         }
         .Land => {
-            let (land, ways) = read_land_and_ways(layers, facts, mut out.warnings)?
+            let (land, ways) = read_land_and_ways(layers.for_drawing(), facts, mut out.warnings)?
             out.ways.push(move ways)
             out.land.push(land)
         }
@@ -125,7 +127,14 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             if rules.as_installed() is .Some(own) { out.installed_rules.push(own) }
             if layers.presentation_defines() is .Some(_) { out.art_rules.push(content.defines.graphics_for(if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, layers)) }
             if given.ahead is .Some(ahead) && out.art_rules.is_empty() { early_sight(given, ahead, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }) }
-            let names = facts.kept_after("names", "2", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, .Ok(rules.clone())) })?
+            let names = facts.kept_after("names", "5", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, .Ok(rules.clone())) })?
+            // Of the units themselves: what lies below their folder, the equipment, is asked for by its own readers.
+            if names.names.sub_units is .Some(units) {
+                let own = units.clone()
+                own.withhold(facts.unsure(["common/units/*"]), facts.name_doubts().moved(["common/units/*"]))
+                names.names.sub_units = .Some(own)
+            }
+            names.equipment.withhold(facts.unsure(["common/units/equipment"]))
             // A thousand files: behind the picture of the provinces they were what everything else waited for.
             let start = given.ask.start
             // The start is read anew behind each save, and most saves of units and equipment change no name.
@@ -138,14 +147,19 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
         .Texts => {
             // A visual mod's texts are shown too.
             let language = given.ask.language.clone()
+            if given.before is .Some(old) && old.has_texts_of(layers, given.ask)? {
+                layers.mount.retain_queries(old.mount, content.texts.localisation.piece_name(language))
+                out.texts.push(old.texts.clone())
+                return
+            }
             let read = layers.artwork("map names") { own => try content.texts.localisation.kept(own, language) }
             out.texts.push((move read)?)
         }
-        .Interface => out.interface.push(map.gui.files.Interface.read(given)?)
+        .Interface => out.interface.push(map.gui.files.Interface.read(BasisGiven { layers: layers.for_drawing(), ..given })?)
         .Adjacencies => out.adjacencies.push(layers.followed("adjacencies", { stack => try content.map.adjacencies.read(stack) })?)
         // Whoever draws a model says what is missing without them.
         .Models => {
-            let read = try read_models(layers)
+            let read = try read_models(layers.for_drawing())
             match move read {
                 .Ok(models) => out.models = models
                 .Err(failure) => out.no_models = .Some(failure.why)
@@ -154,9 +168,9 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
         // Whoever asks for them says what is missing without them.
         .Paths => out.paths.push(try content.map.province_graph.Ways.read(layers))
         // One that can't be read is told by `Behind.Stacks`.
-        .StackRows => if layers.mount.is_deferred() && (try content.map.positions.read_unit_stacks(facts)) is .Ok(rows) { out.stack_rows.push(rows) }
-        .Shaders => if given.ahead is .Some(ahead) && early_shaders(given, ahead, shaders) is .Some(own) { out.shaders.push(own) }
-        .Paints => if given.ahead is .Some(ahead) { early_paints(given, ahead) }
+        .StackRows => if layers.mount.is_deferred() && (try content.map.positions.read_unit_stacks(facts.for_drawing())) is .Ok(rows) { out.stack_rows.push(rows) }
+        .Shaders => if given.ahead is .Some(ahead) && early_shaders(BasisGiven { layers: layers.for_drawing(), ..given }, ahead, shaders) is .Some(own) { out.shaders.push(own) }
+        .Paints => if given.ahead is .Some(ahead) { early_paints(BasisGiven { layers: layers.for_drawing(), ..given }, ahead) }
     }
 }
 
@@ -210,7 +224,8 @@ priv fn read_land_and_ways(layers: content.layers.Layers, facts: content.layers.
     }
     let terrain_rules = layers.unsure(["common/terrain"])
     let province_rules = layers.unsure([std.text.ascii_lower_str(files.file("definitions")?)])
-    (Land { terrain, files, bitmaps, terrain_rules, province_rules }, move ways)
+    let building_rules = layers.unsure(["common/buildings"])
+    (Land { terrain, files, bitmaps, terrain_rules, province_rules, building_rules }, move ways)
 }
 
 /// By their places in `read_pictures`. A piece names those that it is made of, so a save of the heights leaves what is made of the terrain; "land" stands for all of them and the rules.
@@ -287,7 +302,7 @@ fn read_behind(given: BasisGiven, what: Behind, first: Found, handed: Handed) ->
 priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, handed: Handed, mut out: Found) needs { Loading } fails { content.Failure } {
     let facts = given.layers.recorded_only()
     match what {
-        .Colors => out.colors.push(facts.kept_after("colours", "1", ["names"], { stack => try content.map.read_country_colors(stack, first.names[0].names) })?)
+        .Colors => out.colors.push(facts.for_drawing().kept_after("colours", "1", ["names"], { stack => try content.map.read_country_colors(stack, first.names[0].names) })?)
         .States => {
             let (states, notes) = settle_states(facts, first, handed, given.ask.start)?
             states.hold_names(facts.unsure(["history/states"]))
@@ -300,7 +315,7 @@ priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, handed: 
             let heights: view Heights = first.land[0].bitmaps.heights
             let known: Vec<u32> = []
             first.ground[0].definitions.for_each { province, _ => known.push(province) }
-            out.stacks.push(facts.kept_in_place_after("stacks", "2", ["provinces", "land"], { stack => try map.view.StackPlaces.read(stack, first.stack_rows, known, first.geometry[0], map.base.HeightField { width: heights.width, height: heights.height, values: heights.values() }) })?)
+            out.stacks.push(facts.for_drawing().kept_in_place_after("stacks", "2", ["provinces", "land"], { stack => try map.view.StackPlaces.read(stack, first.stack_rows, known, first.geometry[0], map.base.HeightField { width: heights.width, height: heights.height, values: heights.values() }) })?)
         }
         .PathRules => out.path_rules.push(try strait_rules(given.layers, first))
         .Boxes => out.boxes.push(facts.kept_after("boxes", "1", ["provinces"], { _ => .Ok(map.base.province_boxes(map.base.ProvinceMap.over(first.ground[0].picture))) })?)
@@ -648,7 +663,7 @@ priv fn check_sizes(layers: content.layers.Layers, found: Found) fails { content
     map.base.expect_size("map/rivers.bmp", bitmaps.rivers.width, bitmaps.rivers.height, size)?
 }
 
-fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store, ahead: Option<view Ahead>) -> Contents needs { Loading } fails { content.Failure } {
+fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store, ahead: Option<view Ahead>, before: Option<view Basis> = .None) -> Contents needs { Loading } fails { content.Failure } {
     // Whoever loads asks behind the last part whether a file has changed since the mount was made.
     let layers = all.for_load()
     let keywords = match layers.grammar().keywords {
@@ -657,7 +672,7 @@ fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store,
     }
     let keys = content.settings.read_keys(keywords, ask.user_dir)?
     let decode = keys.texture_decode()
-    let given = BasisGiven { layers, ask, decode, ahead, tilt: (try number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)).ok().map({ move own => map.base.stored_tilt(own) }) }
+    let given = BasisGiven { layers, ask, decode, ahead, before, tilt: (try number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)).ok().map({ move own => map.base.stored_tilt(own) }) }
     let built_on: Vec<Reader> = [Reader.Rules, .Land, .Provinces, .StackRows]
     let apart: Vec<Reader> = [Reader.Shaders, .Paints, .Models, .Interface, .Paths, .Texts, .Regions, .Adjacencies, .Words]
     let (others, built) = beside({ => std.tasks.par_map_dynamic(apart, 1) { reader => read_first(given, shaders, reader) } }, { => read_built(given, shaders, built_on) })
@@ -678,7 +693,7 @@ fn read_contents(all: content.layers.Layers, ask: LoadAsk, shaders: shade.Store,
     if found.refused is .Some(failure) { fail failure.clone() }
     let size = map.base.MapSize { width: found.ground[0].picture.width, height: found.ground[0].picture.height }
     let from = std.perf.now_ns()
-    let effects = found.take_effects(layers, size, decode, shaders)
+    let effects = found.take_effects(layers.for_drawing(), size, decode, shaders)
     found.costs.push(Cost { what: "shader files", cycles: 0, begun: from, ended: std.perf.now_ns() })
     let tilt = map.base.stored_tilt(number(keys, "camera_tilt", content.settings.constructed.CAMERA_TILT)?)
     let camera = camera_of(layers, found, tilt)?
@@ -719,7 +734,7 @@ fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Conte
     let Contents { decode, found, effects, camera, mesh_limit, limits, look_rules, settings } = move contents
     let Provinces { picture, definitions } = only(mut found.ground)
     let (width, height) = (picture.width, picture.height)
-    let Land { terrain, files, bitmaps, terrain_rules, province_rules } = only(mut found.land)
+    let Land { terrain, files, bitmaps, terrain_rules, province_rules, building_rules } = only(mut found.land)
     let regions = only(mut found.regions)
     let states = only(mut found.states)
     let boxes = only(mut found.boxes)
@@ -731,7 +746,7 @@ fn basis_of(move mount: content.layers.Mount, ask: LoadAsk, move contents: Conte
         rules: only(mut found.rules), installed_rules: found.installed_rules, art_rules: found.art_rules, names: only(mut found.names)
         provinces: content.map.MapData { width, height, picture, definitions, country_colors: only(mut found.colors) }
         geometry: only(mut found.geometry), stacks: only(mut found.stacks), boxes, regions: regions.regions, states, centers, adjacencies: only(mut found.adjacencies)
-        terrain, files, bitmaps, terrain_rules, province_rules, paths, no_paths, ways: found.movement, no_ways: found.no_movement ?? "", models: found.models, no_models: found.no_models ?? "", texts: only(mut found.texts), interface: only(mut found.interface), effects
+        terrain, files, bitmaps, terrain_rules, province_rules, building_rules, paths, no_paths, ways: found.movement, no_ways: found.no_movement ?? "", models: found.models, no_models: found.no_models ?? "", texts: only(mut found.texts), interface: only(mut found.interface), effects
         camera, mesh_limit, limits, look_rules, settings, warnings: found.warnings, costs: found.costs
     }
 }

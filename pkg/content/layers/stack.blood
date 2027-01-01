@@ -149,6 +149,8 @@ priv fn layer_digest(layer: Layer) -> [u8; 32] {
     }
     push_told(mut hash, layer.unproven)
     push_told(mut hash, layer.art_unmounted)
+    // With an index more is known of the same layer.
+    if layer.is_gone_known() { hash.update(layer.gone_digest()) }
     for path in layer.replace_paths { push_field(mut hash, path) }
     if layer.inventory.stamp is .Some(stamp) { push_stamp(mut hash, stamp) }
     hash.update(if layer.hashed && layer.inventory.digested is .Some(own) { own } else { layer.inventory.dated })
@@ -190,7 +192,7 @@ priv fn find_hit(layers: Layers, path: [u8], sure: bool) -> Option<Hit> needs { 
         } else {
             if fact && layer.facts == .Installed {
                 if layer.withheld is .Some(why) { fail withheld_at(layer, path, why) }
-                if layer.art_unmounted is .Some(why) { fail content.Failure.invalid("game files of ${layer.id} at ${display(path)} are not installed: $why") }
+                if layer.art_unmounted is .Some(why) && !layer.lets_through(lower, layers.draws()) { fail content.Failure.invalid("game files of ${layer.id} at ${display(path)} are not installed: $why") }
             }
             found = find_in(layers.mount, layer, index, path, lower, sure, layers.settled)?
         }
@@ -231,6 +233,8 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
     match layer.source {
         .Archive(place) => {
             let .Some(contents) = layer.inventory.archive else { return .None }
+            // Kept of a folder, in which the case of letters doesn't count.
+            if layer.was_folder() { return if find_member(layer.inventory, lower) is .Some(member) { .Some(Hit { layer: index, member: .Some(member), path: layer.inventory.path(member).to_vec(), password: .None, fact: .None }) } else { .None } }
             let .Some((record, password)) = find_record(contents, path) else { return .None }
             let own: view Record = contents.records[record]
             if !own.opens || !own.encrypted() && password is .Some(_) { return .None }
@@ -339,7 +343,7 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
         // The digest was taken of a file with this stamp. With more names than one the folder may not have heard of a change.
         // Without a digest to verify against, an NTFS metadata-only ChangeTime lag or bump with matching length, identity and mtime is not a content change.
         let stamp_ok = if own.stamp is .Some(listed) { if own.covered && layer.hashed { listed == now } else { same_content_stamp(listed, now) } } else { false }
-        let same = stamp_ok && (names == 1 || !own.covered || !layer.hashed) || own.covered && layer.hashed && std.crypto.sha256(bytes) == own.digest
+        let same = stamp_ok && (names == 1 || !own.covered || !layer.hashed) || own.covered && layer.hashed && std.crypto.sha256(bytes) == own.digest || mount.standing.stands_for(path, now)
         if !same {
             mount.standing.meet(changed(hit.path).why, path)
             // Under an open campaign a known file that is another now is an interrupted read, whether the layer was verified or not.
@@ -347,6 +351,7 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
         }
     }
     if !layer.verifies() && !mount.standing.reads_alike(path, "", bytes, layer.is_overlay()) { fail read_otherwise(hit.path) }
+    if layer.role is .Mod | .Visual { mount.standing.count_picture(hit.path) }
     bytes
 }
 priv fn dated_file(path: str) -> (FileStamp, u64, Vec<u8>) needs { content.Files } fails { content.Failure } {

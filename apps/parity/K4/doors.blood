@@ -1429,7 +1429,7 @@ fn search_after(site: u64) -> u64 {
 fn is_named(table: collector.timing.Marks, family: collector.timing.Family) -> bool {
     match table {
         .AdvisorPools => family == .AdvisorPoolChanges || family == .CountryInputChanges
-        .AirBases => family == .AirBaseCarryChanges || family == .RaidChanges || family == .ShipModelChanges || family == .BuildingChanges || family == .BuildingBombing
+        .AirBases => family == .AirBaseCarryChanges || family == .ShipModelChanges || family == .BuildingChanges || family == .BuildingBombing
         .Characters => family == .AdvisorChanges
         .CharacterIdentities => family == .AdvisorChanges
         .LeaderIdeologies => family == .AdvisorChanges

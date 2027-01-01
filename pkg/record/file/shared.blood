@@ -11,13 +11,13 @@ const PACK: str = "a section pack"
 const BUNDLE: str = "a table bundle"
 
 /// How much each slot of a pack or a bundle weighs when its bytes are split between them.
-pub fn slot_weights(raw: [u8]) -> Vec<u64> fails { Refused } {
+pub fn slot_weights(raw: [u8], coding: Coding) -> Vec<u64> fails { Refused } {
     if SectionKind.of(raw)? == .Pack {
         let c = open_section(.Pack, raw)?
         return pack_lengths(mut c)?
     }
     let c = open_section(.Bundle, raw)?
-    let head = BundleHead.read(mut c)?
+    let head = BundleHead.read(mut c, coding)?
     [column.snapshot_bytes + 4 * column.changes for column in head.columns]
 }
 
@@ -63,19 +63,19 @@ struct BundleColumn {
     law: NumberLaw
 }
 
-fn BundleHead.read(mut c: Cursor) -> BundleHead fails { Refused } {
+fn BundleHead.read(mut c: Cursor, coding: Coding) -> BundleHead fails { Refused } {
     let first = c.hour()?
     let through = c.hour_after(first, BUNDLE)?
     let keys = c.count32()?
     let count = c.count()?
     if count < 2 || count > MAX_BUNDLE_COLUMNS { fail damaged(BUNDLE, "names an invalid column slot") }
     let columns: Vec<BundleColumn> = Vec.with_capacity(count)
-    for _ in 0..count { columns.push(BundleColumn.read(mut c, first, through)?) }
+    for _ in 0..count { columns.push(BundleColumn.read(mut c, first, through, coding)?) }
     BundleHead { first, through, keys, columns }
 }
 
-priv fn BundleColumn.read(mut c: Cursor, first: i32, bundle_through: i32) -> BundleColumn fails { Refused } {
-    let through = c.hour_after(first, BUNDLE)?
+priv fn BundleColumn.read(mut c: Cursor, first: i32, bundle_through: i32, coding: Coding) -> BundleColumn fails { Refused } {
+    let through = if coding == .Fifth { bundle_through } else { c.hour_after(first, BUNDLE)? }
     if through > bundle_through { fail damaged(BUNDLE, "column span exceeds bundle span") }
     let changes = c.count()?
     let snapshot_bytes = c.count()?

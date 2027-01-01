@@ -1,0 +1,70 @@
+/// `parity_upgrade on ROOT ORIGINAL`: ROOT/recordings/a.battleplan is a copy of ORIGINAL, whose campaign goes on with a made-up session of 200 hours, ended as the recorder ends one. Says how long that took, what became of the file's old bytes, and whether every
+/// cell of every run of ORIGINAL is still there.
+namespace parity_upgrade
+
+priv const HOURS: i32 = 200
+/// The number of the session and of its branch, which no recording has.
+priv const NEW: u64 = 9_000_001
+priv fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
+
+fn goes_on(root: str, original: str) -> u8 needs { publish.Outside } {
+    let done = try gone_on(root, original)
+    match done {
+        .Ok(words) => {
+            line(words)
+            0
+        }
+        .Err(why) => {
+            line("failed: ${why.why}")
+            1
+        }
+    }
+}
+
+priv fn gone_on(root: str, original: str) -> str needs { publish.Outside } fails { publish.Failed } {
+    let before = record.file.Container.open(original, .Today) catch { why => fail failed(why.text()) }
+    defer before.close()
+    let unpacker = before.unpacker()
+    let told = try before.campaign(mut unpacker)
+    let kept = try record.session.read_records(before, mut unpacker)
+    unpacker.close()
+    // Of the same game and mods as the last one: the hours of any other go into a file of their own.
+    let session: record.records.Session = match move kept {
+        .Ok((records, _)) => if records.sessions.is_empty() { fail failed("the recording has no session") } else { record.records.Session { id: NEW, process_start_time: 9, ..records.sessions[records.sessions.len() - 1].clone() } }
+        .Err(why) => fail failed(why.text())
+    }
+    let campaign = match move told {
+        .Ok(.Some(id)) => std.text.from_utf8_lossy(id)
+        .Ok(.None) => fail failed("the recording doesn't say whose campaign it is")
+        .Err(why) => fail failed(why.text())
+    }
+    let last: i32 = 0
+    for run in before.runs { last = std.num.max(last, run.through) }
+    let places = publish.session.Places { session: "$root/sessions/goes-on", recordings: "$root/recordings" }
+    let folder = places.campaign(campaign)
+    std.sys.Fs.make_dir_all(folder) catch { error => fail failed(std.text.show(error)) }
+    let segment = publish.made.segment_in(campaign, move session, [publish.made.Stretch { branch: NEW, first: last + 1, count: HOURS, load: 0, players: 1 }]) catch { _ => fail failed("the session can't be made") }
+    publish.made.write_journal(folder, 0, std.bytes.of_str(campaign), [segment], true)?
+    let (pace, exit, installed) = (record.session.Pace.new(), record.settings.Exit.new(), content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" })
+    pace.promote()
+    let naming = publish.session.Naming { texts: .None, settings: "$root/settings.json", exit }
+    let began = std.sys.Clock.now()
+    let done = try publish.session.finalize_session(places, publish.session.Live.new(), naming, publish.live.Lent { pace, beside: .None, installed }, { _ => .Recording }, { => true })
+    let took = (std.sys.Clock.now() - began) / 1_000_000
+    exit.close()
+    pace.close()
+    let ended = (move done)?
+    let names: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list(places.recordings) ?? [] if entry.name.contains(".battleplan")]
+    if names.len() != 1 { fail failed("there are ${names.len()} recordings now: ${std.text.join(names, ", ")}") }
+    let own = record.file.Container.open("${places.recordings}/${names[0]}", .Today) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let (old, runs) = (before.runs.len(), own.runs.len())
+    let hours: i64 = 0
+    for run in own.runs { if !before.runs.any({ held => held.run == run.run }) { hours += run.through.to_i64() - run.first.to_i64() + 1 } }
+    let errors = if ended.errors.is_empty() { "" } else { ": ${ended.errors[0]}" }
+    own.runs.retain { run => before.runs.any({ held => held.run == run.run }) }
+    let stop = record.write.Stop.new()
+    let same = try record.write.tells_the_same_hours(before, own, stop)
+    let cells = match same { .Ok(_) => "every cell of all of them is the same", .Err(why) => "THEY DIFFER: ${why.text()}" }
+    "ended within $took ms, errors ${ended.errors.len()}$errors, ${own.length - before.length} bytes more; $old runs before, $runs now, $hours new hours; $cells"
+}

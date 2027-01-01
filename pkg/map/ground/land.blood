@@ -69,6 +69,8 @@ struct Laid {
     blocks: Vec<u32> = []
     /// The matrix in the rows of each copy.
     matrices: Vec<[[f32; 4]; 4]> = []
+    /// How many words the first rows take.
+    row_words: u64 = ROW_WORDS
     /// Whether the rows stand twice, at two widths.
     twice: bool = false
     /// By square of the view which of its tiles this pass draws. One that isn't drawn whole is drawn tile by tile.
@@ -142,10 +144,34 @@ fn Land.look(mut land: Land, ground: Ground, bytes: [u8], seen: Seen, card: wgpu
     land.found_for.push((seen.camera, seen.size))
     land.cover.find(seen)
     if same_copies && land.cover.squares == land.before { return false }
+    land.show(ground, bytes, seen.copies, card, mut writes)?
+}
+
+/// So many squares at most lie side by side under a piece of the ground.
+priv const SIDE_BY_SIDE: f32 = 6.0
+
+/// Takes the squares under a piece of the ground, from its west and south end to its east and north end, wherever a camera looks. Whether the buffer of the heights is another one.
+fn Land.lie_under(mut land: Land, ground: Ground, bytes: [u8], ends: [f32; 4], copies: [f32], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let power: u32 = 0
+    while power < 4 && (ends[2] - ends[0]).max(ends[3] - ends[1]) > (SIDE << power).to_f32() * SIDE_BY_SIDE { power += 1 }
+    let side = (SIDE << power).to_f32()
+    land.cover.squares.clear()
+    for copy in 0..copies.len() {
+        let (west, east) = ((ends[0] - copies[copy]).max(0.0f32), (ends[2] - copies[copy]).min(land.map[0].to_f32()))
+        let (south, north) = (ends[1].max(0.0f32), ends[3].min(land.map[1].to_f32()))
+        if west >= east || south >= north { continue }
+        for row in (south / side).floor().to_u32()..(north / side).ceil().to_u32() { for column in (west / side).floor().to_u32()..(east / side).ceil().to_u32() { land.cover.squares.push(Square { origin: [column * (SIDE << power), row * (SIDE << power)], step: 1u32 << power, copy: copy.to_u32(), snap: 0 }) } }
+    }
+    if same_floats(land.copies, copies) && land.cover.squares == land.before { return false }
+    land.show(ground, bytes, copies, card, mut writes)?
+}
+
+/// Lays the squares of the cover and brings their heights to the card.
+priv fn Land.show(mut land: Land, ground: Ground, bytes: [u8], copies: [f32], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     land.before.clear()
     for square in land.cover.squares { land.before.push(square) }
     land.copies.clear()
-    for offset in seen.copies { land.copies.push(offset) }
+    for offset in copies { land.copies.push(offset) }
     land.version += 1
     land.tick += 1
     land.steps.lay(land.before, land.copies, land.map)
@@ -337,6 +363,7 @@ fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, takes: Takes, floor: Sea
     laid.matrices.clear()
     let count: u64 = 0
     let row_words = (if strides[0] != 0 { strides[0] / 4 } else if strides[1] != 0 { strides[1] / 4 } else { ROW_WORDS.to_u32() }).to_u64()
+    laid.row_words = row_words
     for copy in 0..land.copies.len() {
         let moved = moved_by(matrix, land.copies[copy])
         laid.matrices.push(moved)
@@ -424,6 +451,9 @@ fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, takes: Takes, floor: Sea
     writes.put(laid.firsts.buffer(), 0, laid.blocks)
     !same
 }
+
+/// Where the square of a row begins to the west and to the south, and how long its sides are.
+fn Laid.square_at(laid: Laid, row: u64) -> [f32; 3] { [std.f32.from_bits(laid.words[row * laid.row_words + 16]), std.f32.from_bits(laid.words[row * laid.row_words + 17]), std.f32.from_bits(laid.words[row * laid.row_words + 18]) * SIDE.to_f32()] }
 
 /// The words from one draw's block of first rows to the next.
 priv const STEP_WORDS_OF_ROWS: u64 = 64

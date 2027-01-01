@@ -368,6 +368,27 @@ test "whichever way somebody goes to another hour it is a jump, worked out besid
     assert std.text.join(wrong, "; ") == ""
 }
 
+priv fn pulled_to(position: f64) -> Plays { Plays { speed: 0.0, position, is_sought: true } }
+test "under a hand that pulls the figures of an hour come once it has stood there for a tenth of a second, and never while time plays" {
+    let lane = NextLane.new()
+    let ms: u64 = 1_000_000
+    // Going on within the same hour is no move, for the map would show the same.
+    assert lane.hand_moves(true, pulled_to(100.0), 10 * ms) && lane.hand_moves(true, pulled_to(100.6), 60 * ms) && !lane.hand_moves(true, pulled_to(100.9), 110 * ms)
+    assert lane.hand_moves(true, pulled_to(101.0), 111 * ms) && lane.hand_moves(true, pulled_to(100.0), 205 * ms) && !lane.hand_moves(true, pulled_to(100.0), 305 * ms)
+    // Where all of the hour is there nothing has to wait.
+    assert !lane.hand_moves(false, pulled_to(140.0), 306 * ms)
+    // Whoever lets go gets them at once, and a hand that comes back begins anew.
+    assert !lane.hand_moves(true, Plays { speed: 1_440.0, position: 140.0 }, 307 * ms) && lane.hand_moves(true, pulled_to(140.0), 900 * ms)
+}
+test "each session that a hand pulls into is opened once, and not beside another hour of the shown one" {
+    let (lane, history) = (NextLane.new(), map.hour.History.nothing())
+    let other = map.hour.Moment { at: record.file.RunHour { run: 4, hour: 2_000 }, read_from: 0 }
+    assert lane.wants_open(history, at_hour(1_000)) && !lane.wants_open(history, at_hour(1_400))
+    lane.is_near_away = true
+    assert !lane.wants_open(history, other)
+    lane.is_near_away = false
+    assert lane.wants_open(history, other)
+}
 test "an hour to which somebody has gone waits for none that a play has begun, and stays the only one" {
     let lane = NextLane.new()
     assert lane.wants(at_hour(1_000), Plays { speed: 168.0, position: 1_003.0 }, 0, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(1_003))
@@ -619,6 +640,27 @@ test "an answer without an hour says nothing of how long one takes, and the same
     assert !lane.holds_off(memory(5, 1), 0)
 }
 
+test "an hour that was left for a waiting click says nothing of the hours, and is asked for again behind it" {
+    let lane = NextLane.new()
+    for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 14.4 }) }
+    for _ in 0..12u64 { lane.receive(made(10, 7, 0.024)) }
+    let lead = lane.lead()
+    lane.receive(NextHour { is_made: false, is_given_up: true, fills: true, asked_with: .Some(memory(5, 1)), ..made(11, 7, 0.001) })
+    // The memory is as it was: one that was not there would not be asked for before that changes.
+    assert lane.lead() == lead && !lane.holds_off(memory(5, 1), 0)
+    // The first hour of all that is left makes no lane that others may begin beside.
+    let first = NextLane.new()
+    first.receive(NextHour { is_made: false, is_given_up: true, fills: true, asked_with: .Some(memory(5, 1)), ..made(11, 7, 0.001) })
+    assert first.holds_off(memory(5, 1), 1) && !first.holds_off(memory(5, 1), 0)
+    // Nor does it say that the memory lacks anything, and more of the shown hour is left to the lane as before.
+    let at = rest_at(1_000)
+    first.near_for = .Some(at)
+    first.is_near_away = true
+    assert first.lacks == NextLane.new().lacks
+    first.receive(NextHour { is_made: false, is_given_up: true, is_near: true, ..made(1_000, 7, 0.001) })
+    assert first.near_for is .None && !first.is_near_away && first.renews(at.at, at.recording)
+}
+
 test "hours that a play has to read from the file are aimed at where the hand will be, with few threads one at a time, and the first of a play alone" {
     let lane = NextLane.new()
     for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 14.4 }) }
@@ -717,6 +759,46 @@ test "while time stands the hours of the first two pictures of a play are made o
     assert goes_to(mut lane, 1_006, 1_048) == 0
     assert goes_to(mut lane, 1_006, 1_072) == 1_071
     assert lane.starts_for is .None
+}
+
+priv fn is_left(mut lane: NextLane, hour: i32) { lane.receive(NextHour { fills: true, is_start: true, is_made: false, is_given_up: true, start_speed: 1_440_000, ..made(hour, 7, 0.001) }) }
+/// The hour that is begun behind the first picture of a play whose hand is an hour's picture further on.
+priv fn asks_in_play(mut lane: NextLane, shown: i32) -> i32 { if lane.wants(at_hour(shown), Plays { speed: 1_440.0, position: 1_024.0 }, 0, { hour => .Some(at_hour(hour)) }) is .Some(own) { own.at.hour } else { 0 } }
+test "whoever clicks while the first hours of a play are being made and then presses Play has them as if nobody had clicked" {
+    // The first of them nobody disturbs, the others are left so many times each, and in the last one Play comes before the second hour was begun again.
+    let told: Vec<(i32, i32, i32, i32)> = []
+    for times in [0u64, 1, 3] {
+        let lane = NextLane.new()
+        for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 24.0 }) }
+        let begun: Vec<i32> = []
+        for _ in 0..2u64 {
+            let hour = start_from(mut lane, 1_000, 1_440.0, 0, 9_000)
+            for _ in 0..times {
+                is_left(mut lane, hour)
+                lane.rest(at_hour(1_000), 1)
+                assert start_from(mut lane, 1_000, 1_440.0, 0, 9_000) == hour
+            }
+            comes(mut lane, hour)
+            begun.push(hour)
+        }
+        assert start_from(mut lane, 1_000, 1_440.0, 0, 9_000) == 0 && lane.come.len() == 2
+        let first = goes_to(mut lane, 1_000, 1_024)
+        told.push((begun[0], begun[1], first, asks_in_play(mut lane, first)))
+    }
+    assert told[0].0 > 1_000 && told[0].2 == told[0].0 && told[0].3 > told[0].1 && told[1] == told[0] && told[2] == told[0]
+    let asked: Vec<i32> = []
+    for leaves in [false, true] {
+        let lane = NextLane.new()
+        for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 24.0 }) }
+        let hour = start_from(mut lane, 1_000, 1_440.0, 0, 9_000)
+        comes(mut lane, hour)
+        if leaves {
+            let second = start_from(mut lane, 1_000, 1_440.0, 0, 9_000)
+            is_left(mut lane, second)
+        }
+        asked.push(asks_in_play(mut lane, 1_000))
+    }
+    assert asked[0] != 0 && asked[1] == asked[0]
 }
 
 test "hours made ahead go when time stands somewhere else or another speed is set, and none lies behind the end of the recording" {

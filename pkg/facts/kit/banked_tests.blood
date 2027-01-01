@@ -23,3 +23,12 @@ test "a run that does not say how it goes on may have missed something, and so m
     // Once missed, always missed.
     assert Banked.handed_on(lost, [4], [1], over(true), false).missed
 }
+
+test "counts go over into a recording that numbers the countries otherwise, and one that it lacks stays behind" {
+    let nothing: Banked<u32> = Banked.nothing(2)
+    let here = Banked.handed_on(nothing, [1, 2, 3, 4], [10, 11, 20, 21, 30, 31, 0, 0], over(false), false)
+    // Two countries have swapped their numbers, and nobody has the other two's. The last of them had counted nothing.
+    let (there, left) = here.renumbered({ country => if country >= 3 { .None } else { .Some(3 - country) } })
+    assert there.keys() == [1u32, 2] && there.before(1, 0) == 20 && there.before(1, 1) == 21 && there.before(2, 0) == 10 && there.before(2, 1) == 11 && there.before(3, 0) == 0
+    assert there.missed && there.is_carried() && left == 1
+}

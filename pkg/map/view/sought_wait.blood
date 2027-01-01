@@ -1,4 +1,4 @@
-/// How long a picture may wait for the hour to which somebody has gone, which somebody works out beside it (`View.asks_sought`).
+/// How long a picture may wait for what somebody works out beside it: the hour to which somebody has gone (`View.asks_sought`), or the rows of the window that he has clicked (`map.input.LiveMap.awaits_rows`).
 ///
 /// It shows that very hour and none before it, so it waits until the hour is there, whatever the screen's beat is and whether there is one. What bounds the wait is the picture itself: from the begin of its turn on it takes no longer
 /// than a sixtieth of a second because of it. And it waits so long only for an hour that will be there by then (`pays`): what takes longer, out of a file or on a slow or a full computer, comes with a later picture, and those until then
@@ -15,21 +15,22 @@ priv const SPARE_NS: u64 = 1_000_000
 
 /// `work`: what the last picture took from the end of its wait until it was handed over, in nanoseconds: this one needs that much behind the wait. `since`: when this picture went on. `hours`: how long the last sought hours took
 /// from the ask until they were there, 0 for one that nobody knows yet, and `seen`: how many there were. `asked`: when the one was asked for that is under way.
-struct SoughtWait { work: u64 = 0, since: Option<u64> = .None, hours: [u64; 3] = [0; 3], seen: u64 = 0, asked: u64 = 0 }
+@derive(Copy)
+pub struct SoughtWait { work: u64 = 0, since: Option<u64> = .None, hours: [u64; 3] = [0; 3], seen: u64 = 0, asked: u64 = 0 }
 
 /// The picture goes on from here, with its hour or without.
-fn SoughtWait.goes_on(mut wait: SoughtWait, now: u64) { wait.since = .Some(now) }
+pub fn SoughtWait.goes_on(mut wait: SoughtWait, now: u64) { wait.since = .Some(now) }
 /// Sending a picture to the card and presenting it, by the clock of the marks and the cycles of the drawing thread.
 @derive(Copy, Eq)
 pub struct HandOver { pub from: u64, pub to: u64, pub cycles: u64 }
 
 /// Only the work before sending needs room in the next picture. Presenting can itself wait for the beat.
-fn SoughtWait.hands_over(mut wait: SoughtWait, sent: HandOver) {
+pub fn SoughtWait.hands_over(mut wait: SoughtWait, sent: HandOver) {
     if wait.since is .Some(from_) { wait.work = sent.from.saturating_sub(from_) }
     wait.since = .None
 }
 /// A sought hour is there.
-fn SoughtWait.comes(mut wait: SoughtWait, took: u64) {
+pub fn SoughtWait.comes(mut wait: SoughtWait, took: u64) {
     wait.hours[wait.seen % 3] = took
     wait.seen += 1
 }
@@ -40,10 +41,12 @@ priv fn SoughtWait.takes(wait: SoughtWait) -> u64 {
 }
 /// How long the picture that was begun at `begun` may still wait. `pays`: its hour will be there by then. Where it won't, as long as that costs no `beat` of the screen, 0 where there is none: an hour that is there sooner than
 /// thought is taken along.
-fn SoughtWait.room(wait: SoughtWait, now: u64, begun: u64, beat: u64, pays: bool) -> u64 {
+pub fn SoughtWait.room(wait: SoughtWait, now: u64, begun: u64, beat: u64, pays: bool) -> u64 {
     let (longest, spare) = if pays { (LONGEST_NS, SPARE_NS) } else { (std.num.min(beat, LONGEST_NS), SPARE_NS * 2) }
     (begun + longest).saturating_sub(wait.work + spare).saturating_sub(now)
 }
+/// Whether something that takes as long as `other` has taken is there within a sixtieth of a second, if it is asked for at once.
+pub fn SoughtWait.has_room_for(wait: SoughtWait, other: SoughtWait) -> bool { other.takes() < wait.room(0, 0, 0, true) }
 /// Whether the hour under the hand will be there within a sixtieth of a second. `is_left`: the one that is under way is one that the hand has left, and its own can only be begun behind it.
 ///
 /// One that is overdue takes as long again as it has taken: whoever thought that it must be there any moment would wait in every picture for one that never comes.

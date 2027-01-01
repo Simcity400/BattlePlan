@@ -1,0 +1,133 @@
+/// Answers that travel with the layers of a playing map.
+namespace map.input
+
+@derive(Copy)
+struct HoverRead { key: u64, seek: u64, still: map.windows.land_combat.host.StillStamp, lacks_parts: bool, exceeded: Option<(record.file.RunHour, u64)> = .None }
+struct InputAhead {
+    seat: u64
+    /// Each request travels with the key of the hover it belongs to.
+    cards: Vec<(u64, CardAsk)> = []
+    pointers: Vec<(u64, PointerAsk)> = []
+    find: bool
+    names: Option<map.windows.controls.NameHours>
+    windows: Vec<(map.windows.land_combat.host.WindowAsk, u64)> = []
+    seek: u64
+    extent: [i32; 2]
+    style: map.cards.CardStyle
+    pictures: map.windows.land_combat.host.DesignPictures
+}
+
+/// A province's local weather can take longer than its whole hour. Let the
+/// ordinary card lane read it without holding up the next picture.
+fn CardAsk.travels(ask: CardAsk) -> bool {
+    if ask is .Of(.Province { card, .. }) { return !(card is .Location { .. }) }
+    true
+}
+
+/// A different target, click, viewer or jump ends the hover. The map gives
+/// out the key, so resetting a card on resize cannot reuse an old one.
+fn LiveMap.include_input(mut own: LiveMap, seat: u64, given: map.view.MapGiven, mut job: MapJob) {
+    let .Some(shown) = own.shown else { return }
+    let .Some(extent) = own.window_size else { return }
+    let card = !own.card.under.is_empty() && own.card.under[0].travels() && !own.is_refused(.Card)
+    let pointer = !own.march.under.is_empty() && !own.is_refused(.Pointer)
+    let find = own.over[0].controls.is_open(.Find) && !own.is_refused(.Names)
+    let windows = own.over[0].any_open() && own.designs.is_empty() && !own.lacks_design_files(given)
+    if !card && !pointer && !find && !windows { return }
+    let input = InputAhead { seat, seek: shown.seek, find, names: own.over[0].controls.name_hours(), extent, style: own.choices.card_style(), pictures: own.pictures.clone() }
+    if card { own.include_card(shown, given, mut input) }
+    if pointer {
+        if own.march.key is .None {
+            own.next_ticket += 1
+            own.march.key = .Some(own.next_ticket)
+        }
+        if own.march.key is .Some(key) { input.pointers.push((key, own.march.under[0].clone())) }
+    }
+    if windows && job.what is .NextHour(next) && !next.is_empty() {
+        let nato = own.choices.counter_settings().nato
+        for slot in own.over[0].window_order() {
+            if own.is_refused(.Window(slot)) { continue }
+            if own.over[0].windows[slot].ask(own.choices.options.country, own.choices.options.fog, nato) is .Some(ask) {
+                let took = own.over[0].windows[slot].read_ns
+                if ask.playing && took != 0 && took < next[0].hour_ns { input.windows.push((ask, took)) }
+            }
+        }
+    }
+    if !input.cards.is_empty() || !input.pointers.is_empty() || find || !input.windows.is_empty() { job.ahead.push(move input) }
+}
+
+fn LiveMap.include_card(mut own: LiveMap, shown: Shown, given: map.view.MapGiven, mut input: InputAhead) {
+    let still = map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_))
+    if !(own.card.foreseen is .Some(was) && was.seek == shown.seek && !is_before(was.still, still)) {
+        own.next_ticket += 1
+        let lacks_parts = !given.world.is_compared() || !given.world.parts.awaits(own.card.under[0].steps()).is_empty()
+        own.card.foreseen = .Some(HoverRead { key: own.next_ticket, seek: shown.seek, still, lacks_parts })
+    }
+    if own.card.foreseen is .Some(read) && read.exceeded is .None {
+        input.cards.push((read.key, own.card.under[0].clone()))
+    }
+}
+
+/// Read while each view still has the layers that tell who can see what.
+fn prepare_hour(mut next: map.view.NextHour, ahead: [InputAhead], mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) needs { MapWorking } {
+    if ahead.is_empty() { return next.work(files.source, given) }
+    let hour_ns = next.hour_ns
+    next.work_with_input(files.source, given) { seat, slot, layer_ns =>
+        let budget = std.num.min(layer_ns, hour_ns)
+        let ready = map.view.HourAnswers {}
+        for input in ahead {
+            if input.seat != seat { continue }
+            // A slow window stays with the ordinary reader. In particular, do not even open the hour for it here.
+            if input.cards.is_empty() && input.pointers.is_empty() && !input.find && !input.windows.any({ pair => pair.1 < budget }) { continue }
+            let until = std.perf.now_ns().saturating_add(budget)
+            let way = map.base.GiveWay.new(.Some(until))
+            let .Some(seen) = JobSeen.of(slot, files.source, input.extent, input.style, input.pictures) else { continue }
+            let at = seen.moment.at
+            given.look(files.source.on, at, false) { kept =>
+                let here = MapFiles { kept, ..files }
+                for (key, ask) in input.cards {
+                    // The ordinary lane can finish an expensive card. A short read never supplies text.
+                    let answer: Result<(map.base.Tooltip, record.hour.Held), u64> = .Err(budget)
+                    if !way.is_asked() {
+                        let CardMade { tip, held, .. } = bench.read_card(ask, seen, given, MapFiles { kept, way: .Some(way), ..files })
+                        if !way.is_asked() { answer = .Ok((tip, held)) }
+                    }
+                    ready.cards.push(map.view.HourCard { key, at, answer: move answer })
+                }
+                for (key, ask) in input.pointers {
+                    let PointerTold { at: pointed, nearby, refused, .. } = bench.read_pointer(ask.clone(), seen, given, here)
+                    ready.pointers.push(map.view.HourPointer { key, at, pointed, nearby: move nearby, refused: move refused })
+                }
+                if input.find && !(input.names is .Some(names) && names.covers(at, seen.viewer.ours)) {
+                    if (try read_names(seen, given, here)) is .Ok(index) { ready.names.push((input.seek, move index)) }
+                }
+                for (ask, took) in input.windows {
+                    if took >= until.saturating_sub(std.perf.now_ns()) { continue }
+                    let made = bench.read_window(ask, input.seek, seen, given, MapFiles { kept, way: .Some(way), ..files })
+                    ready.windows.push(move made)
+                }
+            }
+        }
+        move ready
+    }
+}
+
+/// A late reply from the ordinary card lane must not replace this answer.
+/// Moving the pointer still asks that lane for the new target in this turn.
+fn CardHeld.take_prepared(mut held: CardHeld, under: CardUnder, at: record.file.RunHour, move ready: Vec<map.view.HourCard>) {
+    let .Some(read) = held.foreseen else { return }
+    let .Ask(ask) = under.now else { return }
+    if held.under.is_empty() || held.under[0] != ask { return }
+    for card in move ready {
+        if card.key != read.key || card.at != at { continue }
+        if card.answer is .Err(ns) {
+            held.foreseen = .Some(HoverRead { exceeded: .Some((at, ns)), ..read })
+            continue
+        }
+        let map.view.HourCard { answer, .. } = move card
+        let .Ok((tip, hours)) = move answer else { continue }
+        if !hours.holds(at.hour) { continue }
+        held.asked.clear()
+        held.made = [CardOf { ask: ask.clone(), at, still: read.still, made: CardMade { tip: move tip, held: hours }, lacks_parts: read.lacks_parts }]
+    }
+}

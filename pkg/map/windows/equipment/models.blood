@@ -1,0 +1,110 @@
+/// The models that a design can show: those of the graphics pools and those that the game finds by the names of the unit that takes it and of the
+/// country, by weight. The map and the division designer make the same names with the same weights (`map.units.numbered_models`).
+namespace map.windows.equipment
+
+/// From what a model came. The pools' ones are called after their kind of equipment.
+@derive(Eq)
+enum ModelOrigin { Pool, Named(map.units.NameSource) }
+struct ModelChoice { entity: str, origin: ModelOrigin }
+
+/// The country's designs of a type stand in one list, and the best of every type in another.
+priv const OWN_LIST: u64 = 0
+priv const BEST_LIST: u64 = 2
+
+/// The one before all others, for the country that lists them.
+fn best_of(designs: [(map.units.ModelLevel, facts.land.DesignRank)], owner: (u32, u32)) -> Option<map.units.ModelLevel> {
+    let first: Option<u64> = .None
+    for at in 0..designs.len() { if first is .None || (first is .Some(held) && designs[at].1.precedes(designs[held].1, owner)) { first = .Some(at) } }
+    if first is .Some(at) { .Some(designs[at].0) } else { .None }
+}
+
+/// The heaviest first, as the game's list has them behind its first line. What can't be told goes to `late`, and the rest stands.
+fn Site.models_of<S: DesignSource>(site: Site, source: S, design: Design, roster: content.map.mesh.descriptors.Roster, mut late: Vec<str>) -> Vec<ModelChoice> {
+    let owner = site.hour.design.creator_link
+    let carrier = try site.carrier(design)
+    if carrier is .Err(why) { late.push("Equipment models: ${why.why}") }
+    let unit: Option<view script.texts.sub_units.SubUnit> = if carrier is .Ok(held) { held } else { .None }
+    let pools = source.models(owner, owner, design.key, if unit is .Some(own) { .Some(own.key.clone()) } else { .None })
+    let candidates: Vec<content.graphics.equipment_graphics.Candidate> = []
+    match pools { .Ok(held) => { candidates = held.clone() }, .Err(why) => late.push("Equipment models: $why") }
+    let pooled: Vec<str> = [own.entity.clone() for own in candidates]
+    let made: Vec<(str, map.units.NameSource)> = []
+    if unit is .Some(own) {
+        let all = candidates.clone()
+        match (try site.named_models(design, own, roster, mut all)) {
+            .Ok(names) => { made = names.clone(); candidates = all }
+            .Err(why) => late.push("Equipment models: ${why.why}")
+        }
+    }
+    let out: Vec<ModelChoice> = []
+    for own in candidates {
+        let origin: ModelOrigin = .Pool
+        if !pooled.contains(own.entity) { for one in made { if one.0 == own.entity { origin = .Named(one.1) } } }
+        out.push(ModelChoice { entity: own.entity.clone(), origin })
+    }
+    out
+}
+/// The kind of unit that takes the design. None: none does.
+priv fn Site.carrier(site: Site, design: Design) -> Option<view script.texts.sub_units.SubUnit> from { site } fails { content.Refused } {
+    let key: str = match design.unit { .None => return .None, .Some(.Err(why)) => fail refused(why), .Some(.Ok(part)) => part.key.clone() }
+    let sheets: view script.texts.sub_units.Content = match site.given.content.sheets { .Ok(own) => own, .Err(why) => fail refused(why.to_owned()) }
+    let .Some(unit) = sheets.subunit(key) else { fail refused("Unknown sub-unit $key") }
+    .Some(unit)
+}
+priv fn Site.named_models(site: Site, design: Design, unit: script.texts.sub_units.SubUnit, roster: content.map.mesh.descriptors.Roster, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> Vec<(str, map.units.NameSource)> fails { content.Refused } {
+    let own = site.equipment_model(design.key)?
+    let selected = map.units.ModelLevel.of(site.hour.design.id, unit.category, own.visual_level, own.model_priority)
+    let archetype: str = if unit.requirements.is_empty() { "" } else { unit.requirements[0].0 }
+    let links = record.derive.Links.read(site.given.frame) catch { record.Invalid { why } => fail refused(why) }
+    let listed = [ranked.0 for ranked in site.ranked_designs(links, OWN_LIST, archetype, unit.category)?]
+    let owner = site.hour.design.creator_link
+    let best = best_of(site.ranked_designs(links, BEST_LIST, archetype, unit.category)?, country_of(links, owner))
+    let looks = site.hour.looks.clone()
+    let (cosmetic, culture): (str, str) = (looks.cosmetic ?? "", looks.culture ?? "")
+    let naming = map.units.ModelUnit { tag: site.hour.tag, cosmetic, culture, key: unit.key, sprite: unit.sprite, selected_sprite: own.model, selected: .Some(selected) }
+    naming.add_numbered(listed, best, 0, { name => roster.has_entity(name) }, mut candidates)?
+}
+priv fn Site.equipment_model(site: Site, key: str) -> script.texts.sub_units.EquipmentModel fails { content.Refused } {
+    let sheets: view script.texts.sub_units.Content = match site.given.content.sheets { .Ok(own) => own, .Err(why) => fail refused(why.to_owned()) }
+    sheets.equipment_model(key) catch { content.Failure { why, .. } => fail refused(why) }
+}
+priv fn country_of(links: record.derive.Links, number: u32) -> (u32, u32) { (number, if number == 0 { 0 } else { links.slot(number) ?? std.u32.MAX }) }
+/// The designs of a type in one of the maker's lists.
+priv fn Site.ranked_designs(site: Site, links: record.derive.Links, list: u64, archetype: str, category: u64) -> Vec<(map.units.ModelLevel, facts.land.DesignRank)> fails { content.Refused } {
+    let owner = site.hour.design.creator_link
+    let key = owner.to_u64() << 2 | list
+    let first = record.file.Key { high: key >> 32, low: key << 32 }
+    let rows: Vec<record.tables.domains.economy.AvailableEquipmentVariantRow> = site.given.frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }) catch { record.Invalid { why } => fail refused(why) }
+    let out: Vec<(map.units.ModelLevel, facts.land.DesignRank)> = []
+    for row in rows {
+        let found: Option<record.tables.domains.economy.VariantDefinitionRow> = witnessed(site.given.frame, row.variant)?
+        let .Some(own) = found else { fail refused("The recording lists equipment design ${row.variant} for this country but lacks its definition.") }
+        let .Some(kind) = site.word(own.archetype_token) else { fail refused("Unknown equipment token ${own.archetype_token}") }
+        if !content.parser.same_word(kind, archetype) { continue }
+        let .Some(word) = site.word(own.equipment_token) else { fail refused("Unknown equipment token ${own.equipment_token}") }
+        let .Some(at) = site.database.get(word) else { fail refused("Unknown equipment $word") }
+        let equipment: view content.names.equipment.Equipment = site.database.equipment[at]
+        let upgrades: i32 = 0
+        if equipment.module_slots.is_empty() {
+            let raised: Vec<record.tables.domains.economy.VariantUpgradeRow> = rows_of_design(site.given.frame, own.id)?
+            for level in raised { upgrades += level.level.to_i32() }
+        }
+        let model = site.equipment_model(word)?
+        let rank = facts.land.DesignRank { depth: equipment.depth, upgrades, maker: country_of(links, own.creator_link), age: (own.id >> 32).to_u32() }
+        out.push((map.units.ModelLevel.of(own.id, category, model.visual_level, model.model_priority), rank))
+    }
+    out
+}
+
+/// What the list calls a model that was found by a name: the design that it was made for, or the unit.
+fn Site.named_title(site: Site, design: Design, origin: map.units.NameSource) -> str {
+    let id: u64 = match origin {
+        .Subunit => return if design.unit is .Some(.Ok(part)) { own_text(site.given.given.texts, site.hour.tag, part.key) ?? text_or_key(site.given.given.texts, part.key) } else { site.display_name(design) }
+        .Listed(own) | .Best(own) => own
+    }
+    if id == site.hour.design.id { return site.display_name(design) }
+    let read: Result<Option<record.tables.domains.economy.VariantDefinitionRow>, content.Refused> = try witnessed(site.given.frame, id)
+    let .Ok(.Some(own)) = read else { return site.display_name(design) }
+    let .Some(key) = site.word(own.equipment_token) else { return site.display_name(design) }
+    site.speaker().design_name(key, std.text.from_utf8_lossy(own.display_name), std.text.from_utf8_lossy(own.variant_name), own.append_variant_name != 0)
+}

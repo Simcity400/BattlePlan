@@ -33,7 +33,7 @@ fn Apart.close(move apart: Apart) needs { std.sys.Fs, wgpu.Gpu } {
 }
 /// One that is drawn. `is_told`: the state has heard how it ended.
 linear struct FilmRun {
-    token: Option<settings.machine.Token>, role: settings.campaigns.Role, recording: settings.campaigns.RecordingId, branch: u64, shows_map: bool
+    token: Option<settings.machine.Token>, role: settings.campaigns.Role, file: settings.map.Showing, branch: u64, shows_map: bool
     /// One order at a time. A closed keeper cannot answer it, and another keeper cannot answer for the same files.
     mount: u64, ordered: Vec<campaign.art.Want> = []
     number: u64, is_over: bool, is_told: bool, film: app.film.Film
@@ -69,6 +69,8 @@ struct FilmListsOf { placement: settings.pages.Placement, changes: u64, naming: 
 fn StillRead.put(move read: StillRead, mut base: Vec<StillBase>, mut hours: Vec<StillHours>) -> Option<str> needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     match move read {
         .Not { why, .. } => .Some(why)
+        // Only a map that is followed takes anything over.
+        .TakenOver => .None
         .Of(own) => {
             let StillFresh { base: fresh, hours: own_hours, interface, whole, .. } = move own
             for one in move whole { one.discard() }
@@ -212,7 +214,16 @@ priv fn lent_of(is_loaded: bool, still: MapStill, branch: u64) -> Option<app.fil
 }
 /// The dialog, a film and a small picture name the branch. A line has a number of its own as well (`Line.id`), which nobody of them knows.
 fn is_of_branch(line: record.hour.Line, branch: u64) -> bool { line.branch.id == branch }
-fn Maps.is_of(maps: Maps, recording: settings.campaigns.RecordingId) -> bool { if maps.loaded_of is .Some(own) { own == recording } else { false } }
+fn Maps.is_from(maps: Maps, recording: settings.campaigns.Recording) -> bool { maps.loaded_of is .Some(own) && own.is_from(recording) }
+/// Whether they are those of a film that was begun with this file, whichever is shown by now.
+fn Maps.has_hours_of(maps: Maps, shown: settings.campaigns.Recording, file: settings.map.Showing) -> bool { file.is_from(shown) && maps.is_from(shown) }
+/// The file that it reads, as the map names one.
+priv fn Held.file(held: Held) -> settings.map.Showing {
+    let of = held.campaign.recording.container
+    settings.map.Showing { recording: settings.campaigns.RecordingId { text: held.campaign.campaign_id() }, path: settings.paths.Path.of(of.path), revision: campaign.open.revision_name(of.revision()), is_start: false, ..settings.map.Showing.starting(.None) }
+}
+/// The same for whoever goes with what is shown and knows only its campaign.
+fn App.is_map_of(a: App, recording: settings.campaigns.RecordingId) -> bool { a.state.campaigns().shown() is .Some(shown) && shown.recording.id == recording && a.own.maps.is_from(shown.recording) }
 /// There is no map, and why: whatever was to be drawn with one says so. Nothing is begun again until somebody asks for a picture or a film.
 fn App.films_lose_map(mut a: App, why: str) needs { Drawing } {
     if !a.own.films.wants_map() { return }
@@ -390,10 +401,11 @@ priv fn App.begin_film(mut a: App, move waits: FilmWait) needs { Drawing } {
             }
             let role = waits.role
             let (number, token, recipe) = (move waits).taken()
-            let (recording, branch, shows_map) = (recipe.job.recording.clone(), recipe.job.branch, recipe.shows_map())
+            let (branch, shows_map) = (recipe.job.branch, recipe.shows_map())
             let Apart { held, card } = move apart
+            let file = held.file()
             let (film, reel) = app.film.begin(move recipe, move held, move card)
-            a.own.films.runs.push_linear(FilmRun { token, role, mount, recording, branch, shows_map, number, is_over: false, is_told: false, film: move film })
+            a.own.films.runs.push_linear(FilmRun { token, role, mount, file, branch, shows_map, number, is_over: false, is_told: false, film: move film })
             Errands.film(.Encode { number, token, reel })
             a.clock.is_due = true
         }
@@ -574,7 +586,7 @@ priv const LINE_GONE: str = "Another branch was chosen before this export was me
 priv fn App.check_runs(mut a: App) needs { Drawing } {
     for at in 0..a.own.films.runs.len() {
         if !a.own.films.runs[at].shows_map || a.own.films.runs[at].is_told { continue }
-        let is_there = a.state.campaigns().shown() is .Some(shown) && shown.recording.id == a.own.films.runs[at].recording
+        let is_there = a.state.campaigns().shown() is .Some(shown) && a.own.films.runs[at].file.is_from(shown.recording)
         if !is_there {
             a.end_run(at, MAP_GONE)
             continue
@@ -607,7 +619,7 @@ fn App.follow_export(mut a: App, still: MapStill) needs { Drawing } {
         a.own.maps.is_for_films = needs_map
         a.clock.is_due = true
     }
-    let is_of_shown = if a.state.campaigns().shown() is .Some(shown) { a.own.maps.is_of(shown.recording.id) } else { false }
+    let is_of_shown = if a.state.campaigns().shown() is .Some(shown) { a.own.maps.is_from(shown.recording) } else { false }
     if needs_film_map_load(needs_map, a.own.maps.begun, a.own.maps.load, a.state.campaigns().shown().is_some(), still.signs is .Some(_), is_of_shown) {
         a.own.maps.load += 1
         a.clock.is_due = true
@@ -676,7 +688,7 @@ priv fn App.widget_camera(a: App) -> Option<settings.map.Place> {
     let .Some(.Widget(id)) = a.state.map_place() else { return .None }
     let tile = open.job.framed.board.tile(id)?
     let .Some((page, origin)) = tile.from else { return .None }
-    if origin != id || page != a.state.pages().shown() || a.job_place() is .None || !a.own.maps.is_of(open.job.recording) { return .None }
+    if origin != id || page != a.state.pages().shown() || a.job_place() is .None || !a.is_map_of(open.job.recording) { return .None }
     let own = a.map_box()?
     if !(own.at is .Tile) || a.own.maps.box != .Some(own.box) { return .None }
     let stands = a.own.maps.stands()?
@@ -785,7 +797,7 @@ fn App.draw_preview(mut a: App, still: MapStill) needs { Drawing } {
         let reason = dash.countries.unread(why)
         return a.preview_has_failed(own, reason)
     }
-    let is_loaded = a.own.maps.is_of(recording)
+    let is_loaded = a.is_map_of(recording)
     let drawn = a.draw_studio(at, lent_of(is_loaded, still, branch))
     match drawn {
         .Err(fault) => if fault.lost { a.card_is_lost(fault.why) } else if token is .Some(own) { a.preview_has_failed(own, fault.why) }
@@ -966,7 +978,7 @@ fn App.send_film_work(mut a: App, still: MapStill) needs { Drawing } {
     }
     let .Some((at, _)) = a.job_place() else { return }
     let (recording, branch): (settings.campaigns.RecordingId, u64) = if a.state.export().configuring() is .Some(open) { (open.job.recording.clone(), open.job.branch) } else { return }
-    let is_loaded = a.own.maps.is_of(recording)
+    let is_loaded = a.is_map_of(recording)
     let world = lent_of(is_loaded, still, branch)
     if world is .Some(lent) && still.queue is .Some(queue) && !a.own.maps.is_ending { while move a.own.films.studio.next_job(a.own.held[at], lent) is .Some(job) { queue.put(move job) } }
     if a.own.films.studio.next_errand(.Some(a.own.held[at]), world) is .Some(errand) { Errands.send(.Film(errand)) }
@@ -1020,7 +1032,8 @@ fn App.step_films(mut a: App, inbox: Inbox, still: MapStill) needs { Drawing } {
 }
 priv fn App.step_film(mut a: App, at: u64, still: MapStill) needs { Drawing } {
     if a.own.films.runs[at].is_over { return }
-    let (is_loaded, branch) = (a.own.maps.is_of(a.own.films.runs[at].recording), a.own.films.runs[at].branch)
+    let branch = a.own.films.runs[at].branch
+    let is_loaded = a.state.campaigns().shown() is .Some(shown) && a.own.maps.has_hours_of(shown.recording, a.own.films.runs[at].file)
     let world: Option<app.film.MapLent> = if a.own.films.runs[at].shows_map { lent_of(is_loaded, still, branch) } else { .None }
     let stepped = a.own.films.runs[at].film.step(app.film.Tools { kinds: a.kinds, design: a.design, drawings: a.drawings }, world)
     let next: Option<f64> = match stepped {
@@ -1095,7 +1108,7 @@ priv fn App.close_over(mut a: App) needs { Drawing } {
 priv const STILL_LOOK: f64 = 0.002
 priv fn App.step_stills(mut a: App, still: MapStill) needs { Drawing } {
     let .Some(shown) = a.state.campaigns().shown() else { return }
-    let (is_loaded, branch) = (a.own.maps.is_of(shown.recording.id), shown.branch.id)
+    let (is_loaded, branch) = (a.own.maps.is_from(shown.recording), shown.branch.id)
     let .Some(lent) = lent_of(is_loaded, still, branch) else { return }
     let .Some(role) = a.state.campaigns().shown_role() else { return }
     let .Some(at) = a.place_of(role) else { return }

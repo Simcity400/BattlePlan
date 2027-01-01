@@ -199,11 +199,15 @@ def ticket(folder, kinds, who, why, room, quiet, *, plays_game=None):
 @contextlib.contextmanager
 def game_lock():
     """The lock every other tool and session on this computer takes before it starts the game. It stays when this
-    process is killed before the game has ended, or when `run` could not stop what it started."""
+    process is killed, or when `run` could not stop what it started; whoever comes next removes it once that process is
+    gone and no game runs."""
     import machine
 
     waiting = Waiting("the game")
     while (there := machine.game_lock()) is not None:
+        if machine.remove_left_lock(Path(there["path"])):
+            print("The game's lock was left by a run that is gone, and no game runs: removed", file=sys.stderr, flush=True)
+            continue
         stale = "; it is stale: check that no game runs, then remove it" if there["stale"] else ""
         waiting.say([f"another session holds {there['path']}, last touched {there['ageSeconds']} s ago{stale}"])
         time.sleep(LOOK_AGAIN)

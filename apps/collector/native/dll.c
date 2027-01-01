@@ -149,7 +149,6 @@ static void watch_over(HMODULE module) {
     SetEvent(held[READY]);
     for (u64 told = GetTickCount64(), looked = told; WaitForSingleObject(held[DETACH], 20) == WAIT_TIMEOUT && !atomic_load(&core_stopped) && !core_is_called_off();) {
         core_side_looks();
-        core_word_looks();
         core_heap_pressure(low_memory);
         if (!core_admitted() && GetTickCount64() - looked >= 100) {
             core_answer(looks_for_unseen, module, OWN);
@@ -231,7 +230,7 @@ static void finish(HMODULE module) {
     if (core_reason(error, sizeof error - 1, &length)) write_beside(module, L"collector.error.txt", (const char *)error);
     if (*stays) write_beside(module, L"collector.resident.txt", stays);
     core_step("done", NULL, -1);
-    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS); let_go(RESTS);
+    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS);
     if (held[DONE]) SetEvent(held[DONE]);
     let_go(READY); let_go(DETACH); let_go(DONE);
     if (!*stays) { let_go(NAME); let_go(IDLE); }

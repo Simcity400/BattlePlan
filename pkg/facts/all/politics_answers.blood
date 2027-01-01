@@ -78,7 +78,7 @@ fn politics_begins(dataset: facts.politics.PoliticsDataset, run: u32, from: i32,
     match dataset {
         .ActiveIdeas => .Politics(Box.new(facts.politics.PoliticsEntry.Ideas(Box.new(facts.politics.IdeaEntry.nothing(from)))))
         .Focus => .Politics(Box.new(facts.politics.PoliticsEntry.Focus(Box.new(facts.politics.FocusEntry.first(from, focuses_of(found, run))))))
-        .IdeaNames => .Politics(Box.new(facts.politics.PoliticsEntry.IdeaNames(Box.new(facts.politics.IdeaNamesEntry.first(run, from, found)))))
+        .IdeaNames => .Politics(Box.new(facts.politics.PoliticsEntry.IdeaNames(Box.new(facts.politics.IdeaNamesEntry.first(run, from)))))
         _ => .Nothing
     }
 }
@@ -94,7 +94,7 @@ fn politics_handed_on(dataset: facts.politics.PoliticsDataset, tables: facts.kit
             let .Some(own) = focuses_of(found, over.at.run) else { return .None }
             facts.politics.PoliticsEntry.Focus(Box.new(entry.view().handed_on(tables, over, own, focuses_of(found, into))))
         }
-        .IdeaNames(entry) => facts.politics.PoliticsEntry.IdeaNames(Box.new(entry.view().handed_on(over, into, found)))
+        .IdeaNames(entry) => facts.politics.PoliticsEntry.IdeaNames(Box.new(entry.view().handed_on(over, into)))
     }
     let _ = dataset
     .Some(.Politics(Box.new(move next)))
@@ -125,7 +125,7 @@ pub fn printed_line(dataset: Dataset, key: u64, rows: facts.kit.Answer) -> u64 {
 
 
 /// The answer of a dataset for some rows at an hour.
-fn politics_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entry: Entry, ask: Ask, dataset: facts.politics.PoliticsDataset) -> facts.kit.Answer needs { facts.kit.Content } {
+fn politics_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], entry: Entry, ask: Ask, dataset: facts.politics.PoliticsDataset, mut kept: AnswerKept) -> facts.kit.Answer needs { facts.kit.Content } {
     match dataset {
         .ActiveIdeas => {
             let .Politics(held) = entry.brought else { return not_ready(ask) }
@@ -145,7 +145,10 @@ fn politics_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Fo
             let .Politics(held) = entry.brought else { return not_ready(ask) }
             let .IdeaNames(boxed) = held.view() else { return not_ready(ask) }
             let brought: view facts.politics.IdeaNamesEntry = boxed.view()
-            facts.politics.idea_names(ask.at, brought)
+            let before: Option<facts.politics.IdeaNamesKept> = match move std.mem.replace(mut kept, .Nothing) { .IdeaNames(own) => { let held = move own; .Some(held.take()) }, _ => .None }
+            let (told, own) = facts.politics.idea_names(ask.at, brought, ask.which, found, move before)
+            kept = .IdeaNames(Box.new(move own))
+            told
         }
         .AdvisorModifiers => facts.politics.advisor_modifiers(tables, desk, ask.at, ask.which)
         .CommandPower => drawn_rows(tables, found, entry, ask)

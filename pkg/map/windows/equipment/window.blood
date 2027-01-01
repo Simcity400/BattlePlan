@@ -54,7 +54,7 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
     paid.keep_changes(site.hour.design, original.niche, original.is_automatic)
     let lost: Option<str> = if given.scripts is .Err(why) { .Some(why.to_owned()) } else { .None }
     window.follow_scripts(is_scripted, lost)
-    let edit = Edit { tried: .None, tried_team: .None, pointed: .None, ..asked.clone() }
+    let edit = Edit { tried: .None, tried_team: .None, pointed: .None, tried_level: .None, ..asked.clone() }
     let is_known = window.plain.len() > 0 && window.plain[0].0 == edit && window.plain[0].1 == with_teams && window.plain[0].2 == view_.unlocked_only && window.plain[0].3.paid == paid
     if !is_known { window.plain = [(edit.clone(), with_teams, view_.unlocked_only, site.edited(window.recorded[0], edit, paid, with_teams, view_.unlocked_only, mut window.kept))] }
     let shown = window.plain[0].3.clone()
@@ -63,13 +63,26 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
         let with_it = site.edited(window.recorded[0], changed, paid, with_teams, view_.unlocked_only, mut window.kept)
         // The picker stays as it is; only what the design comes to is the tried one's.
         shown = Design {
-            compared: [Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower }], edit: shown.edit, unchanged_team: shown.unchanged_team, steps: shown.steps, newer: shown.newer, unlocked: shown.unlocked
+            edit: shown.edit, unchanged_team: shown.unchanged_team, steps: shown.steps, newer: shown.newer, unlocked: shown.unlocked
             tried: .Some(tried.clone()), ..with_it
         }
     } else if asked.tried_team is .Some(id) && edit.menu is .Some(.Teams(_)) {
         let changed = Edit { team: .Some(id), ..edit.clone() }
         let with_it = site.edited(window.recorded[0], changed, paid, with_teams, view_.unlocked_only, mut window.kept)
-        shown = Design { compared: [Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower }], ..with_it }
+        shown = with_it
+    } else if asked.tried_level is .Some((upgrade, level)) {
+        let changed = edit.leveled(upgrade, level, shown.recorded_levels.get_cloned(upgrade))
+        let with_it = site.edited(window.recorded[0], changed, paid, with_teams, view_.unlocked_only, mut window.kept)
+        // Values and prices are the tried level's. The number between the buttons stays.
+        shown = Design {
+            edit: shown.edit, unchanged_team: shown.unchanged_team, steps: shown.steps, newer: shown.newer, unlocked: shown.unlocked
+            levels: shown.levels, tries_level: true, ..with_it
+        }
+    }
+    // The game measures against the variant that it opened, for as long as anything differs from it. Behind a save that is the saved one.
+    if asked.tried is .Some(_) || asked.tried_team is .Some(_) || asked.tried_level is .Some(_) || edit.changes_design(paid) {
+        let opened = if paid.is_edited() { site.edited(window.recorded[0], paid, paid, with_teams, view_.unlocked_only, mut window.kept) } else { window.recorded[0].clone() }
+        shown.compared = [Compared { stats: opened.stats, figures: opened.figures, manpower: opened.manpower }]
     }
     shown.pointed = asked.pointed.clone()
     if shown.edit.copy_number != 0 && site.hour.kind.is_modular() {
@@ -229,8 +242,9 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
     if paid.team == design.unchanged_team { paid.team = .None }
     paid.copy_number = edit.copy_number
     let is_edited = if view_.saved_edit is .Some(_) { paid.design_text() != edit.design_text() } else { edit.is_changed() }
-    // A module under the pointer counts as fitted for Save, not for Reset.
+    // A module or level under the pointer counts as taken for Save, not for Reset.
     let can_reset = is_edited
+    if design.tries_level { is_edited = true }
     if design.tried is .Some(own) && own.module != design.module_in(own.slot) { is_edited = true }
     let renamed = if view_.design_name is .Some(name) { if view_.saved_name is .Some(old) { name != old } else { name != proposed } } else { false }
     // The game uses Rename only while the name is the sole change,
@@ -261,6 +275,7 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
                 save = told(texts, "EQUIPMENT_DESIGNER_SAVE_DESC", [("XPICON", .Text(Experience.of(design.categories).icon())), ("XPCOST", .Fixed5(cost))]) ?? ""
                 if view_.is_draft { later = written(texts, "EQUIPMENT_DESIGNER_SAVE_DESC_NO_CHANGE_TO_PARENT") }
                 else if design.categories != site.categories_with(paid, design.recorded, site.is_licensed()) { later = written(texts, "EQUIPMENT_DESIGNER_UPDATE_DESC_NEW_ROLE") }
+                else if view_.saved_edit is .None && site.is_in_use() { later = written(texts, "EQUIPMENT_DESIGNER_UPDATE_DESC_OBSOLETE_PARENT") }
             }
         }
         if !save.is_empty() {
@@ -327,7 +342,7 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
     for line in late { form.warn(line) }
 }
 priv fn Site.badges_of(site: Site, design: Design, mut late: Vec<str>) -> Vec<Badge> {
-    let made: Result<Vec<Badge>, content.Refused> = match site.hour.kind { .Ship => try site.seas(design, mut late), .Plane => try site.missions(design), _ => .Ok([]) }
+    let made: Result<Vec<Badge>, content.Refused> = match site.hour.kind { .Ship => try site.seas(design, mut late), .Plane => try site.missions(design, mut late), _ => .Ok([]) }
     match move made {
         .Ok(own) => own
         .Err(why) => {
@@ -536,9 +551,11 @@ priv fn Site.write_renewal(site: Site, mut form: map.windows.host.Form, design: 
 }
 fn renewal_path(kind: Kind) -> str { if kind.is_modular() { "upgrade_assigned_industrial_org" } else { "change_design_team/upgrade_assigned_industrial_org" } }
 
-/// The older windows show a description on the name, level and both buttons.
+/// The older windows show a description on the name and both buttons.
 priv fn upgrade_description(texts: content.texts.localisation.Localisation, tag: str, key: str, label: str) -> map.windows.host.Hover {
     let title = told(texts, "HEADER", [("KEY", .Text(label.clone()))]) ?? coloured("H", label)
+    // The host supplies the line break that ends HEADER.
+    if title.ends_with("\n") { title = title[..title.len() - 1].clone() }
     let later: Option<str> = if own_text(texts, tag, "${key}_desc") is .Some(own) { .Some(own) } else { written(texts, "${key}_desc") }
     map.windows.host.Hover { title, later }
 }
@@ -555,11 +572,7 @@ fn upgrade_hover(texts: content.texts.localisation.Localisation, tag: str, key: 
     if tank is .Some(hints) { return if is_up { hints.up.clone() } else { hints.down.clone() } }
     let hover = upgrade_description(texts, tag, key, label)
     let lines = upgrade_clicks(texts, is_up)
-    if !lines.is_empty() {
-        // The host supplies the line break that ends HEADER.
-        if hover.title.ends_with("\n") { hover.title = hover.title[..hover.title.len() - 1].clone() }
-        hover.body = .Some("\n${std.text.join(lines, "\n")}")
-    }
+    if !lines.is_empty() { hover.body = .Some("\n${std.text.join(lines, "\n")}") }
     hover
 }
 /// The buttons beside a level. Without `step` neither leads anywhere.
@@ -570,6 +583,7 @@ fn write_steps(mut form: map.windows.host.Form, texts: content.texts.localisatio
             if form.element(path) is .None { continue }
             let leads: Option<map.windows.host.Press> = .None
             if step is .Some(own) { leads = if is_up { own.up.clone().ok() } else { own.down.clone() } }
+            if step is .Some(own) && own.tries[if is_up { 1 } else { 0 }] is .Some(tried) { form.preview(path, tried) }
             if leads is .Some(to) { form.press(path, to) } else { form.change(path) { mut own => own.enabled = .Some(false) } }
             let tank: Option<UpgradeHints> = if step is .Some(own) { own.tank.clone() } else { .None }
             form.hover(path, upgrade_hover(texts, tag, key, label, is_up, tank))
@@ -598,9 +612,9 @@ priv fn Site.write_level(site: Site, mut form: map.windows.host.Form, container:
     write_steps(mut form, texts, site.hour.tag, container, key, label, step)
     form.text(given, "$container/$name_at", label)
     let hover = if step is .Some(own) && own.tank is .Some(hints) { hints.level.clone() } else { upgrade_description(texts, site.hour.tag, key, label) }
-    form.hover("$container/$name_at", hover.clone())
-    form.hover("$container/level", hover)
-    if level is .Some(own) { form.text(given, "$container/level", "$own") } else {
+    if site.hour.kind.is_modular() { form.hover("$container/level", hover.clone()) }
+    form.hover("$container/$name_at", hover)
+    if level is .Some(own) { form.text(given, "$container/level", if step is .Some(held) && held.is_changed { coloured("H", "$own") } else { "$own" }) } else {
         form.text(given, "$container/level", BLANK)
         form.warn(why)
     }
@@ -1289,15 +1303,15 @@ priv const MODELS: str = "equipment_select_model"
 priv const PICTURES: str = "equipment_select_sprite"
 priv const NICHES: str = "niche_icon_selector"
 /// What can be chosen for a design's look. `explicit` is the recorded model, `matched` the picture that the game would take by itself.
-struct Gallery { explicit: str, models: Vec<str>, matched: Option<map.windows.host.Icon>, pictures: Vec<map.windows.host.Icon>, niches: Niches }
+struct Gallery { explicit: str, models: Vec<ModelChoice>, matched: Option<map.windows.host.Icon>, pictures: Vec<map.windows.host.Icon>, niches: Niches }
 fn Gallery.nothing() -> Gallery { Gallery { explicit: "", models: [], matched: .None, pictures: [], niches: Niches { sprite: "", frames: 0, selected: .None } } }
 priv fn Site.gallery<S: DesignSource>(site: Site, form: map.windows.host.Form, source: S, design: Design, mut late: Vec<str>) -> Gallery {
     let out = Gallery.nothing()
     let owner = site.hour.design.creator_link
     if site.given.content.roster is .Ok(roster) {
         out.explicit = std.text.from_utf8_lossy(site.hour.design.explicit_entity)
-        match source.models(owner, owner, design.key, .None) { .Ok(names) => { out.models = names.clone() }, .Err(why) => late.push("Equipment models: $why") }
-        if !out.explicit.is_empty() && roster.has_entity(out.explicit) && !out.models.contains(out.explicit) { out.models.push(out.explicit.clone()) }
+        out.models = site.models_of(source, design, roster, mut late)
+        if !out.explicit.is_empty() && roster.has_entity(out.explicit) && !out.models.any({ own => own.entity == out.explicit }) { out.models.push(ModelChoice { entity: out.explicit.clone(), origin: .Pool }) }
     }
     if design.edit.menu == .Some(.Pictures) {
         match source.picture(site.without_picture(), design.key) { .Ok(icon) => { out.matched = icon.clone() }, .Err(why) => late.push("Equipment match: $why") }
@@ -1310,7 +1324,7 @@ priv fn Site.gallery<S: DesignSource>(site: Site, form: map.windows.host.Form, s
 priv fn Gallery.current(gallery: Gallery, edit: Edit) -> str {
     let chosen: str = if edit.model is .Some(own) { own.clone() } else { gallery.explicit.clone() }
     if !chosen.is_empty() { return chosen }
-    if gallery.models.is_empty() { "" } else { gallery.models[0].clone() }
+    if gallery.models.is_empty() { "" } else { gallery.models[0].entity.clone() }
 }
 priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: Design, gallery: Gallery, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts) = (site.given.given, site.given.given.texts)
@@ -1339,15 +1353,16 @@ priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: 
             let choices: Vec<Choice> = []
             let counts: Map<str, u32> = Map.new()
             for model in gallery.models {
-                let name = numbered_model(mut counts, site.model_title(design, model))
-                let picked = Edit { model: .Some(model.clone()), ..edit.clone() }
+                let title: str = match model.origin { .Pool => site.model_title(design, model.entity), .Named(origin) => site.named_title(design, origin) }
+                let name = numbered_model(mut counts, title)
+                let picked = Edit { model: .Some(model.entity.clone()), ..edit.clone() }
                 choices.push(Choice {
-                    name, does: .Press(.Show(picked.text())), model: .Some(model.clone())
+                    name, does: .Press(.Show(picked.text())), model: .Some(model.entity.clone())
                     camera: site.hour.kind.model_views().list
                 })
             }
             show_choices(mut form, given, "$MODELS/grid_container/buttons_grid", "equipment_designer_3d_model_entry", choices, mut portraits) { at, mut entry =>
-                entry.frame("button", if gallery.models[at] == explicit { 2 } else { 1 })
+                entry.frame("button", if gallery.models[at].entity == explicit { 2 } else { 1 })
             }
         }
         .Some(.Pictures) => {

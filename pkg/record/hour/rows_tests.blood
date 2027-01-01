@@ -199,7 +199,7 @@ priv layer ForbidAt(blocked: u64): std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
-test "Following reuses a run's keys across jumps beyond HOURS_AHEAD" {
+test "whoever follows reads a run's keys once, however far they jump" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("r", file)?
@@ -213,7 +213,7 @@ test "Following reuses a run's keys across jumps beyond HOURS_AHEAD" {
         let wish = Wish { table: table.table, fields: [.Value(0)], rows: .All }
         let first = following.tables_at(on, Kept.nothing(), [wish.clone()], record.file.RunHour { run: run.directory.run, hour: 100 })
         let .Ok(keys_first) = first[0].keys else { assert false; return }
-        // A jump > 48h within the same run and recording state must still reuse cached keys without reading the key block again.
+        // The block of keys can't be read any more, and nobody asks for it.
         let off = table.key_blocks[0].section.extent.offset
         let second = provide { ForbidAt(off) } { following.tables_at(on, Kept.nothing(), [wish.clone()], record.file.RunHour { run: run.directory.run, hour: 300 }) }
         let .Ok(keys_second) = second[0].keys else { assert false; return }

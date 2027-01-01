@@ -271,3 +271,29 @@ test "a table that is read again puts its rows in the order of their keys as if 
     other[3] = record.file.Key { high: 1, low: 0 }
     assert in_order_of(before, other, keys, before) is .None && in_order_of([], [], keys, []) == .Some([])
 }
+
+test "a returning row with the same key as another keeps its place among equals" {
+    let key = record.file.Key { high: 0, low: 7 }
+    let keys = Vec.filled(8, key)
+    let old = Vec.filled(7, key)
+    for gone in [0u32, 3, 7] {
+        let all: Vec<u32> = [row for row in 0u32..8]
+        let before = [row for row in all if row != gone]
+        assert in_order_of(before, old, keys, all) == .Some(all)
+    }
+}
+
+test "forgetting a table leaves only an order for its next reading" {
+    let frame = Frame.empty(9)
+    let a: record.tables.domains.politics.StateFlagRow = record.rows.Row.blank(uint.U128.from_u64(7))
+    let b: record.tables.domains.politics.StateFlagRow = record.rows.Row.blank(uint.U128.from_u64(8))
+    frame.put(Held.of_rows([a.clone(), b.clone()], .Complete, .None)?)
+    assert frame.take_order(.StateFlags) is .None && !frame.is_complete(.StateFlags)
+    let reversed = Held.of_rows([b, a], .Complete, .None)?
+    reversed.keys.swap(0, 1)
+    reversed.places.swap(0, 1)
+    frame.put(move reversed)
+    let order = frame.take_order(.StateFlags)
+    assert order is .Some(held) && held.columns.is_empty() && held.mask == 0 && held.places == [1u32, 0] && held.keys[0].low == 7
+    assert !frame.is_complete(.StateFlags) && frame.take_order(.StateFlags) is .None
+}

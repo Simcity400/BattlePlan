@@ -625,5 +625,14 @@ test "a loss flag's overlay does not extend its hover onto the number below" {
         assert layout.regions[at].rect == [12.0f32, 7.0, 22.0, 16.0]
         assert shield_region([10, 2], [25, 25], [21, 15], 0.5) == [11.0f32, 5.0, 11.0, 8.0]
         assert shield_region([10, 2], [25, 25], [21, 15], 2.0) == [14.0f32, 12.0, 21.0, 15.0]
+        // The older window supplies its own cell even when the current hour has no such flag.
+        instance.control(window, flag, { mut one =>
+            one.resolved_shield = true
+            one.texture = .Some(Texture { picture: PictureId { at: 19 }, uv: [0.25, 0.5, 0.75, 0.625], size: [80, 52] })
+        })
+        assert instance.lay(given, window, PLAIN, mut walk)
+        let .Some(held) = instance.layout() else { assert false }
+        assert held.regions[at].rect == [12.0f32, 7.0, 22.0, 16.0]
+        assert held.parts.any({ part => part.kind is .MaskedFlag { flag: cell, flag_coords, rect, .. } && cell.at == 19 && flag_coords == [0.25f32, 0.5, 0.5, 0.125] && rect == [12.0f32, 8.0, 21.0, 15.0] })
     }
 }

@@ -412,6 +412,76 @@ test "a DLC folder that refuses to be listed is told so, and so are all if the f
     }
 }
 
+/// What is known of a mod that is gone: its names, by whoever saw it, also for an older recording, which doesn't say in which folders it had files; these folders alone; or nothing.
+@derive(Copy, Eq)
+priv enum GoneMod { Names, OldNames, Folders, Nothing }
+test "a mod that is gone takes only what is known to have been its own, and everything where the recording doesn't say" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        for known in [GoneMod.Names, GoneMod.OldNames, GoneMod.Folders, GoneMod.Nothing] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-mod-gone")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            let (game, mod_folder) = ("$root/steamapps/common/Game", "$root/steamapps/workshop/content/394360/111")
+            put("$game/map/strategicregions/1.txt", "strategic_region = { id = 1 }")?
+            put("$game/common/units/u.txt", "sub_units = { }")?
+            put("$game/common/country_tags/00.txt", "GER = \"countries/Germany.txt\"")?
+            // A country of its own keeps nothing shut.
+            put("$mod_folder/common/country_tags/mod.txt", "NEW = \"countries/New.txt\"")?
+            put("$game/common/defines/00.lua", "NDefines = { NGame = { SAME = 1, OTHER = 2 } }")?
+            put("$game/common/ideas/a.txt", "ideas = { country = { same = { cost = 1 } other = { cost = 1 } } }")?
+            put("$mod_folder/common/ideas/a.txt", "ideas = { country = { same = { cost = 1 } other = { cost = 2 } } }")?
+            put("$mod_folder/common/ideas/mod.txt", "ideas = { country = { new = { cost = 1 } } }")?
+            put("$mod_folder/history/countries/GER.txt", "capital = 2")?
+            // Below the units: another folder with doubts of its own.
+            put("$mod_folder/common/units/equipment/mod.txt", "equipments = { }")?
+            put("$game/common/units/equipment/00.txt", "equipments = { }")?
+            // One that the mod emptied without a file of its own there.
+            put("$game/history/units/GER.txt", "units = { }")?
+            put("$root/player/mod/mine.mod", "name=\"Mine\"\npath=\"$mod_folder\"\nremote_file_id=\"111\"\nreplace_path=\"history/units\"\n")?
+            put("$game/history/countries/GER.txt", "capital = 1")?
+            put("$mod_folder/common/defines/mod.lua", "NDefines.NGame.OTHER = 3\nNDefines.NGame.NEW = 4")?
+            let (identity, bytes) = if known is .Names | .OldNames { remembered_in(root)? } else { recorded_in(root)? }
+            std.sys.Fs.remove("$root/player/mod/mine.mod")?
+            std.sys.Fs.remove_tree(mod_folder)?
+            let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
+            if known is .OldNames | .Nothing { for layer in mut pack.layers { layer.folder_digests = .None } }
+            let mount = mount_recorded(identity, .Some(move pack), "", ResolveOptions { game_dir: game.clone(), user_dir: "$root/player", cache_dir: "$root/cache" })?
+            let layers = mount.layers()
+            let reads = [(try layers.read(path)).is_ok() for path in ["map/strategicregions/1.txt", "common/units/u.txt", "common/country_tags/00.txt"]]
+            // Another file of a kind that nobody compares name by name.
+            let own = try layers.read("history/countries/GER.txt")
+            let lists = [(try layers.listed(path, ".txt")).is_ok() for path in ["map/strategicregions/", "common/units/", "common/country_tags/", "common/ideas/", "history/countries/", "common/units/equipment/"]]
+            let emptied = try layers.listed("history/units/", ".txt")
+            // What the mod said otherwise or alone is not known, by its name; what it said alike is. Whoever never saw it knows none of the names there.
+            let ideas = layers.doubts_in(["common/ideas"])
+            let names = [(try ideas.key(name)).is_ok() for name in ["same", "other", "new"]]
+            let unit = (try layers.doubts_in(["common/units/*"]).key("u")).is_ok()
+            let flag = try layers.read_art_file("gfx/flags/GER.tga")
+            // A picture that is nowhere may have been the mod's, but for one in a folder that it surely had nothing in.
+            let none = try layers.read_art_file("gfx/flags/NONE.tga")
+            let lost = try layers.read_art_file("gfx/event_pictures/none.dds")
+            let who = if lost is .Ok(.Unmounted { layer, .. }) { layers.layer(layer).id.clone() } else { "" }
+            // Whoever only draws has all of them.
+            let drawn = layers.for_drawing()
+            let draws = [(try drawn.read(path)).is_ok() for path in ["common/country_tags/00.txt", "map/strategicregions/1.txt", "history/countries/GER.txt"]]
+            let drawn_lists = [(try drawn.listed(path, ".txt")).is_ok() for path in ["common/country_tags/", "history/countries/"]]
+            // Of the settings each one is compared: what the mod changed or added is not known, and all others are.
+            let rules = try content.defines.for_display(layers)
+            let settings = match rules { .Ok(all) => [(try all.int32("NGame", name)).ok() for name in ["SAME", "OTHER", "NEW"]], .Err(_) => [] }
+            let _ = mount.close()
+            let is_told = known != .Nothing
+            assert draws == [is_told, is_told, is_told] && drawn_lists == [is_told, is_told]
+            assert reads == [is_told, is_told, is_told] && lists == [is_told, is_told, is_told, is_told, false, is_told]
+            assert if is_told { emptied is .Ok(files) && files.is_empty() } else { emptied.is_err() }
+            assert own is .Err(failure) && failure.why.contains("111") && names == [known is .Names | .OldNames, false, false] && unit == is_told
+            assert (flag is .Ok(.Mounted { .. })) == is_told
+            assert who.contains("111") && (none is .Ok(.Missing)) == is_told
+            assert settings == (match known { .Names | .OldNames => [.Some(1), .None, .None], .Folders => [.None, .None, .None], .Nothing => [] })
+        }
+    }
+}
+
 /// A path from the top of a drive.
 fn at(path: str) -> str { if std.os.target() is .Windows { "C:\\${path.replace("/", "\\")}" } else { "/$path" } }
 /// Who watches these folders; `*` behind one stands for all below it.

@@ -12,10 +12,31 @@ test "a design goes into the first unit of the list that needs nothing else and 
         unit_row(1, 5, 4, [need(100, 50)], []), unit_row(2, 1, 4, [need(100, 50), need(200, 1)], []), unit_row(3, 2, 8, [need(100, 50)], []), unit_row(4, 3, 4, [need(100, 50), need(200, 0)], move guns), unit_row(5, 4, 4, [need(100, 50)], [])
     ]
     // The second needs a truck too, the third is of another category, the fourth wants one 7 or two 8.
-    assert unit_for(rows, 100, 4, { _ => 0 }) == .Some(.Some(4)) && unit_for(rows, 100, 4, { token => if token == 8 { 2 } else { 0 } }) == .Some(.Some(3)) && unit_for(rows, 100, 4, { token => if token == 8 { 1 } else { 0 } }) == .Some(.Some(4))
-    assert unit_for(rows, 300, 4, { _ => 0 }) == .Some(.None)
+    assert unit_for(rows, 100, 4, { _ => (0, 0) }) == .Some(.Some(4)) && unit_for(rows, 100, 4, { token => if token == 8 { (2, 2) } else { (0, 0) } }) == .Some(.Some(3)) && unit_for(rows, 100, 4, { token => if token == 8 { (1, 1) } else { (0, 0) } }) == .Some(.Some(4))
+    assert unit_for(rows, 300, 4, { _ => (0, 0) }) == .Some(.None)
+    // A module of which nobody knows what it is may be a 7, and then it is the fourth. As a second 8 it isn't enough. It decides nothing where no unit asks for what it may be, or only one further down.
+    assert unit_for(rows, 100, 4, { token => if token == 7 { (0, 1) } else { (0, 0) } }) is .None && unit_for(rows, 100, 4, { token => if token == 8 { (0, 1) } else { (0, 0) } }) == .Some(.Some(4))
+    assert unit_for(rows, 100, 4, { token => if token == 7 { (1, 2) } else { (0, 1) } }) == .Some(.Some(3))
+    rows[4].listing = .Value(record.tables.domains.economy.SubunitListing { ordinal: 2, unlocked: true, module_needs: [] })
+    assert unit_for(rows, 100, 4, { token => if token == 7 { (0, 1) } else { (0, 0) } }) == .Some(.Some(4))
     rows[4].listing = .NotRecorded
-    assert unit_for(rows, 100, 4, { _ => 0 }) is .None
+    assert unit_for(rows, 100, 4, { _ => (0, 0) }) is .None
+}
+test "a role belongs to the first unit of just its categories that needs the equipment, and its card names what differs in the game's order" {
+    // Bit 1 says support company. The first is of another category too, the second needs other equipment, the fourth stands before the third.
+    let rows: Vec<record.tables.domains.economy.SubunitDesignRow> = [
+        unit_row(1, 0, 12, [need(100, 50)], []), unit_row(2, 1, 4, [need(200, 50), need(100, 0)], []), unit_row(3, 4, 4, [need(100, 50)], []), unit_row(4, 3, 5, [need(100, 50), need(200, 1)], [])
+    ]
+    assert unit_of_role(rows, 4, 1) { token => token == 100 }? == .Some(3) && unit_of_role(rows, 8, 1) { _ => true }? is .None
+    rows[3].listing = .NotRecorded
+    assert (try unit_of_role(rows, 4, 1) { token => token == 100 }) is .Err(_)
+    let (now, then) = ([0i64; 70], [0i64; 70])
+    then[0] = 20_000
+    then[4] = -10_000
+    then[11] = -6_000
+    then[13] = 5
+    now[12] = 125_000
+    assert unit_changes(now, then) == [(11u64, -6_000i64), (4, -10_000), (12, -125_000), (0, 20_000)] && unit_changes(now, now).is_empty()
 }
 test "a unit's own factor and amount go into the values of its equipment" {
     let stats: Vec<i64> = [0i64 for _ in 0..79]
@@ -34,6 +55,28 @@ test "a bonus is added as often as it is scaled, and four values stay within the
     let stats: Vec<i64> = [0i64 for _ in 0..79]
     add_scaled(mut stats, [(0, 50_000), (16, 50_000), (CASUALTY_TRICKLEBACK, 50_000), (SUPPLY_CONSUMPTION, -5), (200, 1)], 200_000, 60_000)
     assert stats[0] == 100_000 && stats[16] == 50_000 && stats[CASUALTY_TRICKLEBACK] == 60_000 && stats[SUPPLY_CONSUMPTION] == 0 && stats[77] == 10_000 && stats[65] == 0 && stats[78] == 0
+}
+priv fn ranked(design: u64, depth: i32, upgrades: i32, maker: (u32, u32), age: u32) -> (map.units.ModelLevel, facts.land.DesignRank) {
+    (map.units.ModelLevel { design, level: depth }, facts.land.DesignRank { depth, upgrades, maker, age })
+}
+test "the best design is the most developed one, then the one with more upgrades, the country's own and the latest" {
+    let owner = (40u32, 4u32)
+    let designs: Vec<(map.units.ModelLevel, facts.land.DesignRank)> = [ranked(1, 1, 9, owner, 9), ranked(2, 2, 0, (11, 1), 9), ranked(3, 2, 1, (33, 3), 1)]
+    assert best_of(designs, owner) == .Some(designs[2].0)
+    // Of another maker with a lower slot, later by the same one under another number, by nobody, and the country's own under an older number.
+    for next in [ranked(4, 2, 1, (22, 2), 1), ranked(5, 2, 1, (23, 2), 2), ranked(6, 2, 1, (0, 0), 0), ranked(7, 2, 1, (41, 4), 0)] {
+        designs.push(next)
+        assert best_of(designs, owner) == .Some(next.0)
+    }
+    assert best_of([], owner) is .None
+}
+test "a model found by the name of the unit stands before those of an ordinary pool, and behind a heavy one" {
+    let own = map.units.ModelLevel { design: 7, level: 2 }
+    let naming = map.units.ModelUnit { tag: "OWN", cosmetic: "", culture: "", key: "scout", sprite: "light", selected_sprite: "", selected: .Some(own) }
+    let candidates: Vec<content.graphics.equipment_graphics.Candidate> = [content.graphics.equipment_graphics.Candidate { entity: "heavy_entity", weight: 200_000_000 }, content.graphics.equipment_graphics.Candidate { entity: "common_entity", weight: 100_000 }]
+    let made = naming.add_numbered([own], .Some(own), 0, { name => name == "OWN_light_entity" }, mut candidates)?
+    assert made == [("OWN_light_entity", map.units.NameSource.Best(7))]
+    assert [one.entity.clone() for one in candidates] == ["heavy_entity", "OWN_light_entity", "common_entity"]
 }
 test "numbers are rounded, ordered and named as the game does" {
     assert rounded_whole(149_999) == 1 && rounded_whole(150_000) == 2 && rounded_whole(-149_999) == -1 && rounded_whole(-150_000) == -2 && rounded_whole(0) == 0
@@ -230,6 +273,11 @@ test "a company upgrade shows only the difference in offer order then the lost b
 
 test "classic upgrade hover matches the game tooltip" {
     let d = "$"
+    let heading = content.texts.localisation.Localisation.from_pairs("english", [
+        ("HEADER", "[${d}KEY${d}]\n"), ("motor_desc", "Description")
+    ])?
+    let name = upgrade_hover(heading, "TAG", "motor", "Motor", true, .None)
+    assert name.title == "[Motor]" && name.later == .Some("Description")
     let texts = content.texts.localisation.Localisation.from_pairs("english", [
         ("HEADER", "\u{11}H${d}KEY${d}\u{11}!\n"), ("tank_gun_upgrade", "Main Gun"), ("tank_gun_upgrade_desc", "A strong gun.")
         ("VALUE_CLICK_ADD_1", "Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_2", "Ctrl+Click to add +${d}NUM${d}"), ("VALUE_CLICK_ADD_3", "Shift+Click to add +${d}NUM${d}")
@@ -257,7 +305,7 @@ test "classic upgrade buttons carry a tooltip and title on the form" {
         let given = map.gui.files.Given.of(bench.interface, texts, art)
         let form = map.windows.host.Form.new()
         form.begin(given, "w", map.windows.host.WindowView {})
-        write_steps(mut form, texts, "USA", "u", "tank_gun_upgrade", "Main Gun", .Some(Step { up: .Ok(map.windows.host.Press { act: .Show("{\"levels\":{\"tank_gun_upgrade\":1}}") }), down: .None }))
+        write_steps(mut form, texts, "USA", "u", "tank_gun_upgrade", "Main Gun", .Some(Step { up: .Ok(map.windows.host.Press { act: .Show("{\"levels\":{\"tank_gun_upgrade\":1}}") }), down: .None, tries: [.None, .Some("tried")] }))
         if form.finish(given)? != .New { fail content.Failure.content("finish") }
         let .Some(shown) = form.composition() else { fail content.Failure.content("comp") }
         let .Some(up) = std.slice.find_index(shown.regions, { own => own.path.ends_with("increase_level") }) else { fail content.Failure.content("up") }
@@ -265,7 +313,22 @@ test "classic upgrade buttons carry a tooltip and title on the form" {
         assert shown.regions[up].hover == .Some(upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", true, .None))
         assert shown.regions[down].hover == .Some(upgrade_hover(texts, "USA", "tank_gun_upgrade", "Main Gun", false, .None))
         assert !shown.regions[up].is_disabled && shown.regions[down].is_disabled
+        assert shown.regions[up].preview == .Some("tried") && shown.regions[down].preview is .None
     }
+}
+
+test "behind a save a raised level is no change any more, and going back to the recording is one" {
+    let fresh = Edit.default()
+    let raised = fresh.leveled("armor", 4, .Some(2))
+    assert fresh.moves_level("armor", .Some(2), 4) && !fresh.moves_level("armor", .Some(2), 2) && raised.changes_design(fresh)
+    assert !raised.moves_level("armor", .Some(2), 4) && raised.moves_level("armor", .Some(2), 2) && !raised.changes_design(raised) && fresh.changes_design(raised)
+}
+
+test "a level under the pointer is tried out, and never saved" {
+    let edit = (Edit.default()).leveled("armor", 4, .Some(2))
+    let tried = Edit { tried_level: .Some(("armor", 5)), ..edit.clone() }
+    assert Edit.read(.Some(tried.text()))? == tried && tried.text() != edit.text()
+    assert tried.design_text() == edit.text() && tried.without_menus() == edit && !tried.changes_design(edit)
 }
 
 test "refits charge for the changed modules or the hull minimum then keep the largest whole amounts in target order" {

@@ -24,21 +24,26 @@ priv const WHOLE_LIMIT_OF_STATS: i64 = 0x53e2_d620_fb40
 struct Unit { stats: Vec<i64>, is_support: bool, fuel_factor: i64 }
 
 /// The kind of unit that takes the design, by its place in `rows`: of those that do the first in the country's list. The outer none: the recording
-/// does not tell what each kind asks for. `fitted` counts the design's modules that are, or are of, what a token names.
-fn unit_for(rows: [record.tables.domains.economy.SubunitDesignRow], archetype: u32, categories: u64, fitted: (u32) -> i32) -> Option<Option<u64>> {
+/// does not tell what each kind asks for, or a module of which nobody knows what it is may decide between two. `fitted` counts the design's modules that are, or are of, what a token names: how many surely, and how many at most.
+fn unit_for(rows: [record.tables.domains.economy.SubunitDesignRow], archetype: u32, categories: u64, fitted: (u32) -> (i32, i32)) -> Option<Option<u64>> {
     let best: Option<u64> = .None
-    let lowest: u32 = 0
+    let (lowest, open): (u32, Option<u32>) = (0, .None)
     for at in 0..rows.len() {
         match rows[at].listing {
             .NotRecorded => return .None
             .Value(listing) => {
                 if best is .Some(_) && listing.ordinal >= lowest { continue }
-                if !listing.unlocked || !takes(rows[at].design, archetype, categories) || !meets(listing.module_needs, fitted) { continue }
+                if !listing.unlocked || !takes(rows[at].design, archetype, categories) || !meets(listing.module_needs, { token => fitted(token).1 }) { continue }
+                if !meets(listing.module_needs, { token => fitted(token).0 }) {
+                    open = .Some(std.num.min(open ?? listing.ordinal, listing.ordinal))
+                    continue
+                }
                 best = .Some(at)
                 lowest = listing.ordinal
             }
         }
     }
+    if open is .Some(ordinal) && (best is .None || ordinal < lowest) { return .None }
     .Some(best)
 }
 /// It needs this archetype and no other, and is of a category of the design.
@@ -54,7 +59,7 @@ priv fn takes(design: record.tables.domains.economy.SubunitDesign, archetype: u3
     }
     wanted == 1 && own > 0 && design.types & categories != 0
 }
-/// Of each group of needs one has to be met.
+/// Of each group of needs one has to be met, and each says 'at least so many', so more modules never make it fail.
 priv fn meets(needs: [record.tables.domains.economy.SubunitModuleNeed], fitted: (u32) -> i32) -> bool {
     for at in 0..needs.len() {
         let group = needs[at].group
@@ -64,6 +69,23 @@ priv fn meets(needs: [record.tables.domains.economy.SubunitModuleNeed], fitted: 
         if !is_met { return false }
     }
     true
+}
+
+/// The first kind of unit in the country's list that is of just these categories, a support company or not, and needs the equipment.
+fn unit_of_role(rows: [record.tables.domains.economy.SubunitDesignRow], categories: u64, support: u64, needs: (u32) -> bool) -> Option<u64> fails { content.Refused } {
+    let best: Option<(u64, u32)> = .None
+    for at in 0..rows.len() {
+        let .Value(listing) = rows[at].listing else { fail refused("the order of the country's units, which this recording does not hold") }
+        if best is .Some(first) && first.1 <= listing.ordinal { continue }
+        if rows[at].design.types & ~support != categories { continue }
+        if rows[at].design.requirements.any({ need => need.amount_raw > 0 && needs(need.archetype_token) }) { best = .Some((at, listing.ordinal)) }
+    }
+    if best is .Some(own) { .Some(own.0) } else { .None }
+}
+/// The stats that a role's card names, in the game's order.
+priv const ROLE_STATS: [u64; 17] = [62, 65, 11, 4, 5, 64, 3, 63, 2, 1, 48, 16, 69, 12, 6, 7, 0]
+fn unit_changes(now: [i64], then: [i64]) -> Vec<(u64, i64)> {
+    [(index, then[index].wrapping_sub(now[index])) for index in ROLE_STATS if index < now.len() && index < then.len() && then[index] != now[index]]
 }
 
 /// The stats of which a unit has its own beside the equipment's.

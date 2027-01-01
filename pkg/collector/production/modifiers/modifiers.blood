@@ -1,8 +1,8 @@
 /// What the output and the efficiency of a country's production lines are worked out from: `CountryProductionModifiers`, with the sources of each modifier as a tree. What each line has of its own is with the lines (industry/lines.blood).
 /// Rust: `production_modifiers.rs` of `collector-production-daily`.
 ///
-/// Read each hour with the lines. The pass compares the trees by the addresses of their roots. A change of power
-/// alone needs no walk of the tree. The walk copies (tree.blood); the reader of `pkg/engine` goes over the copy once the gate is open, and only for a
+/// Read each hour with the lines. A tree is a piece by the address of its root, and the game changes it only where `leaders.MODIFIER_TREES` or `world_inputs.DYNAMIC_MODIFIERS` hears of the country: only those are compared, and one after the other besides
+/// (`collector.raw.Picture.vouched`). A change of power alone needs no walk of the tree. The walk copies (tree.blood); the reader of `pkg/engine` goes over the copy once the gate is open, and only for a
 /// country that is told. The game makes some ninety trees anew each day without a change in any: such a one is walked and not told.
 ///
 /// The defines of the game and of the modifiers are read at each time, beside the pieces: when one of them is another one, nothing stands.
@@ -21,9 +21,23 @@ pub struct Modifiers {
     priv went: Option<Result<(), engine.memory.Refused>>
     /// A row has every tree of its country, so what was told is kept by its key alone.
     priv countries: collector.projection.Keys
+    /// The look at which the hooks were asked last.
+    priv heard_at: u32
 }
-pub fn Modifiers.new() -> Modifiers { Modifiers { withheld: collector.memory.Withheld.nothing(), shares: all_shares(), context: .None, definitions: collector.raw.Log.new(), went: .None, countries: collector.projection.Keys.new() } }
+pub fn Modifiers.new() -> Modifiers { Modifiers { withheld: collector.memory.Withheld.nothing(), shares: all_shares(), context: .None, definitions: collector.raw.Log.new(), went: .None, countries: collector.projection.Keys.new(), heard_at: 0 } }
 pub fn Modifiers.each_picture(mut modifiers: Modifiers, visit: (mut collector.raw.Picture) -> ()) { for share in mut modifiers.shares { visit(mut share.picture) } }
+/// Behind the closed gate and before the pass: the countries that the hooks have told of since the last hour. When a slot has got another country or none, all are compared once, so that the tree that was there goes.
+pub fn Modifiers.asks_heard(mut modifiers: Modifiers, look: u32) needs { collector.timing.Marking } {
+    let heard = modifiers.heard()
+    for share in mut modifiers.shares { share.picture.asks_heard(heard.clone()) }
+    modifiers.heard_at = look
+}
+priv fn Modifiers.heard(modifiers: Modifiers) -> Option<Vec<u64>> needs { collector.timing.Marking } {
+    let countries: Vec<u64> = []
+    if modifiers.heard_at == 0 || modifiers.shares.any({ share => share.slots.any({ slot => slot.gone.is_some() }) }) { return .None }
+    for watch in [collector.observe.changes.leaders.MODIFIER_TREES, collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS] { if !watch.touched(modifiers.heard_at, mut countries) { return .None } }
+    .Some([country.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset) for country in countries])
+}
 pub fn Modifiers.forget(mut modifiers: Modifiers) {
     modifiers.went = .None
     modifiers.forget_shares()
@@ -40,7 +54,7 @@ priv fn Modifiers.forget_shares(mut modifiers: Modifiers) {
 
 /// The countries in the slots `number`, `number + SHARES` and so on: `slots` has each at its place.
 struct Share { number: u64, picture: collector.raw.Picture, slots: Vec<Slot>, withheld: collector.memory.Withheld }
-priv fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share { number: i, picture: collector.raw.Picture.new(DUE.name()), slots: [], withheld: collector.memory.Withheld.nothing() } } }
+priv fn all_shares() -> Vec<Share> { Vec.from_fn(collector.production.SHARES) { i => Share { number: i, picture: collector.raw.Picture.vouched(DUE.name()), slots: [], withheld: collector.memory.Withheld.nothing() } } }
 struct Slot {
     /// One country, or none.
     country: Option<engine.production.ProductionModifiersCountry>

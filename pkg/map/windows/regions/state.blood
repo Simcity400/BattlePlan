@@ -444,7 +444,7 @@ priv fn Facts.resource_rows(facts: Facts, mut out: map.windows.land_combat.host.
     let (frame, run) = (facts.frame(), facts.desk.at.run)
     let known = map.cards.cards_of(facts.desk.world)?.resources()?
     let .Some(buildings) = map.cards.there_in(facts.desk.world.basis().names.buildings) else { fail map.cards.refused("the recorded building types are not read") }
-    if speech.regions.resource_words is .None { speech.regions.resource_words = .Some(map.cards.told(try map.base.sight.ResourceWords.read(frame, run, buildings))?) }
+    if speech.regions.resource_words is .None { speech.regions.resource_words = .Some(map.cards.told(try map.base.sight.ResourceWords.read(frame, run, buildings, facts.desk.world.basis().building_rules))?) }
     let held: view Option<map.base.sight.ResourceWords> = speech.regions.resource_words
     let .Some(words) = held else { fail map.cards.refused("the words of the resources are not read") }
     let amounts = map.cards.told(try map.base.sight.state_operands(frame, run, known, words, facts.state.id))?

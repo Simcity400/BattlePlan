@@ -23,6 +23,8 @@ pub struct RaidType {
     pub nukes: i32
     pub additional_equipment: Vec<(str, i32)>
     pub additional_nukes: i32
+    /// Equipment that it asks for and that no file has. The game leaves it out.
+    pub absent: Vec<str>
     pub thermonuclear: bool
     pub starting_point: StartingPoint
     pub unit_requirements: Vec<UnitRequirement>
@@ -466,6 +468,7 @@ priv fn raid_type(words: content.script.Vocabulary, name: str, items: [content.p
         nukes: 0
         additional_equipment: []
         additional_nukes: 0
+        absent: []
         thermonuclear: false
         starting_point: starting_point(items, what)?
         unit_requirements: []
@@ -501,14 +504,14 @@ priv fn raid_field(item: content.parser.Item, mut kind: RaidType, equipment: Equ
             kind.max_distance_raw = .Some(read)
         }
         "nuke_type" => { kind.thermonuclear = (item.value_keyword() ?? "") == "thermonuclear_bomb" }
-        "essential_equipment" => equipment_pool(item.value, equipment, mut kind.essential_equipment, mut kind.nukes)?
-        "additional_equipment" => equipment_pool(item.value, equipment, mut kind.additional_equipment, mut kind.additional_nukes)?
+        "essential_equipment" => equipment_pool(item.value, equipment, mut kind.essential_equipment, mut kind.nukes, mut kind.absent)?
+        "additional_equipment" => equipment_pool(item.value, equipment, mut kind.additional_equipment, mut kind.additional_nukes, mut kind.absent)?
         "unit_requirements" => kind.unit_requirements.push(unit_requirement(item.value, what)?)
         _ => ()
     }
 }
 /// Amounts of equipment; names that the content lacks are left out.
-priv fn equipment_pool(value: content.parser.Value, equipment: EquipmentNames, mut pool: Vec<(str, i32)>, mut nukes: i32) fails { content.Failure } {
+priv fn equipment_pool(value: content.parser.Value, equipment: EquipmentNames, mut pool: Vec<(str, i32)>, mut nukes: i32, mut absent: Vec<str>) fails { content.Failure } {
     for item in fields(value) {
         let .Some(written) = item.keyword() else { continue }
         let key = content.parser.lower(written)
@@ -517,7 +520,10 @@ priv fn equipment_pool(value: content.parser.Value, equipment: EquipmentNames, m
             continue
         }
         let .Some(found) = equipment.has(key) else { fail content.Failure.content("equipment ${std.text.from_utf8_lossy(key)}: the equipment database was lost before it, so whether its lookup succeeds is undecided") }
-        if !found { continue }
+        if !found {
+            absent.push(std.text.from_utf8_lossy(key))
+            continue
+        }
         let amount = content.parser.decimal_i32(bytes_of(item.value))
         let held = false
         for entry in mut pool {
@@ -671,10 +677,13 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
     let catalog = read_files(layers, names, equipment, buildings)?
     // A kind that another file declares today is known by its name, and nobody can say what it wants or does.
     let doubts = layers.name_doubts().catalogue(["common/raids"])
-    if !doubts.is_clear() {
+    if !doubts.is_clear() || (try equipment.none_gone()).is_err() {
         let kinds = std.mem.replace(mut catalog.types, [])
         for kind in move kinds {
-            match (try doubts.key(kind.name)) {
+            // One whose equipment the campaign may have had goes on looking as if it needed less.
+            let same = try doubts.key(kind.name)
+            for name in kind.absent { if same is .Ok(_) { same = try equipment.holds(std.bytes.of_str(name)) } }
+            match same {
                 .Ok(_) => catalog.types.push(kind)
                 .Err(refused) => catalog.uncertain.push(UncertainType { name: kind.name.clone(), kind: .Unsettled, reason: refused.why.clone(), declarations: [kind] })
             }

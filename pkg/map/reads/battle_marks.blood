@@ -46,8 +46,22 @@ pub struct MarksNews {
     settled: Option<Settled>
 }
 
+/// All pieces of a run that are known, rising, each as `RunMarks.bytes` gives it.
+pub fn BattleMarks.kept(marks: BattleMarks, run: u32) -> Vec<(i32, i32, Vec<u8>)> {
+    let out: Vec<(i32, i32, Vec<u8>)> = []
+    for span in marks.spans { if span.run == run { for piece in span.pieces { out.push((piece.first, piece.last, piece.bytes().into_vec())) } } }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+/// Whether some hour of these is known already.
+pub fn BattleMarks.meets(marks: BattleMarks, news: MarksNews) -> bool { marks.spans.any({ own => own.run == news.run && own.first() <= news.piece.last && news.piece.first <= own.last() }) }
+pub fn BattleMarks.has_run(marks: BattleMarks, run: u32) -> bool { marks.spans.any({ own => own.run == run }) }
+
 /// Marks that somebody has at hand.
 pub fn MarksNews.of(move piece: record.derive.engaged.RunMarks) -> MarksNews { MarksNews { run: piece.run, piece, fold: .None, settled: .None } }
+
+/// Whether somebody followed the battles for them. Otherwise the recording told them, or a file of the app.
+pub fn MarksNews.is_worked_out(news: MarksNews) -> bool { news.fold is .Some(_) }
 
 pub fn BattleMarks.none() -> BattleMarks { BattleMarks { spans: [], settled: [], version: 0 } }
 

@@ -159,6 +159,43 @@ test "a table is read whole again when one of its columns is missing" {
     assert missing.len() == 2 && missing[0].table == .Provinces && missing[0].mask == 0b0101 && missing[1].table == .States
 }
 
+/// One hour with a province that has a state and an owner, in a recording that has no column for its port, as a starting map.
+priv fn write_portless(path: str) needs { record.write.Writing } fails { record.write.NotWritten, std.sys.IoError } {
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(0, record.file.RunStart { first: 100, ..record.file.RunStart.nowhere() })?
+    let table: record.tables.Table = .Provinces
+    let names = [column.name.clone() for column in table.columns()]
+    let port = names.find_index({ name => name == "port_sea" })
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 0)]
+    for at in 0..names.len() { if port != Option<u64>.Some(at) { fields.push((.Value(at.to_u16()), if table.column_kind(at) == .Some(.Bytes) { .Bytes } else { .Number }, 0)) } }
+    let _ = writer.declare(run, record.write.table_of(.Recorded(table.id()), .State, fields))?
+    let row = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 7 })?
+    for (name, number) in [("state", 15i64), ("owner", 3)] { writer.runs[run].states[0].set(row, (names.find_index({ own => own == name }) ?? 0).to_u16(), .Number(number))? }
+    writer.end_hour(run, 100)?
+    writer.finish_run(0, [])?
+}
+test "a column that a recording lacks costs whoever asks for it the table, and nobody who asks before or behind him" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_portless("a")?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("a", .Today, mut unpacker)?
+        defer on.close()
+        let (kept, at, rows) = (record.hour.Kept.nothing(), record.file.RunHour { run: 0, hour: 100 }, HourRows.new())
+        let (of_land, of_sea) = (record.derive.Reads { table: .Provinces, columns: "state owner" }, record.derive.Reads { table: .Provinces, columns: "owner port_sea" })
+        for is_land in [true, false, true, true, false, false, true] {
+            let own = if is_land { of_land.clone() } else { of_sea.clone() }
+            let _ = rows.fill(on, kept, at, [own.clone()])
+            assert (try rows.frame.check_complete(.Provinces)).is_ok() == is_land
+            // Once it is read it stands, refused or not: nobody reads it again for the same question.
+            assert rows.has_all(record.derive.gathered([own])[0])
+        }
+        let states = rows.frame.column(.Provinces, "state")?
+        assert states.len() == 1 && states.number(0) == 15
+    }
+}
+
 test "a table of which only the rows count is named too" {
     let named = columns_of([record.derive.Reads { table: .SentVolunteers, columns: "" }, record.derive.Reads { table: .Countries, columns: "canonical_slot" }])
     assert named.len() == 3 && named[0] == record.file.Column { table: .Recorded(record.tables.Table.SentVolunteers.id()), field: .Alive }

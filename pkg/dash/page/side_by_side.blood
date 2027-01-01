@@ -11,8 +11,8 @@ priv fn Tile.only_lacks_picture(mut tile: Tile, board: campaign.open.Board, role
     let shown: view campaign.open.Shown = board.shown(tile.key())
     shown.body is .Picture && shown.next is .None && !tile.is_right_at(shown)
 }
-/// What was made has something in it that wasn't there yet. It is no more gone on with, though its answers stay the same.
-priv fn Tile.make_again(mut tile: Tile) {
+/// What was made has something in it that wasn't there yet, or that nobody saw. It is no more gone on with, though its answers stay the same.
+fn Tile.make_again(mut tile: Tile) {
     tile.made = .None
     tile.is_ahead = false
     tile.header_key = .None
@@ -84,6 +84,8 @@ priv fn make_round(mut tiles: Vec<Tile>, board: campaign.open.Board, mut work: v
     let all = facts.all.Places {}
     for group in groups { all.add(group.places) }
     work.answers.bring_names(campaign.recording, campaign.held_columns(), all)?
+    for group in groups { work.answers.look_at(group.places.pages, 0, false) }
+    for group in groups { for at in group.at { if board.place(tiles[at].key()) is .Some(places) { work.answers.look_at(places.pages, tiles[at].named_until, true) } } }
     let short = campaign.name_pages(mut work.answers, all.pages)?
     if left is .Some(_) { leave_out(mut groups, short, mut left) }
     if groups.is_empty() { return false }

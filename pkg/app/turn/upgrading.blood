@@ -12,6 +12,10 @@ pub fn why_not_upgraded(why: publish.live.NotUpgraded) -> Option<str> {
         .InUse => "In use, try again later"
         .Changed => "File changed, try again"
         .ReadOnly => "File is read-only"
+        .InTheWay { path } => "“${game.text.path_name(path)}” is in the way. Move or delete it, then try again."
+        .OnlyKept { path } => "Another file took this recording's name. The recording is whole, and is called “${game.text.path_name(path)}” now. Move the other file, then give it its name back."
+        .Unlike { new, why: words } => "The new file could not be proved to hold the same: $words. The recording is as it was, and the new file stays as “$new”."
+        .TriesLeft { path } => "Earlier tries have left three files or folders next to this recording, the first is “${game.text.path_name(path)}”. Move or delete them, then try again."
         .Unfinished => "Its last session never ended. Record this campaign once more, then update it."
         .Refused(refused) => refused.text()
         .Failed { why: own } => own.clone()
@@ -23,6 +27,8 @@ fn format_of(standing: Option<record.file.FormatStanding>, bytes: u64) -> settin
     match own {
         .UpToDate => .UpToDate
         .TooOld { .. } => .TooOld
+        // Opening it prepares it.
+        .November => .Older
         .Newer { .. } => .Newer
         .Older { format } => {
             if !publish.live.can_upgrade(format) { return .TooOld }
@@ -35,7 +41,8 @@ fn guessed_speed(threads: u64) -> u64 { publish.live.FIRST_SPEED * (std.num.clam
 
 /// Upgrades the file at `path` on a task of its own and calls `tell` with the bytes done, all bytes and the milliseconds until it has ended. `is_stopped` is asked before it begins, as often as that, and right before the new file takes the name.
 pub fn upgrade_telling(path: str, is_stopped: () -> bool, tell: (u64, u64, u64) -> ()) -> (Result<publish.live.Upgraded, publish.live.NotUpgraded>, u64) needs { publish.Outside } {
-    if !record.write.UPGRADE_RECORDINGS { return (.Err(.Failed { why: "Recording updates are disabled in this build. Open the recording as it is." }), 0) }
+    // One of November can't be opened as it is.
+    if !record.write.UPGRADE_RECORDINGS && record.file.standing(path) != .Some(.November) { return (.Err(.Failed { why: "Recording updates are disabled in this build. Open the recording as it is." }), 0) }
     upgrade_now(path, is_stopped, tell)
 }
 fn upgrade_now(path: str, is_stopped: () -> bool, tell: (u64, u64, u64) -> ()) -> (Result<publish.live.Upgraded, publish.live.NotUpgraded>, u64) needs { publish.Outside } {

@@ -39,8 +39,16 @@ fn StillBase.install(mut base: StillBase, move edit: InterfaceEdit, mut parts: m
 }
 
 /// The running map when its files have changed, with the parts that it lacks, the flags that it shows, how its live map is opened and which windows stand open in it.
-struct RevisionAsk { ask: StillAsk, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, view_: Option<LiveAsk>, windows: Vec<map.reads.combat.Selection> }
+struct RevisionAsk { ask: StillAsk, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow> }
 
+/// How the follower asks the task that draws to put saved pictures into the map that is there, and hears whether they are in it. Both are lent to one follower.
+struct PictureDoor { asks: view std.sync.Channel<Vec<map.world.SavedPicture>>, answers: view std.sync.Channel<bool> }
+/// False also when the map has gone meanwhile.
+fn PictureDoor.put(door: PictureDoor, saved: Vec<map.world.SavedPicture>, inbox: Inbox) -> bool {
+    if door.asks.send(saved.clone()).is_err() { return false }
+    inbox.wake()
+    (try door.answers.recv()) is .Ok(true)
+}
 /// Watch before checking, including on reattachment of a drive. A burst
 /// (an editor's temporary file and rename, or a checkout) has one deadline.
 fn watch_map(folders: Vec<(str, bool)>, over: Mutex<sys.threads.Stop>, changed: () -> bool) needs { window.changes.Following, app.base.Drives } {
@@ -107,12 +115,12 @@ fn follow_map_files(base: StillBase, folders: Vec<(str, bool)>, over: Mutex<sys.
             inbox.wake()
             let .Ok(current) = (try signs.revision_asks.recv()) else { return true }
             let .Some(RevisionAsk { ask, refused, flags, view_, windows }) = current else { return false }
-            let stage = Stage { hand, passes, format, refused, flags, inbox, view_, windows }
+            let stage = Stage { hand, passes, format, refused, flags, inbox, view_, windows, door: PictureDoor { asks: signs.picture_asks, answers: signs.picture_answers } }
             let had = StillHad { base, editing: true, stage: .Some(stage) }
             let read = read_still(ask, .Some(had), shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks))
             inbox.marks.end(begun, { => "edited mod files read" })
             match move read {
-                .Not { why, is_stopped } => {
+                .Not { why, is_stopped, .. } => {
                     base.basis.mount.let_go_of_keeping(false)
                     if !is_stopped {
                         failed = true
@@ -120,6 +128,14 @@ fn follow_map_files(base: StillBase, folders: Vec<(str, bool)>, over: Mutex<sys.
                         inbox.wake()
                     }
                     is_stopped
+                }
+                // The map that is there shows it already, and goes on being followed.
+                .TakenOver => {
+                    base.basis.mount.let_go_of_keeping(false)
+                    failed = false
+                    let _ = signs.reload_errors.send(.None)
+                    inbox.wake()
+                    false
                 }
                 .Of(fresh) => {
                     let sent = revisions.send(.Of(move fresh))

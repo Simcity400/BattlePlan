@@ -75,7 +75,7 @@ priv fn LiveWriter.commit_in(mut writer: LiveWriter, mut file: record.write.hour
     file.file.chain(record.write.RECORDS_NAME, chunk) catch { why => fail .Recording(why) }
     let caller = writer.state(file, at, saves)?
     if !ends {
-        file.commit_in_steps(writer.store, caller, { => lent.pace.step(.Writer) }) catch { why => fail .Recording(why) }
+        file.commit_in_steps(writer.store, caller, { => lent.pace.is_alone() }) catch { why => fail .Recording(why) }
         return
     }
     // Nobody reads the last hour any more, and the end of a recording needs much room, in large blocks: they come from the system and not out
@@ -210,7 +210,7 @@ fn LiveWriter.compact(mut writer: LiveWriter, mut file: record.write.hours.HourW
     if std.mem.replace(mut writer.laid, .None) is .Some(laid) { image = laid.wait(lent.beside) }
     let began = file.file.newest()
     writer.compactions.is_early = std.mem.replace(mut writer.compacts_early, false)
-    let next = writer.compactions.after_commit_in_steps(mut file, move image, { => lent.pace.step(.Writer) }, { => lent.pace.manner() != .Foreground }) catch { why => fail .Recording(why) }
+    let next = writer.compactions.after_commit_in_steps(mut file, move image, { => lent.pace.is_alone() }, { => lent.pace.manner() != .Foreground }) catch { why => fail .Recording(why) }
     if next is .Some(begun) && lent.beside is .Some(beside) {
         let handed = beside.hand_over(path, began, begun, writer.compactions.manner())
         if std.mem.replace(mut writer.laid, move handed) is .Some(before) { before.give_up(lent.beside) }

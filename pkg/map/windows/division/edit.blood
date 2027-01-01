@@ -32,6 +32,8 @@ enum Pointing { Square(Slot), Choice(u64), Save, Doctrines }
 @derive(Eq)
 struct Edit {
     pointed: Option<Pointing> = .None
+    /// The pointer has tried out a unit since the template was opened, saved or reset. The game then offers Reset, although nothing was chosen.
+    tried: bool = false
     /// Create Empty starts from the country's grid sizes with all three grids clear.
     blank: bool = false
     /// One after the other. None takes the unit out, and those below it move up.
@@ -61,7 +63,14 @@ struct Edit {
 /// open list, pointer preview, or modifiers of the next click.
 pub fn design_text(text: Option<str>) -> Option<str> {
     let .Ok(own) = try Edit.read(text) else { return .None }
-    .Some(own.closed().text())
+    .Some(own.chosen().text())
+}
+/// What stays once the pointer has left a unit that it tried out. None for every other thing that rests under it.
+pub fn after_trial(text: str) -> Option<str> {
+    let own = (try Edit.read(.Some(text.clone()))).ok()?
+    if !(own.pointed is .Some(.Choice(_))) { return .None }
+    own.pointed = .None
+    .Some(own.text())
 }
 
 priv fn malformed(why: str) -> map.windows.host.Unshown { .Refused("The division designer's view string is malformed ($why)") }
@@ -78,6 +87,7 @@ fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
         else if own.as_str() == .Some("doctrines") { edit.pointed = .Some(.Doctrines) }
         else { edit.pointed = .Some(.Choice(own.as_u64() ?? fail malformed("choice"))) }
     }
+    if given(root, "tried") is .Some(own) { edit.tried = own.as_bool() ?? fail malformed("tried") }
     if given(root, "blank") is .Some(own) { edit.blank = own.as_bool() ?? fail malformed("blank") }
     if root.get_view("e") is .Some(list) { edit.changes = changes_of(list) ?? fail malformed("e") }
     if given(root, "o") is .Some(open) { edit.open = .Some(open_of(open) ?? fail malformed("o")) }
@@ -177,6 +187,7 @@ priv fn types_of(value: std.json.Value) -> Option<Vec<u32>> {
 /// The fields in the order of the Rust struct, those that say nothing left out.
 fn Edit.text(edit: Edit) -> str {
     let out = "{"
+    if edit.tried { push_field(mut out, "tried", "true") }
     if edit.blank { push_field(mut out, "blank", "true") }
     if !edit.changes.is_empty() {
         name_field(mut out, "e")
@@ -252,8 +263,10 @@ priv fn menu_text(menu: Menu) -> str {
 
 /// Without a menu or a choice of units.
 fn Edit.closed(edit: Edit) -> Edit { Edit { pointed: .None, open: .None, menu: .None, fill: false, ..edit.clone() } }
+/// What was chosen, without what was only looked at.
+fn Edit.chosen(edit: Edit) -> Edit { Edit { tried: false, ..edit.closed() } }
 /// Whether anything is another than recorded.
-fn Edit.is_edited(edit: Edit) -> bool { edit.closed() != (Edit {}) }
+fn Edit.is_edited(edit: Edit) -> bool { edit.chosen() != (Edit {}) }
 fn Edit.opened(edit: Edit, slot: Slot, group: Option<u32>) -> Edit { Edit { open: .Some((slot, group)), menu: .None, ..edit.clone() } }
 /// The choice of units whose choice fills the column.
 fn Edit.filling(edit: Edit, slot: Slot) -> Edit { Edit { fill: true, ..edit.opened(slot, .None) } }

@@ -84,9 +84,15 @@ fn end_printed(all: Prepared, summary: Summary, mut out: Out) needs { Taking } f
     out.end("\"$unmatched}}\n")?
 }
 
-fn warn_history(own: campaign.open.Campaign, mut warnings: Vec<agent.Warning>) {
+fn warn_history(own: campaign.open.Campaign, mut warnings: Vec<agent.Warning>) needs { record.file.Reading } {
     let .Some(records) = own.records() else { return }
     for line in records.history_warnings { warnings.push(agent.Warning { code: "recording.history", message: line.clone() }) }
+    let others = own.beside()
+    if !others.is_empty() { warnings.push(agent.Warning { code: "recording.part", message: part_alone(others) }) }
+}
+/// The app goes on over all recordings of a campaign. A command is given one, and doesn't go looking for the years before it.
+fn part_alone(others: [str]) -> str {
+    "This campaign goes on in ${if others.len() == 1 { "another recording" } else { "${others.len()} other recordings" }}, and only the one you named was read: totals count from its first hour. Beside it: ${std.text.join(others.to_vec(), ", ")}"
 }
 
 /// `recording info` and `recording branches`.

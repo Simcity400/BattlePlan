@@ -19,8 +19,9 @@ pub struct HeadCountry { pub tag: str, pub title: str, pub label: str, pub art: 
 @derive(Eq)
 pub struct Flag { pub tag: str, pub art: str }
 /// A recording whose file is being brought up to date, and how far that is from 0 to 1 if anybody knows.
+/// `is_preparing`: it can't be opened before that, as one of November 2026.
 @derive(Copy, Eq)
-pub struct Upgrading { pub role: settings.campaigns.Role, pub progress: Option<f32> = .None }
+pub struct Upgrading { pub role: settings.campaigns.Role, pub progress: Option<f32> = .None, pub is_preparing: bool = false }
 /// What an open recording was made with, what it does not hold and which game rules used their built-in value.
 @derive(Eq)
 pub struct Recorded { pub game_version: str, pub format: Option<u32>, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64, pub unheld: Vec<game.values.unheld.Group> = [], pub defaults: Vec<str> = [], pub missing_mods: Vec<content.layers.Mod> = [] }
@@ -59,6 +60,8 @@ pub struct Given {
     pub aircraft: Option<view AircraftChip> = .None
     pub agent: Option<view str> = .None
     pub map_cut: Option<view str> = .None
+    /// Why the shown campaign has no map at this hour, for the plate in its place (`plate_of`).
+    pub unrecorded: Option<settings.campaigns.Unrecorded> = .None
     pub has_map: bool = false
     pub dividers: [Divider]
     pub renaming: Option<view settings.paths.Path> = .None
@@ -185,6 +188,8 @@ pub enum Wish {
     PickEncoder
     /// Looks for the folders of the game by itself.
     DetectFolders
+    /// The copies of mods whose maps no recording can do without (`content.layers.KeptMods`) go from the disk.
+    ClearKeptMods
     /// A picture that no setting names any more goes from the disk.
     ForgetImage(str)
     RefreshMods

@@ -197,9 +197,8 @@ test "looks stay when the game is saved while they are read, and go on with a ru
         plan.looks = [both[0]]
         assert plan.looks_next(plan.order, bare, plan.left) is .None && plan.looks_next(plan.order, bare, []) == .Some(0)
         plan.looks = both
-        let stop = std.sync.Atomic.new(false)
+        let stop = record.write.Stop.new()
         while !plan.is_done() { assert bare.take_piece(mut plan, plan.next_piece(bare, on, stop)) }
-        let _ = std.sync.Atomic.into_inner(move stop)
         assert bare.unheld.is_empty() && wrong_crates(on, bare, wanted, 0, BEGAN, BEGAN + 90)?.1 == 0 && wrong_crates(on, bare, wanted, 1, BEGAN + 90, BEGAN + 130)?.1 == 0
         // One that has the looks from the start and is cut into many chapters, and one that gets them beside.
         let (whole, history) = (History.begun(on, wanted, wanted, FAR_SHARE), History.fill(on, far, wanted, FAR_SHARE))
@@ -402,10 +401,9 @@ test "a drag from the first picture never works a look out in its own turn, one 
                     left.push(plan)
                 }
                 if picture > 10 && !left[0].is_done() {
-                    let stop = std.sync.Atomic.new(false)
+                    let stop = record.write.Stop.new()
                     left[0].turn_to(record.file.RunHour { run: 0, hour }, step)
                     assert history.take_piece(mut left[0], left[0].next_piece(history, on, stop))
-                    let _ = std.sync.Atomic.into_inner(move stop)
                 }
                 hour += step
                 if hour < BEGAN || hour >= BEGAN + 900 { break }
@@ -419,9 +417,8 @@ test "a drag from the first picture never works a look out in its own turn, one 
                 }
             }
             while !left[0].is_done() {
-                let stop = std.sync.Atomic.new(false)
+                let stop = record.write.Stop.new()
                 assert history.take_piece(mut left[0], left[0].next_piece(history, on, stop))
-                let _ = std.sync.Atomic.into_inner(move stop)
             }
             assert history.seed.columns.is_empty() && history.unheld.is_empty() && wrong_crates(on, history, wanted, 0, BEGAN, BEGAN + 900)?.1 == 0
             // No hour is left out between two stretches: the file would still answer for it, but slower.
@@ -476,7 +473,7 @@ test "live recording: the hour that somebody jumps to while the map still loads 
         assert history.begin_fill(mut plan)
         let pair = Pair.of(history, seen)
         let chosen = pair.shown.choose(seen)
-        let go_on = std.sync.Atomic.new(false)
+        let go_on = record.write.Stop.new()
         let asked = moment(0, BEGAN + 1_500)
         let (pieces, reached, is_late): (u64, Option<u64>, bool) = (0, .None, false)
         while plan.left.any({ at => plan.sections[at.to_u64()].may_move }) || plan.looks.any({ one => one.may_move }) {
@@ -506,7 +503,6 @@ test "live recording: the hour that somebody jumps to while the map still loads 
         let since = on.container.asked()
         while !plan.is_done() { assert history.take_piece(mut plan, plan.next_piece_for(history, on, go_on, seen)) }
         assert (try on.container.answered(since)).is_ok() && history.unheld.is_empty()
-        let _ = std.sync.Atomic.into_inner(move go_on)
         for hour in [BEGAN, BEGAN + 700, BEGAN + 1_500, BEGAN + 2_900, through - 30] { assert wrong_crates(on, history, seen, 0, hour, hour + 30)?.1 == 0 }
         // Every look came out of the memory.
         for hour in [BEGAN, BEGAN + 2_000, through - 1] { assert pair.go_held(on, history, moment(0, hour), chosen) && pair.shown.came_from_memory(chosen) }

@@ -46,12 +46,20 @@ pub struct Held {
     holds_all: std.sync.Atomic<bool>
     /// While the map is still, read only the hour on screen.
     is_deferred: std.sync.Atomic<bool>
+    /// `Held.fill_at_rest`: up to which hour, or `NO_HOUR`.
+    rests_until: std.sync.Atomic<i64>
+    /// Whether the step at hand is one of a rest, for hours that nobody has asked for yet.
+    is_of_rest: std.sync.Atomic<bool>
+    /// Whether somebody waits for something else than the step at hand (`leave`). Pictures that lack their hour don't say that: while time plays they do all the time, and this step brings it.
+    is_left_for: std.sync.Atomic<bool>
+    /// Whether the round waits for the end of it (`end_soon`).
+    is_round_due: std.sync.Atomic<bool>
     /// Views say here, also while a step is read, which hour they were asked for (the run in the upper half), and from where their camera looks. What is read next begins with what is seen there: whether another
     /// hour, another height or another mode was asked for, it is this one rule.
     asked_hour: std.sync.Atomic<u64>
     asked_heights: std.sync.Atomic<u64>
     /// Raised when they were asked for something else than the piece at hand was begun for, and the memory did not have it: the piece ends early.
-    is_missed: std.sync.Atomic<bool>
+    is_missed: record.write.Stop
     /// Whether the last picture lacked its hour, or the next one will.
     lacks_hour: std.sync.Atomic<bool>
     /// The hour that the last picture showed, how many hours lay between the last ones that were asked for, and when the last of them was.
@@ -88,6 +96,10 @@ pub struct Held {
     taken: u64 = 0
     /// How long it takes, while time plays, from the beginning of `read_past` until what it found is taken in: the hand goes on meanwhile.
     past_took: u64 = FIRST_PAST_NS
+    /// The runs of which the app's own file was looked for (`PastPlace`).
+    tried_runs: Vec<u32> = []
+    /// The runs of which more was worked out than their files hold.
+    unkept: Vec<u32> = []
 }
 
 /// What the hours before tell of the one that is shown, and scripts that no picture has time for. Each is known for stretches of hours around those that somebody has looked at. Layers are lent them, and say what they do not know yet.
@@ -125,8 +137,8 @@ priv fn HeldPast.take_raids(mut past: HeldPast, move own: map.raids.RaidMemory) 
 fn HeldPast.take_found(mut past: HeldPast, found: PastFound) {
     match found {
         .Marks(own) => past.marks.take(own.clone())
-        .Straits(own) => past.take_straits(own.clone())
-        .Raids(own) => past.take_raids(own.clone())
+        .Straits(own) | .StraitsTold(own) => past.take_straits(own.clone())
+        .Raids(own) | .RaidsTold(own) => past.take_raids(own.clone())
         .Nothing | .Refused(_) => {}
     }
 }
@@ -160,9 +172,11 @@ pub enum PastMoves {
     Rests
     /// Time plays.
     Plays
+    /// Nothing is worked out: what is known of the run of `at` is written into the app's own file (`Held.owes_keeping`).
+    Keeps
 }
-priv fn PastAsk.has_raids(ask: PastAsk) -> bool { if ask.world is .Some(world) { ask.facts is .Some(_) && world.parts.holds(.Raids) } else { false } }
-priv fn PastAsk.has_moves(ask: PastAsk) -> bool {
+fn PastAsk.has_raids(ask: PastAsk) -> bool { if ask.world is .Some(world) { ask.facts is .Some(_) && world.parts.holds(.Raids) } else { false } }
+fn PastAsk.has_moves(ask: PastAsk) -> bool {
     if ask.facts is .None || ask.countries.is_empty() { return false }
     if ask.world is .Some(world) && (try world.unit_rules()) is .Ok(rules) { (try rules.moves()).is_ok() } else { false }
 }
@@ -205,6 +219,8 @@ pub struct HeldNews {
     is_filled: bool = false
     /// Whether the step paused for memory, possibly after some waves had been read.
     pub is_put_off: bool = false
+    /// Whether it was broken off, for somebody waited for something else while time stood: it is to be done again.
+    pub was_left: bool = false
     /// Why what was read says nothing about the recording: its drive did not answer everything, or the file is written anew.
     unread: Option<str> = .None
     rewritten: bool = false
@@ -216,9 +232,13 @@ pub struct HeldNews {
     raids: Vec<map.raids.RaidMemory> = []
     /// With the state of the still map.
     refused: Option<(str, u64)> = .None
+    /// The runs of which the app's own files were looked for, the one of which something was worked out that its file lacks, and the one that is written.
+    tried: Vec<u32> = []
+    works: Option<u32> = .None
+    kept: Option<u32> = .None
 }
 /// What the hours before tell of an hour that the hand has left: nothing was found, and nobody has to stop for that.
-pub fn HeldNews.is_left_out(news: HeldNews) -> bool { news.step == .Past && news.unread is .None && news.marks.is_empty() && news.straits.is_empty() && news.raids.is_empty() && news.refused is .None }
+pub fn HeldNews.is_left_out(news: HeldNews) -> bool { news.step == .Past && news.unread is .None && news.marks.is_empty() && news.straits.is_empty() && news.raids.is_empty() && news.refused is .None && news.tried.is_empty() && news.kept is .None }
 
 /// A silent drive invalidates the whole step. A memory pause keeps earlier waves, so only an empty pause costs a film a retry.
 pub fn HeldNews.is_nothing(news: HeldNews) -> bool {
@@ -242,6 +262,8 @@ pub struct HeldBefore {
     /// What lay open around hours that nobody is near any more.
     eras: Vec<record.held.Era> = []
     seeds: Vec<map.hour.SeedAhead> = []
+    /// What a step was at that nobody goes on with.
+    pub begun: Vec<map.hour.StepBegun> = []
     /// The hours as a whole that others have taken the place of. One, or none.
     whole: Vec<Held> = []
 }
@@ -294,8 +316,8 @@ pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.Map
 priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, camera: map.layers.run.Heights, limits: map.layers.run.Limits) -> Held {
     Held {
         history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
-        left: [.Ahead, .Runs, .Columns], first_run: at.run, first_hour: at.hour, asked_hour: std.sync.Atomic.new(packed(at)), asked_heights: std.sync.Atomic.new(packed_heights(camera)), is_missed: std.sync.Atomic.new(false), lacks_hour: std.sync.Atomic.new(false)
-        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false)
+        left: [.Ahead, .Runs, .Columns], first_run: at.run, first_hour: at.hour, asked_hour: std.sync.Atomic.new(packed(at)), asked_heights: std.sync.Atomic.new(packed_heights(camera)), is_missed: record.write.Stop.new(), lacks_hour: std.sync.Atomic.new(false)
+        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false), rests_until: std.sync.Atomic.new(NO_HOUR), is_of_rest: std.sync.Atomic.new(false), is_left_for: std.sync.Atomic.new(false), is_round_due: std.sync.Atomic.new(false)
         shown_hour: std.sync.Atomic.new(packed(at)), stride: std.sync.Atomic.new(0u64), moved_at: std.sync.Atomic.new(0u64), begun_at: std.sync.Atomic.new(0u64)
         works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false)
     }
@@ -337,6 +359,30 @@ pub fn Held.hold_all(held: Held) {
 pub fn Held.defer_holding(held: Held) { held.is_deferred.store(true, .Release) }
 /// Resumes whole-campaign column prefill and lookahead while time is actively moving (playing or scrubbing), or for a film or live recording.
 pub fn Held.resume_holding(held: Held) { held.is_deferred.store(false, .Release) }
+/// While it is deferred: the memory is filled all the same for the hours up to this one, for whoever plays on from where time stands. None: no step begins now. One that is under way goes on, for the hand may be on its way to Play; who waits for something ends it himself (`hurry`).
+pub fn Held.fill_at_rest(held: Held, until: Option<i32>) { held.rests_until.store(if until is .Some(hour) { hour.to_i64() } else { NO_HOUR }, .Release) }
+/// Ends the step at hand if it is one of a rest, or one of a play that has stopped: a view that moves needs the computer, and so does the hour at which time was stopped. Another play fills with all of it.
+pub fn Held.gives_way(held: Held) { if held.is_of_rest.load(.Acquire) || held.is_holding_deferred() { held.leave() } }
+/// Whether the step at hand is to end here, so that the next one goes on with it.
+fn Held.ends_here(held: Held, has_got_on: bool) -> bool { held.is_left_for.load(.Acquire) || has_got_on && (held.is_round_due.load(.Acquire) || held.is_of_rest.load(.Acquire) && held.is_missed.is_asked()) }
+/// Whether time stands, and at another hour: then nobody waits for this one any more.
+fn Held.stands_elsewhere(held: Held, at: record.file.RunHour) -> bool { held.is_holding_deferred() && held.asked_now() != at }
+priv const NO_HOUR: i64 = std.i64.MIN
+priv fn Held.next_at_rest(held: Held) -> Option<HoldStep> {
+    let until = held.rests_until.load(.Acquire)
+    if until == NO_HOUR || held.is_put_off { return .None }
+    let near = held.near_now()
+    if held.plans.any({ plan => plan.is_due_at_rest(near.asked, near.around, until.to_i32()) }) { return .Some(.Columns) }
+    if held.left.is_empty() { return .None }
+    // What comes before the columns, and then a plan for those that have none. What no plan can bring nobody asks for again.
+    if held.plans.is_empty() && held.left[0] != .Columns { return .Some(held.left[0]) }
+    if held.lacks_plan && held.left.contains(.Columns) { .Some(.Columns) } else { .None }
+}
+/// Whether the next piece may come from this plan: while time stands only when the hours need it that the rest is to have. One that is finished goes with the step in which none is left.
+priv fn Held.takes_from(held: Held, plan: map.hour.FillPlan, near: map.hour.PieceNear) -> bool {
+    let until = held.rests_until.load(.Acquire)
+    if held.is_holding_deferred() && until != NO_HOUR { !plan.is_done() && plan.is_due_at_rest(near.asked, near.around, until.to_i32()) } else { plan.wants(near.asked, near.around) }
+}
 /// Whether whole-campaign column prefill is currently deferred.
 pub fn Held.is_holding_deferred(held: Held) -> bool { held.is_deferred.load(.Acquire) }
 priv fn Held.near_now(held: Held) -> map.hour.PieceNear {
@@ -415,7 +461,7 @@ fn Held.tell_at(held: Held, asked: record.file.RunHour, shown: record.file.RunHo
     // Between two pieces nobody is told to end: the next one begins with this very hour, and would bring nothing.
     let begun = held.begun_at.load(.Acquire)
     let ends_for_hour = asked.hour != held.told_hour && (held.stride.load(.Acquire) == 0 || begun != 0 && now.saturating_sub(begun) > MOST_IN_A_DRAG_NS)
-    if is_missed && ends_for_hour || (is_missed || lacks_layers) && !same_bands(seen, held.told_heights, held.limits) { held.is_missed.store(true, .Release) }
+    if is_missed && ends_for_hour || (is_missed || lacks_layers) && !same_bands(seen, held.told_heights, held.limits) { held.is_missed.ask() }
 }
 /// The hand is at this hour: what is worked out from one hour to another ends when that is none of them.
 fn Held.leave_if_gone(held: Held, now: u64, from: u64, to: u64) {
@@ -435,7 +481,17 @@ priv const MOST_IN_A_DRAG_NS: u64 = 50_000_000
 /// A view waits for the columns of options that it was asked for. As long as `ask` has not named them the step at hand ends early, for only behind it anybody can.
 fn Held.tell_options(held: Held, options: map.layers.run.MapOptions) { if !held.knows(options) { held.hurry() } }
 /// The step at hand ends early: somebody waits for something that can only be asked for behind it.
-pub fn Held.hurry(held: Held) { held.is_missed.store(true, .Release) }
+pub fn Held.hurry(held: Held) { held.is_missed.ask() }
+/// The round wants to end for something that has come. Nobody waits, but it can't end before the step has: that one gets on by a part of each thread first, also while time plays.
+pub fn Held.end_soon(held: Held) {
+    held.is_round_due.store(true, .Release)
+    held.hurry()
+}
+/// Somebody has clicked, stopped time or gone elsewhere: the step at hand ends wherever it can, also one of a play, and the next one goes on with it.
+pub fn Held.leave(held: Held) {
+    held.is_left_for.store(true, .Release)
+    held.hurry()
+}
 /// So long the hand has to stand until its next hour is a jump and no step of a drag.
 priv const REST_NS: u64 = 250_000_000
 /// Whether nobody has moved the hour for that long, nor plays.
@@ -481,7 +537,7 @@ priv fn Held.way_now(held: Held, asked: record.file.RunHour) -> i32 { if asked.h
 
 /// The next step that is missing. None: every hour comes out of memory, and what is near lies open there.
 pub fn Held.next(held: Held) -> Option<HoldStep> {
-    if held.is_holding_deferred() { return .None }
+    if held.is_holding_deferred() { return held.next_at_rest() }
     // While a plan is under way nobody else may change the history. A save waits for it, and its hours with it. One that rests goes on when the hand comes near the end of what it has.
     let next: Option<HoldStep> = if held.has_piece_due() { .Some(.Columns) } else if held.left.is_empty() { .None } else { .Some(held.left[0]) }
     // An hour that nobody has read keeps the picture waiting, whatever lies open.
@@ -522,7 +578,8 @@ pub fn Held.anew(held: Held, on: record.file.Recording, moment: map.hour.Moment,
     if held.is_holding_deferred() {
         own.defer_holding()
     } else {
-        let around = own.step_read(on, .Ahead, fits)
+        let begun = map.hour.StepBegun.nothing()
+        let around = own.step_read(on, .Ahead, mut begun, fits)
         if around.is_put_off { return .None }
         let _ = own.take(around)
     }
@@ -554,16 +611,36 @@ pub fn Held.let_go(mut held: Held, on: record.file.Recording) -> HeldBefore {
     own.is_deferred.store(held.is_deferred.load(.Acquire), .Release)
     held.give_way(own)
 }
+/// So much stays free beside the hours: while they are read each map makes its next ones, and whoever finds no memory for that is ended by Windows. That is what a play takes in its first second, less the hours themselves.
+pub const ROOM_BESIDE: u64 = 200 << 20
 /// Reads a step, on a task beside the pictures. Nothing of `held` changes meanwhile. `Runs` of a save reads the last chapter and what follows it, not
 /// the campaign. `on` has to hold its epochs.
 ///
 /// The step waits for memory before it begins and between waves. `take` keeps completed waves across a memory pause and discards a step from a silent drive.
-pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
-    let news = held.read_if(on, step) { bytes => sys.process.memory_fits(bytes) }
+/// The step is ordered, and whoever waits from now on ends it, also before anybody has begun with it. Before it counts as under way.
+pub fn Held.orders(held: Held) {
+    held.is_of_rest.store(held.is_holding_deferred(), .Release)
+    held.is_left_for.store(false, .Release)
+    held.is_round_due.store(false, .Release)
+    if held.is_holding_deferred() { held.is_missed.again() }
+}
+/// `leaves`: what stays free beside them.
+pub fn Held.read(held: Held, on: record.file.Recording, step: HoldStep, leaves: u64 = ROOM_BESIDE) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    let begun = map.hour.StepBegun.nothing()
+    held.read_on(on, step, leaves, mut begun)
+}
+/// The same for steps that somebody may end: `begun` has what the last one was at, and gets what this one was at.
+pub fn Held.read_on(held: Held, on: record.file.Recording, step: HoldStep, leaves: u64, mut begun: map.hour.StepBegun) -> HeldNews needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    defer held.is_of_rest.store(false, .Release)
+    // What nobody has asked for yet takes only what is free: at least as much stays free as the hours hold then, and as much of what the system still promises. A jump takes some 200 MB at once, and a promise that is refused ends the program.
+    let holds = if held.is_of_rest.load(.Acquire) { held.bytes() } else { 0 }
+    let news = held.read_on_if(on, step, mut begun) { bytes => sys.process.memory_fits(bytes.saturating_add(leaves).saturating_add(holds)) && (holds == 0 || is_free(holds + bytes, sys.process.available_memory())) }
     if news.is_put_off { let _ = try std.tasks.sleep(std.time.Duration { ns: PUT_OFF_NS }) }
     if news.unread is .Some(_) { let _ = try std.tasks.sleep(std.time.Duration { ns: SILENT_NS }) }
     news
 }
+/// Where the system doesn't say what is free, nothing is taken.
+fn is_free(bytes: u64, free: Option<u64>) -> bool { if free is .Some(own) { bytes <= own } else { false } }
 /// So long nobody asks again, for memory and of a drive that did not answer. Whoever closes the map waits for it.
 priv const PUT_OFF_NS: i64 = 50_000_000
 priv const SILENT_NS: i64 = 250_000_000
@@ -614,14 +691,41 @@ priv fn Held.step_room(held: Held, on: record.file.Recording, step: HoldStep, fi
 
 /// The same at once, and `fits` says whether there are so many bytes. Without them it is `HeldNews.is_nothing`.
 pub fn Held.read_if(held: Held, on: record.file.Recording, step: HoldStep, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+    let begun = map.hour.StepBegun.nothing()
+    held.read_on_if(on, step, mut begun, fits)
+}
+/// As `read_on` without its waits, for whoever has other steps to read meanwhile.
+pub fn Held.read_on_at_once(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+    defer held.is_of_rest.store(false, .Release)
+    held.read_on_if(on, step, mut begun, fits)
+}
+fn Held.read_on_if(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+    begun.keep_for(held.history, on)
     let since = on.container.asked()
-    let news = held.step_read(on, step, fits)
-    if (try on.container.answered(since)) is .Err(why) { news.is_unread(why) }
+    // All but the runs ask for memory before each of their parts, and there somebody who waits ends them. A round or a picture doesn't: they come again and again, and a step that ends before its first section never gets on. Their sign
+    // counts behind a section of each reader (`eras_until`).
+    let has_left = std.sync.Atomic.new(false)
+    let news = held.step_read(on, step, mut begun, { bytes =>
+        if (step == .Columns || step == .Ahead) && held.ends_here(false) { has_left.store(true, .Release) }
+        !has_left.load(.Acquire) && fits(bytes)
+    })
+    if std.sync.Atomic.into_inner(move has_left) && news.is_put_off {
+        // It wasn't memory that it lacked. What it has read counts.
+        news.was_left = news.is_nothing()
+        news.is_put_off = false
+    }
+    // Only what somebody ended is kept: without memory it would itself be what is in the way.
+    if news.is_put_off { begun = map.hour.StepBegun.nothing() }
+    if (try on.container.answered(since)) is .Err(why) {
+        news.is_unread(why)
+        // Nor does what is kept of it.
+        begun = map.hour.StepBegun.nothing()
+    }
     news
 }
 priv fn all_plans_done(plans: [map.hour.FillPlan]) -> bool { plans.all({ plan => plan.is_done() }) }
 
-priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mut begun: map.hour.StepBegun, fits: |u64| -> bool) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
     let news = HeldNews { step, followed: [], near: [], marks: [] }
     let first: map.hour.Wanted = if step == .Columns { held.seen_now() } else { map.hour.Wanted.nothing() }
     let hand = held.hand_at(std.perf.now_ns())
@@ -640,7 +744,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
             // Whoever has gone elsewhere meanwhile finds nothing on the way there: the plan begins where he is.
             let is_on_the_way = asked.run == held.first_run && (asked.hour.to_i64() - held.first_hour.to_i64()).abs() <= map.hour.HOURS_BESIDE[map.hour.HOURS_BESIDE.len() - 1].to_i64()
             if is_on_the_way && held.ahead < map.hour.HOURS_BESIDE.len() {
-                let ahead = held.history.look_ahead_if(on, asked, held.direction, map.hour.HOURS_BESIDE[held.ahead], fits)
+                let ahead = held.history.look_ahead_if(on, asked, held.direction, map.hour.HOURS_BESIDE[held.ahead], mut begun.ahead, fits)
                 if ahead.is_put_off {
                     news.is_put_off = true
                     return news
@@ -649,7 +753,19 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
             }
         }
         .Runs => {
-            let followed = held.history.follow_if(on, fits)
+            // Whoever waits while time stands ends it (`hurry`), and then it has ended, whatever comes: a play that begins at that moment goes on with it.
+            // Each thread gets on by one part before a round or a picture ends it.
+            let asked = std.sync.Atomic.new(0u64)
+            let has_left = std.sync.Atomic.new(false)
+            let followed = held.history.follow_if(on, mut begun.runs, fits, { =>
+                if held.ends_here(asked.fetch_add(1, .Relaxed) >= std.tasks.Tasks.width()) { has_left.store(true, .Release) }
+                has_left.load(.Acquire)
+            })
+            let _ = (std.sync.Atomic.into_inner(move has_left), std.sync.Atomic.into_inner(move asked))
+            if followed.was_left {
+                news.was_left = true
+                return news
+            }
             if followed.is_put_off {
                 news.is_put_off = true
                 return news
@@ -665,7 +781,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
                 let put_off = opened.is_put_off
                 news.opened.push(opened)
                 // The piece has to bring something also when the hand went on meanwhile. A picture that lacks an hour says so again.
-                held.is_missed.store(false, .Release)
+                held.is_missed.again()
                 if put_off {
                     news.is_put_off = true
                     return news
@@ -687,7 +803,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
                 }
             }
             let near = held.near_now()
-            if held.plans.all({ plan => !plan.wants(near.asked, near.around) }) {
+            if held.plans.all({ plan => !held.takes_from(plan, near) }) {
                 // What the history gave up on the way answers from here.
                 let unheld = held.unheld_columns()
                 if !unheld.tables.is_empty() { news.near.push(near_of(on, unheld)) }
@@ -697,7 +813,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, fi
             let (next, soonest): (Option<u64>, u64) = (.None, std.u64.MAX)
             for at in 0..held.plans.len() {
                 let own_near = map.hour.PieceNear { around: held.plans[at].around_for(near.around), ..near }
-                if !held.plans[at].wants(own_near.asked, own_near.around) { continue }
+                if !held.takes_from(held.plans[at], own_near) { continue }
                 let comes = if held.plans.len() > 1 { held.plans[at].comes_near(held.history, first, own_near) } else { 0 }
                 if next is .None || comes < soonest {
                     soonest = comes
@@ -844,7 +960,7 @@ priv fn PastAsk.way_on(ask: PastAsk, at: record.file.RunHour, through: i32, unti
 }
 priv fn Held.hours_ahead(held: Held, ask: PastAsk) -> i32 {
     if held.is_holding_deferred() { return 0 }
-    let played = match ask.moves { .Plays => ask.speed * SECONDS_AHEAD, .Rests => ask.speed, .Stands => 0.0 }
+    let played = match ask.moves { .Plays => ask.speed * SECONDS_AHEAD, .Rests => ask.speed, .Stands | .Keeps => 0.0 }
     std.num.min(std.num.max(std.num.max(if ask.moves == .Plays { 0 } else { held.stride.load(.Acquire).saturating_mul(PICTURES_AHEAD) }, played.clamp(0.0, MOST_AHEAD.to_f64()).to_u64()), LEAST_AHEAD), MOST_AHEAD).to_i32()
 }
 /// Of the hours from `first` to `through` of its run, for whoever looks at `at`. `stands`: that is the first of them.
@@ -874,7 +990,11 @@ pub fn Held.read_past(held: Held, on: record.file.Recording, ask: PastAsk, until
 pub fn Held.read_past_telling(held: Held, on: record.file.Recording, ask: PastAsk, until: u64, tells: bool, told: std.sync.Channel<HeldPast>) -> HeldNews needs { record.file.Reading, std.tasks.Tasks } {
     let since = on.container.asked()
     let news = HeldNews { step: .Past, followed: [], near: [], marks: [], played_from: if ask.moves == .Plays { std.perf.now_ns() } else { 0 } }
+    if ask.moves == .Keeps { return held.keep_past(on, ask, move news) }
+    if held.load_past(on, ask, (ask.at ?? held.asked_now()).run, mut news) { return news }
     let .Some(lack) = held.past_lack(on, ask, held.hours_ahead(ask)) else { return news }
+    // Behind a load it is another run that lacks something.
+    if held.load_past(on, ask, lack.run, mut news) { return news }
     // It ends at once for a hand whose hour the memory lacks.
     held.begun_at.store(1, .Release)
     defer held.begun_at.store(0, .Release)
@@ -903,19 +1023,33 @@ pub fn Held.read_past_telling(held: Held, on: record.file.Recording, ask: PastAs
         let _ = try std.tasks.sleep(std.time.Duration { ns: SILENT_NS })
         return news
     }
+    let is_worked_out = false
     for found in move all {
         match move found {
             .Nothing => {}
-            .Raids(own) => news.raids.push(own)
+            .RaidsTold(own) => news.raids.push(own)
+            .StraitsTold(own) => news.straits.push(own)
+            .Raids(own) => {
+                news.raids.push(own)
+                is_worked_out = true
+            }
             .Refused(why) => { news.refused = .Some((why, if ask.world is .Some(world) { world.version() } else { 0 })) }
-            .Straits(own) => news.straits.push(own)
-            .Marks(own) => news.marks.push(own)
+            .Straits(own) => {
+                news.straits.push(own)
+                is_worked_out = true
+            }
+            .Marks(own) => {
+                is_worked_out = is_worked_out || own.is_worked_out()
+                news.marks.push(own)
+            }
         }
     }
+    // A run that is still being recorded changes with every save, and holds the facts itself in the end.
+    if is_worked_out && on.run(lack.run) is .Some(run) && run.directory.finished { news.works = .Some(lack.run) }
     news
 }
 priv fn Held.goes_on(held: Held, lack: PastLack, until: u64) -> bool {
-    if std.perf.now_ns() >= until || held.is_missed.load(.Acquire) { return false }
+    if std.perf.now_ns() >= until || held.is_missed.is_asked() { return false }
     // While a hand goes nothing is opened around it, so nobody waits for that.
     if lack.within is .Some(_) { return !held.is_left.load(.Acquire) }
     let asked = held.asked_now()
@@ -923,7 +1057,8 @@ priv fn Held.goes_on(held: Held, lack: PastLack, until: u64) -> bool {
 }
 @derive(Copy, Eq)
 enum PastPart { Raids, Straits, Marks }
-enum PastFound { Nothing, Raids(map.raids.RaidMemory), Refused(str), Straits(map.reads.moves.StraitVerdicts), Marks(map.reads.MarksNews) }
+/// `Told`: the recording holds it, so nobody has to keep it.
+enum PastFound { Nothing, Raids(map.raids.RaidMemory), RaidsTold(map.raids.RaidMemory), Refused(str), Straits(map.reads.moves.StraitVerdicts), StraitsTold(map.reads.moves.StraitVerdicts), Marks(map.reads.MarksNews) }
 fn Held.past_part(held: Held, on: record.file.Recording, ask: PastAsk, lack: PastLack, part: PastPart, until: u64) -> PastFound needs { record.file.Reading, std.tasks.Tasks } {
     if held.is_left.load(.Acquire) { return .Nothing }
     let found = held.past_found(on, ask, lack, part, until)
@@ -941,7 +1076,7 @@ priv fn Held.past_found(held: Held, on: record.file.Recording, ask: PastAsk, lac
             // What stands in the recording is the whole run at once.
             if (try world.raids()) is .Ok(rules_of_raids) && told_raids(on, gap.run, world.basis().layers().mount.content_digest(), rules_of_raids) is .Some(own) {
                 raids.take_in(own, map.raids.RaidMemory.nothing())
-                return .Raids(raids)
+                return .RaidsTold(raids)
             }
             // With half of the threads, for somebody plays or draws meanwhile.
             let most = std.num.max(std.tasks.Tasks.width() / 2, 1)
@@ -960,7 +1095,7 @@ priv fn Held.past_found(held: Held, on: record.file.Recording, ask: PastAsk, lac
             let .Ok(rules) = (try world.unit_rules()) else { return .Nothing }
             let .Ok(moves) = (try rules.moves()) else { return .Nothing }
             if lack.straits is .None && !lack.rules_of_hour { return .Nothing }
-            if lack.straits is .Some(_) && told_straits(on, lack.run, world.basis().layers().mount.content_digest()) is .Some(own) && own.fits(moves) && own.covers(ask.countries) { return .Straits(own) }
+            if lack.straits is .Some(_) && told_straits(on, lack.run, world.basis().layers().mount.content_digest()) is .Some(own) && own.fits(moves) && own.covers(ask.countries) { return .StraitsTold(held.past.straits.taking(own, lack.run, ask.countries)) }
             let straits = if held.past.straits.covers(ask.countries) { held.past.straits.clone() } else { map.reads.moves.StraitVerdicts.of(moves, ask.countries) }
             let straits_of: Vec<map.reads.moves.StraitVerdicts> = [move straits]
             look_at(ask.state, on, lack.at, false) { kept => held.straits_with(on, kept, world, facts, moves, ask, lack, until, mut straits_of[0]) }
@@ -1012,13 +1147,13 @@ priv fn Held.unheld_columns(held: Held) -> map.hour.Wanted {
 /// Takes in what was read: under 0.1 ms, no file and no copy. None when it no longer fits, because something else was taken in meanwhile: then
 /// read the step again, which `next` still names. Behind it every view shows its hour anew by itself.
 pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
-    let HeldNews { step, opened, followed, ahead, plans, pieces, is_filled, is_put_off, unread, rewritten, near, played_from, marks, straits, raids, refused } = move news
+    let HeldNews { step, opened, followed, ahead, plans, pieces, is_filled, is_put_off, was_left, unread, rewritten, near, played_from, marks, straits, raids, refused, tried, works, kept } = move news
     held.is_put_off = is_put_off
     held.unread = unread.clone()
     held.rewritten = rewritten
     held.taken += 1
     held.begun_at.store(0, .Release)
-    if unread is .Some(_) { return .Some(HeldBefore { before: [] }) }
+    if unread is .Some(_) || was_left { return .Some(HeldBefore { before: [] }) }
     if is_put_off {
         let gone = HeldBefore { before: [] }
         for own in move opened { gone.eras.append_move(held.history.take_open(own, .Some(unpacked(held.shown_hour.load(.Acquire))))) }
@@ -1037,7 +1172,7 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
     held.direction = held.way_now(asked)
     held.told_hour = asked.hour
     held.told_heights = held.heights_now()
-    held.is_missed.store(false, .Release)
+    held.is_missed.again()
     let gone = HeldBefore { before: [] }
     // Before everything else: a piece that comes with them lies open where these do.
     if !opened.is_empty() { held.open_limit = 0 }
@@ -1073,6 +1208,9 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
         .Columns => is_filled
         _ => true
     }
+    held.tried_runs.append_copy(tried)
+    if kept is .Some(run) { held.unkept.retain { own => own != run } }
+    if works is .Some(run) && !held.unkept.contains(run) { held.unkept.push(run) }
     for own in move marks { held.past.marks.take(own) }
     for own in move straits { held.past.take_straits(move own) }
     for own in move raids {

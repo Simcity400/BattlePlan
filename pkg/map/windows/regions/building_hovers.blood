@@ -50,6 +50,7 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
     let facts = yard.facts
     let texts = facts.desk.words.texts
     let text = BuildingText.default()
+    let doubt = try facts.desk.world.basis().building_rules.key(kind.name)
     let plural = "${kind.name}_plural"
     let name = facts.say(if seat is .Slot { .. } && level > 1 && texts.defines(plural) { plural } else { kind.name }, [])?
     text.title = match seat {
@@ -64,8 +65,9 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
     if seat is .Province {
         if !std.text.eq_ignore_ascii_case(kind.name, RAILWAY) { out.refuse("state view building tooltip: what makes up the highest level of ${kind.name} in the province is not told") }
     } else {
-        if is_ours {
-            let limit = try yard.limit_text(kind)
+        if is_ours && yard.lacks_limits(kind) { out.refuse("state view building tooltip: what limits ${kind.name}: $MAX_LEVEL") } else if is_ours {
+            // Up to which level it goes the building's own definition says.
+            let limit: Result<str, content.Refused> = if doubt is .Err(refusal) { .Err(refusal.clone()) } else { try yard.limit_text(kind) }
             match limit { .Ok(own) => { text.limit = own.clone() }, .Err(refusal) => out.refuse("state view building tooltip: what limits ${kind.name}: ${refusal.why}") }
         }
         let queued = yard.queued(kind)?
@@ -74,6 +76,13 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
     if seat is .Slot { index } && is_ours && index.to_i32() <= level {
         let other = if kind.name == "industrial_complex" { "arms_factory" } else if kind.name == "arms_factory" { "industrial_complex" } else { "" }
         if !other.is_empty() { text.convert = facts.say("CLICK_TO_CONVERT", [("BUILDING", .Text(facts.say(other, [])?))])? }
+    }
+    if doubt is .Err(refusal) {
+        // Its name, its level here and what the texts say of it stand all the same.
+        out.refuse("state view building tooltip: what ${kind.name} gives and changes: ${refusal.why}")
+        let about = "${kind.name}_desc"
+        if texts.defines(about) { text.about = facts.say(about, [])? }
+        return text
     }
     if kind.land_fort > 0 || kind.naval_fort > 0 { out.refuse("state view building tooltip: how much the forts of ${kind.name} weaken an attack here is not recorded") }
     else if !kind.local_resources.is_empty() || !kind.specialization.is_empty() { out.refuse("state view building tooltip: what ${kind.name} gives is not told") }

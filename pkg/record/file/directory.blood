@@ -36,6 +36,8 @@ pub struct Root {
     pub finished: Option<Extent>
     pub open: Vec<RunRef>
     pub named: Vec<NamedExtent>
+    /// Up to where the file is in the format that it began in, when a recorder of today went on in it (`Container.coding_at`).
+    pub until: Option<u64> = .None
 }
 
 @derive(Eq)
@@ -221,8 +223,58 @@ pub fn RunDirectory.starting(run: u32, move start: RunStart) -> RunDirectory {
     RunDirectory { run, first: start.first, through: start.first, start: move start, finished: false, lexicon: [], tables: [] }
 }
 
+/// Whether the first format wrote what was recorded in it.
+pub fn RunDirectory.is_early(directory: RunDirectory) -> bool { directory.tables.any({ table => table.table is .Recorded(_) && !table.columns.is_empty() && table.columns[0].coding.is_early() }) }
+/// Of a directory that was written anew since a recorder of today went on in the file: its tables from before are still as they were, and only those that were worked out for it lie behind.
+fn RunDirectory.look_back(mut directory: RunDirectory, codings: Codings) {
+    for table in mut directory.tables {
+        if (table.place() ?? std.u64.MAX) >= codings.until { continue }
+        for column in mut table.columns {
+            column.coding = codings.began.in_column(table.table, column.field)
+            for part in mut column.recent.parts { part.coding = column.coding }
+        }
+    }
+}
+/// Where one of a table's sections lies.
+priv fn TableDirectory.place(table: TableDirectory) -> Option<u64> {
+    if !table.key_blocks.is_empty() { return .Some(table.key_blocks[0].section.extent.offset) }
+    if !table.log_blocks.is_empty() { return .Some(table.log_blocks[0].section.extent.offset) }
+    for column in table.columns {
+        if !column.recent.parts.is_empty() { return .Some(column.recent.parts[0].section.extent.offset) }
+        for year in column.years { if year is .Some(extent) { return .Some(extent.offset) } }
+    }
+    .None
+}
+
 pub fn Root.decode(raw: [u8]) -> Root fails { Refused } {
     let c = open_section(.Root, raw)?
+    let root = read_root(mut c)?
+    c.finish("the root")?
+    root
+}
+
+/// The root that `bytes` begin with, and how long it is.
+fn Root.at_start(bytes: [u8]) -> (Root, u64) fails { Refused } {
+    let c = open_section(.Root, bytes)?
+    let root = read_root(mut c)?
+    (root, bytes.len() - c.remaining())
+}
+
+/// The shortest section that it names, and that has a byte or more.
+fn Root.shortest(root: Root) -> Option<Extent> {
+    let named = [fact.extent for fact in root.facts]
+    for held in root.named { named.push(held.extent) }
+    if root.finished is .Some(list) { named.push(list) }
+    for run in root.open {
+        if run.directory is .Some(own) { named.push(own) }
+        if run.page is .Some(own) { named.push(own) }
+    }
+    let least: Option<Extent> = .None
+    for extent in named { if extent.stored > 0 && (least is .None || (least is .Some(own) && extent.stored < own.stored)) { least = .Some(extent) } }
+    least
+}
+
+priv fn read_root(mut c: Cursor) -> Root fails { Refused } {
     let revision = c.varint()?
     let facts: Vec<FactExtent> = []
     for _ in 0..c.count()? {
@@ -239,9 +291,8 @@ pub fn Root.decode(raw: [u8]) -> Root fails { Refused } {
         let name = read_name(mut c, "names a section in text that is not UTF-8")?
         named.push(NamedExtent { name, extent: Extent.read(mut c)? })
     }
-    skip_extensions(mut c)?
-    c.finish("the root")?
-    Root { revision, facts, forms, finished, open, named }
+    let until = read_until(mut c)?
+    Root { revision, facts, forms, finished, open, named, until }
 }
 
 priv fn read_name(mut c: Cursor, detail: str) -> str fails { Refused } {
@@ -268,6 +319,18 @@ priv fn read_form(mut c: Cursor) -> Form fails { Refused } {
     let derived = c.flag()?
     skip_extensions(mut c)?
     Form { name, kind, carry, seed, carry_table, version, derived }
+}
+
+/// The one extension of a root.
+const UNTIL: u8 = 1
+priv fn read_until(mut c: Cursor) -> Option<u64> fails { Refused } {
+    let until: Option<u64> = .None
+    for _ in 0..c.count()? {
+        let tag = c.u8()?
+        let body = Cursor.over(c.blob()?)
+        if tag == UNTIL { until = .Some(body.varint()?) }
+    }
+    until
 }
 
 priv fn skip_extensions(mut c: Cursor) fails { Refused } {
@@ -368,7 +431,7 @@ priv fn read_key_blocks(mut c: Cursor, coding: Coding, mut blocks: Vec<KeyBlock>
     for _ in 0..added {
         let first = c.count32()?
         let count = c.count32()?
-        blocks.push(KeyBlock { first, count, section: SectionRef.read(mut c, coding, "a key block", "pack")? })
+        blocks.push(KeyBlock { first, count, section: SectionRef.of_rows(mut c, coding, "a key block")? })
     }
 }
 
@@ -381,7 +444,7 @@ priv fn read_log(mut c: Cursor, coding: Coding, mut table: TableDirectory) fails
         let rows = c.count32()?
         let first = c.hour()?
         let last = c.hour()?
-        table.log_blocks.push(LogBlock { first_row, rows, first, last, section: SectionRef.read(mut c, coding, "a log block", "pack")? })
+        table.log_blocks.push(LogBlock { first_row, rows, first, last, section: SectionRef.of_rows(mut c, coding, "a log block")? })
     }
     let amendments = c.count()?
     begin(mut table.amendments, c, amendments)

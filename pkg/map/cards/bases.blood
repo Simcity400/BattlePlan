@@ -243,9 +243,10 @@ priv fn Desk.state_levels(desk: Desk, base: record.tables.domains.air.AirBaseRow
     }
     (level, damaged)
 }
-/// The kind of building behind a token. Nothing for one that the files do not have.
+/// The kind of building behind a token. Nothing for one that the files do not have. By the recorded word first: one that no file has any more is in doubt too.
 fn Desk.building_kind(desk: Desk, token: u32) -> Option<view content.names.buildings.BuildingType> from { desk } fails { content.Refused } {
     let word = token_word(desk.frame(), token)?
+    desk.basis().building_rules.key(word)?
     let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
     types.by_token(word) catch { content.Failure { why, .. } => fail refused(why) }
 }

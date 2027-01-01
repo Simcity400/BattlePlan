@@ -24,6 +24,8 @@ struct Gear {
     takes_foreign: bool = false
     lines: Vec<GearLine> = []
     lacking: Vec<str> = []
+    /// The designs from abroad that the switch for them takes away or gives back.
+    abroad: Vec<u64> = []
     gaps: Vec<str> = []
 }
 
@@ -59,6 +61,12 @@ fn toggled(edit: Edit, excluded: Vec<u64>, recorded: Vec<u64>, ids: [u64], allow
     (Edit { excluded: if next == recorded { .None } else { .Some(next) }, ..edit.clone() }).text()
 }
 
+/// Forbidding foreign equipment forbids every foreign design of the needed types there and then.
+/// Allowing it gives back all of them, whoever forbade them.
+fn foreign_switch(edit: Edit, takes: bool, excluded: Vec<u64>, recorded: Vec<u64>, abroad: [u64]) -> str {
+    toggled(Edit { allow_foreign: .Some(!takes), ..edit.clone() }, excluded, recorded, abroad, !takes)
+}
+
 /// The designs of a type and a kind of equipment, by their places.
 priv struct KindOf { kind: u32, designs: Vec<u64> }
 priv fn kinds_of(designs: Vec<record.tables.domains.economy.VariantDefinitionRow>, choices: Vec<u64>) -> Vec<KindOf> {
@@ -91,7 +99,7 @@ fn Gear.of(given: DivisionGiven, around: Around, edit: Edit, editing: Option<vie
     // unit to need each type determines its position, as for the resource icons.
     let order = [at for at in 0..all.len()]
     if gear.state == .Open && given.content.sheets is .Ok(sheets) {
-        match needed_kinds(frame, around, sheets, layout) {
+        match needed_kinds(frame, around, sheets, layout, given.designs) {
             .Err(why) => gear.gaps.push(why.clone())
             .Ok(kinds) => order.sort_by { a, b => gear_position(kinds, all[a].key).cmp(gear_position(kinds, all[b].key)) }
         }
@@ -105,6 +113,7 @@ fn Gear.of(given: DivisionGiven, around: Around, edit: Edit, editing: Option<vie
         }
         if !ids.any({ id => !own.excluded.contains(id) }) { gear.lacking.push(need.key.clone()) }
         let .Some(.Equipment(open)) = edit.menu else { continue }
+        if gear.takes_foreign { for id in ids { if around.is_abroad(frame, id) { gear.abroad.push(id) } } }
         gear.lines.push(.Type(need.key.clone()))
         let kinds = kinds_of(around.designs, ids)
         for kind in kinds {
@@ -115,7 +124,12 @@ fn Gear.of(given: DivisionGiven, around: Around, edit: Edit, editing: Option<vie
             gear.add_kind(frame, around, edit, own.excluded, forbidden, kind, key, open)
         }
     }
+    if gear.state == .Open && !gear.takes_foreign { gear.abroad = [id for id in own.excluded if around.is_abroad(frame, id)] }
     gear
+}
+fn Around.is_abroad(around: Around, frame: record.derive.Frame, id: u64) -> bool {
+    let .Some(at) = around.designs.find_index({ own => own.id == id }) else { return false }
+    !same_country(frame, around.template.locals_of, around.designs[at].creator_link)
 }
 priv fn gear_position(kinds: [str], key: str) -> u64 {
     std.slice.find_index(kinds, { kind => std.text.eq_ignore_ascii_case(kind, key) }) ?? kinds.len()
@@ -242,7 +256,7 @@ fn Gear.show<S: map.windows.equipment.DesignSource>(gear: Gear, mut form: map.wi
     }
     form.press("$PANEL/close_button", map.windows.host.Press { act: .Show(edit.closed().text()) })
     form.press("$PANEL/is_allowed_button", map.windows.host.Press { act: .Show((Edit { allow_new: .Some(!gear.takes_new), ..edit.clone() }).text()) })
-    form.press("$PANEL/foreign_equipment_allowed_button", map.windows.host.Press { act: .Show((Edit { allow_foreign: .Some(!gear.takes_foreign), ..edit.clone() }).text()) })
+    form.press("$PANEL/foreign_equipment_allowed_button", map.windows.host.Press { act: .Show(foreign_switch(edit, gear.takes_foreign, excluded_now(edit, around.template), around.template.excluded, gear.abroad)) })
     form.cover(PANEL)
     let places = gear.places(mut form, given)
     let labels: Vec<str> = [gear.lines[own.0].label(given.given.texts, given.hour.now.tables.frame, around) for own in places]

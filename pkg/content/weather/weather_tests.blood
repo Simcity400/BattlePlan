@@ -90,6 +90,14 @@ test "the temperatures' input: settings, the terrain of each province and its re
         assert own.settings.terrain == [game.weather.temperature.TerrainModifier { terrain: 3, value: 50_000 }, game.weather.temperature.TerrainModifier { terrain: 0, value: 0 }]
         assert own.provinces.len() == 6 && !own.provinces[0].active && own.provinces[2].area == .Some(7) && own.provinces[4].area is .None && own.provinces[3].terrain == .Ok(.Some(4)) && own.provinces[2].neighbours.len() == 3
         assert own.periods.get_view(7) is .Some(periods) && periods is .Ok(all) && all.len() == 1 && all[0].minimum == -600_000 && all[0].maximum == 1_250_000
+        // A region or a province that may be another one in the campaign costs the others nothing.
+        let (area, ground): (Map<str, str>, Map<str, str>) = (Map.new(), Map.new())
+        area.insert("7", "changed")
+        ground.insert("3", "changed")
+        let doubted = own.clone()
+        content.weather.temperature.withhold(mut doubted, content.layers.reach.Catalogue.of(.None, area), content.layers.reach.Catalogue.of(.None, ground))
+        assert doubted.periods.get_view(7) is .Some(none) && none is .Err(_) && doubted.periods.len() == own.periods.len()
+        assert doubted.provinces[3].terrain.is_err() && doubted.provinces[2] == own.provinces[2] && doubted.settings == own.settings
         // A file that is not there is named once and stays a missing one.
         let gone = climate_of(folder.join("gone")?, [("common/weather.txt", SETTINGS), ("map/definition.csv", content.map.NONE)])?
         assert content.map.failed(gone) == "NotFound: map/definition.csv"

@@ -26,6 +26,11 @@ pub struct Texture {
     pub size: [i32; 2]
 }
 
+/// The shield shader takes the cell's origin and extent.
+pub fn Texture.shield_cell(own: Texture) -> (PictureId, [f32; 4]) {
+    (own.picture, [own.uv[0], own.uv[1], own.uv[2] - own.uv[0], own.uv[3] - own.uv[1]])
+}
+
 /// Which way a shader file is drawn with. A file may lack one; then the game draws with what was bound before.
 @derive(Copy, Eq, Hash)
 pub enum Technique { Up, Down, Over, Disable, Text, TextUp, TextDown, TextOver, TextDisable, Color, Texture, CircularProgressBar, LineChart }

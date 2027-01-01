@@ -1,0 +1,31 @@
+namespace settings.library
+
+/// `before`: the file, its history, and the first and the last hour that lead to this one.
+priv fn a_part(name: str, first: i32, last: i32, before: Option<(str, u64, i32, i32)>) -> Entry {
+    let from: Option<Before> = if before is .Some(own) { .Some(Before { path: at_path(own.0), branch: own.1, first: own.2, hour: own.3 }) } else { .None }
+    Entry { id: settings.campaigns.RecordingId { text: "one" }, path: at_path(name), name: name.clone(), unread: .None, part: .Some(Part { first, last, opens: (first, last), of: .Some(at_path("c")), changed: [], before: from, rule: PART_RULE }) }
+}
+priv fn at_path(name: str) -> settings.paths.Path { settings.paths.Path.of("C:/r/$name.battleplan") }
+priv fn told(links: [Link]) -> str { std.text.join(["${link.path.text[5..6]} ${link.first}-${link.last}" for link in links], ", ") }
+priv fn shelf_of(move entries: Vec<Entry>) -> Shelf { Shelf.of(move entries, settings.paths.Path.of("C:/r")) }
+
+test "each file has the hours up to the save that was loaded for the next one" {
+    let shelf = shelf_of([a_part("c", 91, 120, .Some(("b", 1, 60, 90))), a_part("a", 0, 80, .None), a_part("b", 60, 95, .Some(("a", 0, 0, 59)))])
+    let links = shelf.course(at_path("c"), 91, 120)
+    assert told(links) == "a 0-59, b 60-90, c 91-120"
+    assert links[1].branch == .Some(1) && links[2].branch is .None
+    assert link_at(links, 59) == .Some(0) && link_at(links, 60) == .Some(1) && link_at(links, 500) == .Some(2) && link_at(links, -1) is .None
+}
+test "hours that nobody recorded are the same ones from whichever file somebody looks" {
+    // b loaded the save of hour 59, and its recorder began at 62. a was played on, and has a gap of its own before.
+    let links: Vec<Link> = [Link { path: at_path("a"), branch: .Some(0), first: 0, last: 59, gaps: [(20, 29)] }, Link { path: at_path("b"), branch: .None, first: 62, last: 90, gaps: [(70, 71)] }]
+    let between = game.time.Extent { first: 60, last: 61 }
+    assert course_gaps(links, 0) == [between, game.time.Extent { first: 70, last: 71 }]
+    assert course_gaps(links, 1) == [game.time.Extent { first: 20, last: 29 }, between]
+}
+test "a history that began in the middle of a file, an unknown past and a file that is gone end the line" {
+    let shelf = shelf_of([a_part("c", 91, 120, .Some(("b", 1, 70, 90))), a_part("b", 60, 95, .Some(("a", 0, 0, 59))), a_part("a", 0, 80, .None)])
+    assert shelf.course(at_path("c"), 91, 120).len() == 2 && shelf.course(at_path("c"), 100, 120).len() == 1
+    let gone = shelf_of([a_part("c", 91, 120, .Some(("b", 1, 60, 90))), a_part("a", 0, 80, .None)])
+    assert gone.course(at_path("c"), 91, 120).len() == 1 && gone.course(at_path("x"), 0, 5).len() == 1
+}

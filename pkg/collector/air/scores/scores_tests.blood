@@ -84,6 +84,7 @@ priv const SKY: u64 = 0x400_0000
 priv const LEAF: u64 = 0x500_0000
 priv const PHASES: i32 = 43_800_000
 priv fn score_at(country: u64, slot: u64) -> u64 { SKY + country * 0x1_0000 + slot * 0xa0 }
+priv const POOLS_AT: u64 = engine.world.StrategicAir.POOLS.offset + engine.memory.List.COUNT.offset
 priv fn sky() -> collector.sorties.Made {
     let made = wars(true)
     made.global(exe.Rva { at: 0x33e0bbc }, 4)
@@ -99,6 +100,8 @@ priv fn sky() -> collector.sorties.Made {
     for country in 0u64..2 {
         made.u32(AIR + country * 0x1000 + engine.world.StrategicAir.COUNTRY.offset, country.to_u32() + 1)
         made.header(AIR + country * 0x1000 + 0xe0, score_at(country, 0), REGIONS.to_u32())
+        // Each has a pool of wings, for either may have a score anywhere.
+        made.u32(AIR + country * 0x1000 + POOLS_AT, 1)
         for slot in 0..REGIONS { empty_score(mut made, score_at(country, slot)) }
     }
     made
@@ -192,8 +195,74 @@ test "the rows from the kept picture are those of a walk through the game, turn 
             }
             raids.picture.settled()
         }
-        // The regions of a turn, and what they rest on.
-        assert quiet > 40 && looked == 4
+        // The roots, who has wings, the three regions of a turn, and an empty one of them whole besides.
+        assert quiet > 40 && looked == 6 && raids.picture.unheard().is_empty()
+        collector.observe.changes.end([watch])
+    }
+}
+
+priv fn has(table: Map<uint.U128, record.tables.domains.projects.RaidAirScoreRow>, country: u64, area: u64) -> bool { table.get_view(uint.U128.from_u64(country << 32 | area)).is_some() }
+test "an empty region is compared by those who have wings, and one of them whole besides" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.raids.AIR_CLEARS
+        let _ = collector.observe.changes.begin([watch])
+        let made = sky()
+        // The second country has no wings yet.
+        made.u32(AIR + 0x1000 + POOLS_AT, 0)
+        let (raids, table): (Raids, Map<uint.U128, record.tables.domains.projects.RaidAirScoreRow>) = (Raids.new(), Map.new())
+        let stretch = collector.sorties.since(PHASES)
+        let (whole, few): (u64, u64) = (0, std.u64.MAX)
+        let told_at: Option<i32> = .None
+        for hour in 0i32..200 {
+            if hour == 24 {
+                // The first one flies over the 9th region: he has something there himself, and so has the second.
+                made.i64(score_at(0, 9), 40)
+                made.i64(score_at(1, 9) + 8, 40)
+            }
+            // The second gets a wing, and flies over the 10th.
+            if hour == 40 {
+                made.u32(AIR + 0x1000 + POOLS_AT, 1)
+                made.i64(score_at(1, 10), 5)
+            }
+            // Nobody flies over the 9th any more.
+            if hour == 56 { for country in 0u64..2 { empty_score(mut made, score_at(country, 9)) } }
+            let at = collector.sorties.hour_of(PHASES + hour)
+            at.is_forced = hour == 0
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+                let _ = collector.timing.Marking.look()
+                raids.picture.compare_by_reading()
+                raids.read(at, true)
+            }
+            assert collector.sorties.take_in(raids.tell(stretch.at(.RaidAirScores, PHASES + hour)), mut table)
+            raids.picture.settled()
+            if hour == 25 { assert has(table, 1, 1_009) && has(table, 2, 1_009) && !has(table, 2, 1_010) }
+            if hour == 42 { assert has(table, 2, 1_010) && !has(table, 1, 1_010) }
+            if hour == 57 { assert !has(table, 1, 1_009) && !has(table, 2, 1_009) }
+            if hour > 8 { whole = std.num.max(whole, raids.picture.cost().lines) }
+            if hour > 8 { few = std.num.min(few, raids.picture.cost().lines) }
+        }
+        assert raids.picture.unheard().is_empty() && raids.flyers.places.len() == 2 && few < whole
+        // A score that nobody with wings has a part in: it is found in its turn, told right then, and nobody is left out any more.
+        made.u32(AIR + 0x1000 + POOLS_AT, 0)
+        raids = Raids.new()
+        table = Map.new()
+        for hour in 200i32..600 {
+            if hour == 208 { made.i64(score_at(1, 3), 12) }
+            let at = collector.sorties.hour_of(PHASES + hour)
+            at.is_forced = hour == 200
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
+                let _ = collector.timing.Marking.look()
+                raids.picture.compare_by_reading()
+                raids.read(at, true)
+            }
+            assert collector.sorties.take_in(raids.tell(stretch.at(.RaidAirScores, PHASES + hour)), mut table)
+            raids.picture.settled()
+            if told_at.is_none() && !raids.picture.unheard().is_empty() {
+                told_at = .Some(hour)
+                assert raids.picture.unheard() == [3u64] && has(table, 2, 1_003)
+            }
+        }
+        assert told_at is .Some(hour) && hour < 280 && raids.flyers.is_broken
         collector.observe.changes.end([watch])
     }
 }

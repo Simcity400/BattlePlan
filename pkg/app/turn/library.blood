@@ -73,16 +73,23 @@ priv fn take_all(folder: str, entries: [std.sys.DirEntry], mut folders: Vec<str>
         match (try seen_by_system(path)) { .Ok(looked) => take(path, looked, mut folders, mut found), .Err(refused) => found.push(unlisted(path, refused)) }
     }
 }
-priv fn walk(move folders: Vec<str>, mut found: Vec<FoundFile>, stop: record.write.Stop) needs { std.sys.Fs, sys.files.Native } {
+/// What lies in a folder. A recording that was cut off between its two names has its own again first: nobody would find it otherwise.
+priv fn listed(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, sys.opened.Native, sys.places.Native } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(folder)?
+    if !entries.any({ entry => publish.live.may_be_nameless(entry.name) }) { return entries }
+    let _ = publish.live.give_back_names(folder)
+    std.sys.Fs.list(folder)?
+}
+priv fn walk(move folders: Vec<str>, mut found: Vec<FoundFile>, stop: record.write.Stop) needs { std.sys.Fs, sys.files.Native, sys.opened.Native, sys.places.Native } {
     while (try folders.pop()) is .Ok(folder) {
         if stop.is_asked() { return }
-        match (try std.sys.Fs.list(folder)) { .Ok(entries) => take_all(folder, entries, mut folders, mut found), .Err(refused) => found.push(unlisted(folder, refused)) }
+        match (try listed(folder)) { .Ok(entries) => take_all(folder, entries, mut folders, mut found), .Err(refused) => found.push(unlisted(folder, refused)) }
     }
 }
-/// Every recording in the folder and below it. No file is opened. Fails when the folder itself can't be listed.
-priv fn walked(folder: str, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native } fails { std.sys.IoError } {
+/// Every recording in the folder and below it. No recording is opened. Fails when the folder itself can't be listed.
+priv fn walked(folder: str, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native, sys.opened.Native, sys.places.Native } fails { std.sys.IoError } {
     let (folders, found): (Vec<str>, Vec<FoundFile>) = ([], [])
-    let entries = std.sys.Fs.list(folder)?
+    let entries = listed(folder)?
     take_all(folder, entries, mut folders, mut found)
     walk(move folders, mut found, stop)
     found
@@ -140,7 +147,8 @@ priv fn read_and_answer(move job: settings.library.LibraryEffect, move found: Ve
         }
         for reader in move reading { std.tasks.Task.join_ok(move reader) }
         let parts = parts_found(all, stop)
-        if !parts.is_empty() && !stop.is_asked() { inbox.put(.Library(.Read { folder: folder.clone(), read: move parts })) }
+        // What is new in the list is looked at once more, and then nothing is.
+        if !stop.is_asked() { inbox.put(.Library(if parts.is_empty() { .Parted { folder: folder.clone() } } else { .Read { folder: folder.clone(), read: move parts } })) }
     }
     heads.release()
 }
@@ -174,7 +182,8 @@ fn parts_found(entries: [settings.library.Entry], stop: record.write.Stop) -> Ve
 /// Whether what is known of this one still holds: as many files name its campaign as then, and the one that stands for them is still there.
 priv fn stands_still(entries: [settings.library.Entry], all: [u64], at: u64) -> bool {
     let .Some(part) = entries[at].part else { return false }
-    if part.among.to_u64() != all.len() { return false }
+    if part.rule != settings.library.PART_RULE || part.among.to_u64() != all.len() { return false }
+    if part.before is .Some(own) && !all.any({ other => entries[other].path == own.path }) { return false }
     let .Some(newest) = part.of else { return true }
     all.any({ other => entries[other].path == newest })
 }
@@ -184,7 +193,8 @@ priv fn parts_of(entries: [settings.library.Entry], all: [u64], stop: record.wri
     for covered in campaign.open.parts_among(paths, stop) {
         let .Some(own) = covered else { out.push(.None); continue }
         let newest: Option<settings.paths.Path> = if own.of is .Some(place) { .Some(entries[all[place]].path.clone()) } else { .None }
-        out.push(.Some(settings.library.Part { first: own.first, last: own.last, opens: own.opens, of: newest, changed: own.changed.clone(), among: all.len().to_u32(), hours: own.hours.clone() }))
+        let before: Option<settings.library.Before> = if own.before is .Some(held) { .Some(settings.library.Before { path: entries[all[held.at]].path.clone(), branch: held.branch, run: held.run, hour: held.hour, first: held.first, gaps: held.gaps.clone() }) } else { .None }
+        out.push(.Some(settings.library.Part { rule: settings.library.PART_RULE, is_unclear: own.is_unclear, before, gaps: own.gaps.clone(), first: own.first, last: own.last, opens: own.opens, of: newest, changed: own.changed.clone(), among: all.len().to_u32(), hours: own.hours.clone() }))
     }
     out
 }
@@ -214,11 +224,7 @@ fn list_folder(key: u64) -> u32 {
     provide { std.sys.SystemFs, sys.files.Native, sys.opened.Native, sys.places.Native, codec.zstd.Library } {
         let own = record.write.Stop.new()
         let found = try walked(folder, own)
-        // What an update left that was cut off with the app or the power, in every folder with recordings.
-        let folders: Vec<str> = []
-        if found is .Ok(files) { for named in files { if game.text.parent_path(named.entry.path.text) is .Some(own_folder) && !folders.any({ known => known == own_folder }) { folders.push(own_folder.clone()) } } }
         let _ = back.send(move found)
-        for own_folder in folders { publish.live.clear_upgrades(own_folder) }
     }
     back.release()
     0
@@ -317,7 +323,7 @@ priv fn is_touched(moved: std.BTreeMap<settings.paths.Path, Option<settings.libr
         at = above
     }
 }
-priv fn named_by(look: settings.library.LookAt, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native } {
+priv fn named_by(look: settings.library.LookAt, stop: record.write.Stop) -> Vec<FoundFile> needs { std.sys.Fs, sys.files.Native, sys.opened.Native, sys.places.Native } {
     let folder = look.folder.text.clone()
     let root: Option<str> = (try sys.files.canonical(folder)).ok()
     let (folders, found): (Vec<str>, Vec<FoundFile>) = ([], [])

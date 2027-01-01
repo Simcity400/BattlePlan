@@ -96,7 +96,57 @@ priv fn fifth_of(folder: str, definitions: str) -> (content.map.ProvinceDefiniti
     defer content.script.close_sample(move mount)
     let known = load_definitions(mount.layers())?
     let .Some(own) = known.get_cloned(5) else { fail content.Failure.content("no province 5") }
-    (own, content.map.movement.MovementMap.read(mount.layers(), defines()?)?.terrain(5))
+    let (ways, coasts) = (content.map.movement.MovementMap.read(mount.layers(), defines()?)?, content.map.movement.coasts(mount.layers())?)
+    assert coasts.contains(true)
+    for id in 0..coasts.len() { assert coasts[id] == (ways.terrain(id.to_u32()) is .Some(ground) && ground.flags & 8 != 0) }
+    (own, ways.terrain(5))
+}
+test "of a mod that is gone the picture of the terrain is drawn from beneath, but no way is measured on it, and its provinces are its own from the copy that was kept, or nobody's" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        // A mod with provinces of its own is kept while it is there (`content.layers.KeptMods`), until somebody clears it.
+        for (changed, is_cleared) in [("terrain.bmp", false), ("provinces.bmp", false), ("provinces.bmp", true)] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-map-gone")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            content.layers.installation(root)?
+            let (game, own) = ("$root/steamapps/common/Game", "$root/steamapps/workshop/content/394360/111")
+            for (path, text) in made_files() { content.layers.put("$game/$path", text)? }
+            for (name, picture) in made_pictures() { std.sys.Fs.write("$game/map/$name", picture)? }
+            // All of it forest, where the game has plains too; or provinces of another shape.
+            let picture = if changed == "terrain.bmp" { made_picture(8, 16, 8, { _, _ => [1, 0, 0] }) } else { made_picture(24, 16, 8, { x, y => [made_province(y, x) * 10, 100, made_province(y, x)] }) }
+            std.sys.Fs.make_dir_all("$own/map")?
+            std.sys.Fs.write("$own/map/$changed", picture)?
+            let (identity, packed) = content.layers.remembered_in(root)?
+            let ways: Vec<Result<content.map.movement.MovementGround, content.Failure>> = []
+            if is_cleared { assert content.layers.forget_kept_mods(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }).count == 0 }
+            let (drawn, shapes): (Vec<Option<Vec<u8>>>, Vec<str>) = ([], [])
+            let provinces: Vec<Option<Vec<u8>>> = []
+            for is_gone in [false, true] {
+                if is_gone {
+                    std.sys.Fs.remove("$root/player/mod/mine.mod")?
+                    std.sys.Fs.remove_tree(own)?
+                }
+                let mount = content.layers.mounted_again(root, identity, packed)?
+                defer content.script.close_sample(move mount)
+                mount.words = content.script.sample_words()
+                let (facts, looks) = (mount.layers().recorded_only(), mount.layers().for_drawing())
+                drawn.push(match (try looks.read("map/terrain.bmp")) { .Ok(bytes) => .Some(bytes.to_vec()), .Err(_) => .None })
+                shapes.push(failed(try load_definitions(facts)))
+                shapes.push(failed(try looks.read("map/provinces.bmp")))
+                provinces.push((try facts.read("map/provinces.bmp")).ok())
+                ways.push(try content.map.movement.MovementGround.read(facts, content.map.terrain.read_definitions(facts)?))
+            }
+            assert ways[0].is_ok() && shapes[1] == ""
+            assert drawn[1] == .Some(std.sys.Fs.read("$game/map/terrain.bmp")?)
+            if changed == "provinces.bmp" && !is_cleared {
+                assert provinces == [.Some(picture.clone()), .Some(picture)] && shapes[2] == "" && shapes[3] == "" && ways[1].is_ok()
+                continue
+            }
+            // Whoever measures a way names the mod.
+            assert ways[1] is .Err(failure) && failure.why.contains("111") && failure.why.contains("map/$changed")
+            if changed == "terrain.bmp" { assert drawn[0] == .Some(picture) && shapes[3] == "" } else { assert shapes[3].contains("111") }
+        }
+    }
 }
 test "a lake is on the coast if its line says so, and a colour that no line names becomes a province of its own" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {

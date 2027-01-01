@@ -20,6 +20,18 @@ test "a reader that is noted leaves nothing behind when he is done" {
     }
 }
 
+/// What the notes make of a read behind those before it: one that lies in the last one is nothing new, and one that follows on it makes it longer.
+priv fn notes(mut read: Vec<(u64, u64)>, at: u64, length: u64) {
+    if !read.is_empty() {
+        let (from, had) = read[read.len() - 1]
+        if at >= from && at + length <= from + had { return }
+        if at == from + had && had + length <= STRETCH {
+            read[read.len() - 1] = (from, had + length)
+            return
+        }
+    }
+    read.push((at, length))
+}
 /// Numbers, stretches and rows, taken at any moment.
 test "the notes are what was read, in the order in which it was read" {
     let bytes: Vec<u8> = [(i * 37 % 251).to_u8() for i in 0u64..4096]
@@ -30,7 +42,9 @@ test "the notes are what was read, in the order in which it was read" {
             let (read, lacks): (Vec<(u64, u64)>, bool) = ([], false)
             for _ in 0..30_000 {
                 seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
-                let at = (seed >> 33) % 4100
+                // Every fourth goes on where the last one was, or begins there.
+                let near = if read.is_empty() { 0 } else { read[read.len() - 1].0 + if seed >> 60 & 1 == 0 { read[read.len() - 1].1 } else { 0 } }
+                let at = if seed >> 61 & 3 == 0 { near } else { (seed >> 33) % 4100 }
                 match (seed >> 50) % 60 {
                     0 => {
                         let log = Noted.taken()
@@ -43,19 +57,19 @@ test "the notes are what was read, in the order in which it was read" {
                     }
                     1 => {
                         let some: [u8; 24] = [0; 24]
-                        if engine.memory.Memory.copy(0x20000 + at, mut some) { read.push((at, 24)) } else { lacks = true }
+                        if engine.memory.Memory.copy(0x20000 + at, mut some) { notes(mut read, at, 24) } else { lacks = true }
                     }
                     2 => {
                         let some: [u8; 12] = [0; 12]
                         let parts = [engine.memory.Part { from: 0, length: 4 }, engine.memory.Part { from: 16, length: 8 }]
                         if engine.memory.Memory.rows([0x20000 + at], parts, 12, mut some) == 1 {
-                            read.push((at, 4))
-                            read.push((at + 16, 8))
+                            notes(mut read, at, 4)
+                            notes(mut read, at + 16, 8)
                         } else { lacks = true }
                     }
                     other => {
                         let width = [1u64, 2, 4, 8][other % 4]
-                        if engine.memory.Memory.word(0x20000 + at, width).is_some() { read.push((at, width)) } else { lacks = true }
+                        if engine.memory.Memory.word(0x20000 + at, width).is_some() { notes(mut read, at, width) } else { lacks = true }
                     }
                 }
             }

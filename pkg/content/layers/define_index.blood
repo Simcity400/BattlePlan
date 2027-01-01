@@ -7,7 +7,8 @@ fn layer_set_key_of(layers: [Layer], original: bool) -> Option<[u8; 32]> {
     hash.update("installed defines 1")
     for layer in layers {
         if layer.role is .UserDirectory | .Visual { continue }
-        if layer.facts == .Carried || layer.unproven is .Some(_) { return .None }
+        // One that is merely gone was in the campaign what the recording says; of one that the game never proved nobody knows.
+        if layer.facts == .Carried || layer.unproven is .Some(_) && !(original && layer.unproven == layer.art_unmounted) { return .None }
         if original {
             let .Some(recorded) = layer.recorded else { return .None }
             hash.update(recorded.hash)
@@ -48,7 +49,9 @@ fn Layers.compare_defines(layers: Layers, mut defines: content.defines_values.De
         if defines.withheld_count() == 0 { return }
     } else if gap is .Some(why) {
         defines.without_index(why)
-    } else if layers.mount.layers.any({ layer => layer.prior is .Some(_) }) {
+    } else if layers.mount.layers.all({ layer => !layer.differs() || layer.had_no_rules() }) {
+        return
+    } else if layers.mount.layers.any({ layer => layer.prior is .Some(_) || layer.is_gone_known() }) {
         defines.without_index("the recorded rule index is unavailable")
     } else { return }
     layers.asks(.Campaign)

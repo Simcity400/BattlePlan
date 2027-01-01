@@ -3,7 +3,8 @@ namespace map.cards
 
 /// The columns of a table that are there, and the hours in which nothing in them changes.
 @derive(Copy)
-priv struct ReadTable { wanted: record.derive.Wanted, held: record.hour.Held }
+/// `is_refused`: its rows are there, but the recording lacks one of the columns, so all of them were refused. `wanted` is then what was asked for last, without the columns that were there before.
+priv struct ReadTable { wanted: record.derive.Wanted, held: record.hour.Held, is_refused: bool }
 
 /// A table is read again only at an hour at which something in it has changed, and while somebody plays the hours ahead are read with it.
 ///
@@ -15,6 +16,8 @@ struct HourRows {
     frame: record.derive.Frame
     links: record.derive.Links
     priv read: Vec<ReadTable> = []
+    /// The order of keys in tables that changed since the previous hour.
+    priv orders: Vec<record.derive.Held> = []
     priv following: record.hour.Following = record.hour.Following.nothing()
     /// One log cursor per table asked together. Each checks its run, recording and table.
     priv reads: Vec<record.hour.LastReads> = []
@@ -25,7 +28,14 @@ fn HourRows.new() -> HourRows { HourRows { frame: record.derive.Frame.empty(0), 
 fn HourRows.go_to(mut rows: HourRows, at: record.file.RunHour) -> bool {
     let is_run = if rows.at is .Some(last) { last.run == at.run } else { false }
     let stay: Vec<ReadTable> = []
-    for own in rows.read { if is_run && own.held.holds(at.hour) { stay.push(own) } else { rows.frame.put(record.derive.Held.without(own.wanted.table, .Unavailable { reason: record.derive.NOT_SELECTED })) } }
+    rows.orders.clear()
+    for own in rows.read {
+        if is_run && own.held.holds(at.hour) {
+            stay.push(own)
+        } else if move rows.frame.take_order(own.wanted.table) is .Some(order) && is_run {
+            rows.orders.push(move order)
+        }
+    }
     rows.read = stay
     rows.frame.hour = at.hour
     rows.at = .Some(at)
@@ -44,9 +54,12 @@ fn missing_of(held: [record.derive.Wanted], wanted: [record.derive.Wanted]) -> V
 /// Brings the rows to an hour, with at least these columns. The answer: the hours in which nothing in them changes.
 fn HourRows.fill(mut rows: HourRows, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, reads: [record.derive.Reads]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } { rows.fill_wanted(on, kept, at, record.derive.gathered(reads)) }
 /// The same for whoever has it in a constant.
+///
+/// Several windows and cards ask one after the other, each for columns of its own, and what they ask for is put together. One that the recording lacks costs whoever asks for it the table, and nobody else:
+/// whoever asks for others gets it read with those alone.
 fn HourRows.fill_wanted(mut rows: HourRows, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, wanted: [record.derive.Wanted]) -> record.hour.Held needs { record.file.Reading, std.tasks.Tasks } {
     if rows.at != .Some(at) { let _ = rows.go_to(at) }
-    let there = [own.wanted for own in rows.read if own.held.holds(at.hour)]
+    let there = [own.wanted for own in rows.read if own.held.holds(at.hour) && !(own.is_refused && wanted.any({ one => one.table == own.wanted.table && one.mask != own.wanted.mask }))]
     let missing = missing_of(there, wanted)
     let wishes = [own.wish() for own in missing]
     let next: u64 = 0
@@ -56,8 +69,15 @@ fn HourRows.fill_wanted(mut rows: HourRows, on: record.file.Recording, kept: rec
         // A refused page or key block cannot satisfy a second question at the same hour.
         let lost_page = table.planes.standing is .Unreadable(damage) && damage.why is .Some(why) && !why.is_damage()
         let lost_keys = table.keys is .Err(why) && !why.is_damage()
-        let now = ReadTable { wanted: own, held: if lost_page || lost_keys { record.hour.Held.NEVER } else { table.planes.held } }
-        rows.frame.put(record.derive.held_with(on, own, move table))
+        let now = ReadTable { wanted: own, held: if lost_page || lost_keys { record.hour.Held.NEVER } else { table.planes.held }, is_refused: table.planes.standing.has_values() }
+        let previous = rows.orders.find_index({ order => order.table == own.table })
+        let order: Option<view record.derive.Held> = if previous is .Some(place) { rows.orders.get_view(place) } else { .None }
+        let built = record.derive.held_after(on, own, move table, order)
+        now.is_refused = now.is_refused && !built.stand.has_rows()
+        // What was there before did no harm, so the same question alone is refused as well.
+        if now.is_refused { for one in wanted { if one.table == own.table { now.wanted = one } } }
+        rows.frame.put(move built)
+        if previous is .Some(place) { let _ = try rows.orders.remove(place) }
         if rows.place_of(own.table) is .Some(place) { rows.read[place] = now } else { rows.read.push(now) }
         if own.table == .CountryLinks { rows.links = (try record.derive.Links.read(rows.frame)).ok() ?? record.derive.Links.of([]) }
     }
@@ -81,7 +101,7 @@ fn HourRows.note_samples(mut rows: HourRows, on: record.file.Recording, moment: 
     }
 }
 /// Whether all rows of the table are there for this hour, with these columns.
-fn HourRows.has_all(rows: HourRows, wanted: record.derive.Wanted) -> bool { if rows.place_of(wanted.table) is .Some(place) { wanted.mask & ~rows.read[place].wanted.mask == 0 && rows.at is .Some(at) && rows.read[place].held.holds(at.hour) } else { false } }
+fn HourRows.has_all(rows: HourRows, wanted: record.derive.Wanted) -> bool { if rows.place_of(wanted.table) is .Some(place) { wanted.mask & ~rows.read[place].wanted.mask == 0 && (!rows.read[place].is_refused || wanted.mask == 0 || wanted.mask == rows.read[place].wanted.mask) && rows.at is .Some(at) && rows.read[place].held.holds(at.hour) } else { false } }
 /// Takes in some rows of a table. If all of them were there, they are not any more.
 fn HourRows.put_part(mut rows: HourRows, move held: record.derive.Held) {
     if rows.place_of(held.table) is .Some(place) { let _ = try rows.read.remove(place) }

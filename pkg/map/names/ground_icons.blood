@@ -95,6 +95,7 @@ pub struct ResourceRules {
     priorities: map.counters.land.Priorities
     /// What the game's files say of buildings, some of which give resources.
     buildings: content.names.buildings.Buildings
+    building_rules: content.layers.reach.Catalogue
 }
 
 /// Whether the icon of a state is shown at a distance, and then whether with its words. None when it is not.
@@ -130,13 +131,13 @@ pub fn OccupationRules.token(rules: OccupationRules, modifier: ModifierId) -> st
 
 /// The number of a modifier. Why there is none is told in the words of the files that could not be read.
 fn OccupationRules.modifier(rules: OccupationRules, token: str) -> ModifierId fails { content.Refused } {
+    let _ = rules.definitions.find(token)?
     let (low, high) = (0u64, rules.tokens.len())
     while low < high {
         let middle = (low + high) / 2
         if rules.tokens[middle] < token { low = middle + 1 } else { high = middle }
     }
     if low < rules.tokens.len() && rules.tokens[low] == token { return ModifierId { at: low.to_u32() } }
-    let _ = rules.definitions.find(token)?
     fail content.Refused { why: "occupation map active definition $token is absent from the recorded content" }
 }
 
@@ -254,11 +255,13 @@ priv fn resources_or_why(basis: map.world.Basis, layers: content.layers.Layers, 
 }
 
 priv fn resource_rules(basis: map.world.Basis, layers: content.layers.Layers, mut notes: Vec<str>) -> ResourceRules needs { map.world.Loading } fails { content.Failure } {
+    // One that no file has today would be missing from the list without a word, so all of them have to be the campaign's.
+    if layers.name_doubts().differs(["common/resources"]) is .Some(why) { fail content.Failure.content(why) }
     let (resources, told) = content.names.resources.read(layers)?
     let own = map.base.sight.ResourceContent.of(resources, basis.rules)?
     let rules = ResourceRules {
         content: own, icons_cutoff: (basis.rules.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?.to_f64() / 100_000.0).to_f32(), text_cutoff: basis.rules.int32("NGraphics", "RESOURCE_MAP_ICON_TEXT_CUTOFF")?.to_f32()
-        priorities: map.counters.land.Priorities.read(basis.rules)?, buildings: if basis.names.buildings is .Some(buildings) { buildings.clone() } else { content.names.buildings.Buildings.default() }
+        priorities: map.counters.land.Priorities.read(basis.rules)?, building_rules: basis.building_rules.clone(), buildings: if basis.names.buildings is .Some(buildings) { buildings.clone() } else { content.names.buildings.Buildings.default() }
     }
     for line in told { notes.push(line.text.clone()) }
     rules

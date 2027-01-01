@@ -34,11 +34,13 @@ struct Brush {
 }
 
 /// Paints a window. One that is refused leaves nothing in the batch.
-pub fn draw(layout: map.gui.files.Layout, origin: [i32; 2], art: Art, mut batch: Batch) needs { sys.maths.C } fails { Lacking } {
+/// While its hour is being read, draw only the background named by the window itself.
+pub fn draw(layout: map.gui.files.Layout, origin: [i32; 2], art: Art, mut batch: Batch, frame: Option<map.gui.files.Spot> = .None) needs { sys.maths.C } fails { Lacking } {
     let mark = batch.mark()
     let order = map.gui.files.PaintOrder.new()
     while layout.next_painted(mut order) is .Some(at) {
         let part = layout.parts[at]
+        if frame is .Some(root) && (part.path.window != root.window || part.background != .Some(root.at)) { continue }
         batch.at_part(part.path)
         emit(layout, part, origin, art, mut batch) catch { Lacking { path, kind, detail } => {
             batch.back_to(mark)

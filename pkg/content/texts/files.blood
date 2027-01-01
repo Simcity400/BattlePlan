@@ -324,7 +324,7 @@ priv fn recovered(layers: content.layers.Layers, file: content.layers.NameSource
 /// Put the original keys of an unavailable file through the same join as those of
 /// a readable one. Only after the last replacement do we know which keys to omit.
 priv fn remaining(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } {
-    let content.layers.NameSources { files, missing } = layers.name_sources(.Texts)
+    let content.layers.NameSources { files, missing, .. } = layers.name_sources(.Texts)
     // Only a later replacement counts whatever a layer had that nobody saw and that is gone.
     if missing is .Some((above, _)) { files.retain { file => file.layer > above && in_replace(file.path) } }
     files.sort_by { a, b => in_replace(a.path).cmp(in_replace(b.path)).then(a.layer.cmp(b.layer)).then(std.slice.cmp(a.path, b.path)) }

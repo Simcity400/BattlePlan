@@ -24,7 +24,7 @@ priv fn last_hour(history: History) -> Moment {
 test "a view that is older than its history refuses, and is right again with its next hour" {
     let (file, commits, at) = provide { std.sys.Host } { half()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
-        let beyond: u64 = 0
+        let (beyond, broken): (u64, u64) = (0, 0)
         for step in [1u64, 3, 10, 40] {
             let unpacker = record.file.Unpacker.open()
             defer unpacker.close()
@@ -50,6 +50,27 @@ test "a view that is older than its history refuses, and is right again with its
                 beyond += 1
             }
             let followed = history.follow(on)
+            // Somebody who waits ends it, wherever it is. Then there is nothing in it, and who does it again goes on from there, however often he is ended too.
+            for most in [0u64, 1, 2, 3, 5, 9, 1_000_000] {
+                let asked = std.sync.Atomic.new(0u64)
+                let begun = FollowBegun.nothing()
+                let left = history.follow_if(on, mut begun, { _ => true }, { => asked.fetch_add(1, .Relaxed) >= most })
+                let times = std.sync.Atomic.into_inner(move asked)
+                assert left.was_left == (times > most) && !left.is_put_off
+                let again: u64 = 0
+                while left.was_left && most > 0 {
+                    let more = std.sync.Atomic.new(0u64)
+                    left = history.follow_if(on, mut begun, { _ => true }, { => more.fetch_add(1, .Relaxed) >= most })
+                    let _ = std.sync.Atomic.into_inner(move more)
+                    again += 1
+                    assert again < 10_000
+                }
+                broken += again
+                if most == 0 { continue }
+                assert left.epochs == followed.epochs && left.keys == followed.keys && left.joints == followed.joints && left.look_hours == followed.look_hours && left.chapters.len() == followed.chapters.len()
+                // What was put together in pieces is what goes on below.
+                if most == 1 { followed = left }
+            }
             // Nothing of it is taken in yet: the pictures go on.
             assert shown.differences(history, on, chosen, mut cells).is_empty()
             assert history.take(followed)
@@ -70,7 +91,7 @@ test "a view that is older than its history refuses, and is right again with its
             differ(shown.look(history), next.look(history), chosen, mut differs)
             assert differs.is_empty()
         }
-        assert beyond > 0
+        assert beyond > 0 && broken > 0
     }
 }
 

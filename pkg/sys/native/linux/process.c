@@ -13,7 +13,6 @@
 
 int32_t sys_thread_level(void) { return 0; }
 uint32_t sys_thread_set_level(int32_t level) { (void)level; return 0; }
-int32_t sys_process_give_way(int32_t yes) { (void)yes; return 0; }
 void sys_process_raise_drivers(int32_t level) { (void)level; }
 
 uint64_t sys_process_processors(void) {
@@ -115,6 +114,19 @@ int32_t sys_memory_fits_in(const char *meminfo, uint64_t bytes) {
 int32_t sys_memory_fits(uint64_t bytes) {
     char meminfo[8192];
     return !read_all("/proc/meminfo", meminfo, sizeof meminfo) || sys_memory_fits_in(meminfo, bytes);
+}
+
+int32_t sys_memory_has_room(uint64_t bytes) {
+    enum { SMALL = 2 << 20 };
+    static _Atomic uint64_t had_room;
+    if (bytes > SMALL) return sys_memory_fits(4 * bytes + (64 << 20));
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC_COARSE, &time)) return 1;
+    uint64_t now = (uint64_t)time.tv_sec * 64 + (uint64_t)time.tv_nsec / 15625000;
+    if (had_room == now) return 1;
+    if (!sys_memory_fits(4 * SMALL + (64 << 20))) return 0;
+    had_room = now;
+    return 1;
 }
 
 static uint64_t clock_ns(clockid_t clock) {

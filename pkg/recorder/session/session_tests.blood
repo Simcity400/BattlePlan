@@ -410,6 +410,37 @@ test "the campaign in progress is the loaded one, unless nobody could read it an
     assert in_progress(.Some("a"), .Some(true), .Some("b")) == .Some("a") && in_progress(.Some("a"), .Some(false), .None) == .Some("a")
 }
 
+/// A file that can't be read so many times.
+priv layer Busy(left: std.sync.Atomic<u64>): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if left.load(.Acquire) > 0 {
+            let _ = left.fetch_sub(1, .AcqRel)
+            fail std.sys.io(.Denied, path)
+        }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+test "a status that can not be read for a moment does not decide which campaign is saved" {
+    provide { std.sys.MemFs } {
+        let (loaded, written) = ("0123abcd-0123-4567-89ab-0123456789ab", "fedcba98-0123-4567-89ab-0123456789ab")
+        std.sys.Fs.make_dir_all("session")?
+        std.sys.Fs.write(path_in("session", "status.json"), std.bytes.of_str("{\"campaign\":\"$written\"}"))?
+        for misses in 0..4u64 {
+            let left = std.sync.Atomic<u64>.new(misses)
+            let known = Known { started: true, was_asked: false, last_load: .None, leaving: .None, status: .None }
+            provide { Busy(left) } {
+                let last = known.read("session")
+                assert last.is_some() == (misses == 0)
+                known.read_again("session", mut last)
+                let current = known.in_progress_at_end("session", mut last, .Some(loaded.clone()), .Some(false))
+                // Another campaign was written than the one that was loaded when somebody chose Stop: neither is the one that they mean.
+                assert current.is_some() == (misses == 3) && last.is_some() == (misses < 3) && known.status.is_some() == (misses < 3)
+            }
+        }
+    }
+}
+
 test "at the end only what was asked for is saved, or everything when campaigns save by themselves" {
     assert saved_at_end("a", .Some("b"), true, false, false) && !saved_at_end("a", .Some("b"), false, true, false)
     assert saved_at_end("a", .Some("a"), false, true, false) && !saved_at_end("a", .Some("a"), false, false, false)

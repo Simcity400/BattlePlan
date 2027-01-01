@@ -21,7 +21,12 @@ pub fn LiveMap.led_by(own: LiveMap) -> Option<(map.layers.run.MapOptions, map.la
     .Some((options.to_owned(), map.layers.run.Heights { height, target: .None }))
 }
 /// An hour that the leading map has asked for gets a part for this one. Any other job stays as it is.
-pub fn LiveMap.asks_along(mut own: LiveMap, seat: u64, given: map.view.MapGiven, source: map.view.Source, mut job: MapJob) { if job.what is .NextHour(_) { job.along(mut own.view_[0], seat, given, source) } }
+pub fn LiveMap.asks_along(mut own: LiveMap, seat: u64, given: map.view.MapGiven, source: map.view.Source, mut job: MapJob) {
+    if job.what is .NextHour(_) {
+        job.along(mut own.view_[0], seat, given, source)
+        own.include_input(seat, given, mut job)
+    }
+}
 priv fn MapJob.along(mut job: MapJob, mut view_: map.view.View, seat: u64, given: map.view.MapGiven, source: map.view.Source) {
     let what = std.mem.replace(mut job.what, .Cursors)
     match move what {

@@ -6,6 +6,8 @@ Moving a time label ahead of the picture makes a fast drag look smooth. It also 
 
 Read the input when there is room for the next picture. Use its hour for the picture, the marks the pointer can hit and the values behind them. An export preview has the same rule. Show a missing reading or a wait as such. Never give an old picture a new date.
 
+While a hand pulls the timeline the map shows less than it has: the ground of the hour under the hand, with the names of its countries and towns, and no units, orders or other marks. The ground costs a seventh of the whole hour, so the map follows the hand. Everything else comes when the hand rests for a tenth of a second or has let go, all of it together, and stays; the hour on which it lets go is shown by its ground first too. Nothing of an earlier hour is drawn on the new ground or can be hit there. The memory isn't filled meanwhile. A single jump and a campaign that plays always show the whole hour.
+
 Reuse work whose inputs still match. A camera move changes the place of the labels even at the same hour. A country change can alter visibility with the same camera. Check both when deciding what to draw again.
 
 Choose work by the processors the process can use. Check a release build on integrated graphics and with four threads. Also report what four times the measured CPU time would cost. That estimate leaves out changes in contention and memory traffic.

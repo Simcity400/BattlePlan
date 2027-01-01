@@ -13,11 +13,11 @@ test "the maximum follows the first missing research but the level describes eve
     }
     let known: std.BTreeSet<str> = std.BTreeSet.new()
     let early = limits_of(texts, upgrade, .Ok(known.clone()), true)?
-    assert early.maximum == 1 && early.blocked == ["      research Early"]
+    assert early.maximum == 1 && early.blocked == ["no      research Early"]
     assert early.lines == ["no from 2", "      research Early", "no from 5", "      research Late"]
     let _ = known.insert("first")
     let mid = limits_of(texts, upgrade, .Ok(known.clone()), true)?
-    assert mid.maximum == 4 && mid.blocked == ["      research Late"] && mid.lines[0] == "yes from 2"
+    assert mid.maximum == 4 && mid.blocked == ["no      research Late"] && mid.lines[0] == "yes from 2"
     assert limits_of(texts, upgrade, .Ok(known.clone()), false)?.maximum == 8
     let _ = known.insert("later")
     assert limits_of(texts, upgrade, .Ok(known), true)?.maximum == 8

@@ -63,12 +63,12 @@ static int flush_contents(const char *path) {
     return answer;
 }
 
-static uint64_t rename_in_folders(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length, unsigned flags, int flushes) {
+static uint64_t rename_in_folders(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length, unsigned flags, int flushes, int waits) {
     char *source = text_of(from, from_length), *target = source ? text_of(to, to_length) : NULL;
     int to_folder = target ? open_folder_of(target) : -1, from_folder = to_folder >= 0 ? open_folder_of(source) : -1;
     uint64_t answer = 0;
     if (from_folder < 0 || (flushes && flush_contents(source) != 0) || renameat2(AT_FDCWD, source, AT_FDCWD, target, flags) != 0) answer = (uint64_t)errno;
-    else if (fsync(to_folder) != 0 || fsync(from_folder) != 0) answer = NOT_CONFIRMED | (uint64_t)errno;
+    else if (waits && (fsync(to_folder) != 0 || fsync(from_folder) != 0)) answer = NOT_CONFIRMED | (uint64_t)errno;
     if (to_folder >= 0) close(to_folder);
     if (from_folder >= 0) close(from_folder);
     free(source);
@@ -76,8 +76,9 @@ static uint64_t rename_in_folders(const uint8_t *from, size_t from_length, const
     return answer;
 }
 
-uint64_t sys_place_replace(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, 0, 1); }
-uint64_t sys_place_exchange(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, RENAME_EXCHANGE, 1); }
+uint64_t sys_place_replace(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, 0, 1, 1); }
+uint64_t sys_place_replace_in_turn(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, 0, 1, 0); }
+uint64_t sys_place_exchange(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, RENAME_EXCHANGE, 1, 1); }
 
 int32_t sys_place_no_writers(const uint8_t *path, size_t length) {
     char *name = text_of(path, length);
@@ -89,7 +90,7 @@ int32_t sys_place_no_writers(const uint8_t *path, size_t length) {
     return quiet;
 }
 
-uint64_t sys_place_rename_new(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, RENAME_NOREPLACE, 0); }
+uint64_t sys_place_rename_new(const uint8_t *from, size_t from_length, const uint8_t *to, size_t to_length) { return rename_in_folders(from, from_length, to, to_length, RENAME_NOREPLACE, 0, 1); }
 
 uint64_t sys_place_sync(const uint8_t *path, size_t length) {
     char *target = text_of(path, length);

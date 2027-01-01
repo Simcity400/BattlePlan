@@ -339,6 +339,7 @@ fn State.look_at(mut s: State, regions: [map.windows.host.Region], over: Option<
     }
     if !s.is_committing && which is .Some(at) && at < regions.len() { wanted = regions[at].preview.clone() }
     if wanted == s.preview { return false }
+    if s.kind is .Division && s.preview is .Some(left) && map.windows.division.after_trial(left) is .Some(stays) { s.seen.sub_view = .Some(stays) }
     s.preview = wanted
     s.change()
     true

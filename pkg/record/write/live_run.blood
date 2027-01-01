@@ -60,11 +60,55 @@ fn LiveRun.take(mut run: LiveRun, hour: i32, row: u32, state: record.file.State,
     run.changes += 1
 }
 
+/// The same for all changes of an hour in a column of numbers, whose rows rise. No states mean that all of them are values.
+fn LiveRun.take_all(mut run: LiveRun, hour: i32, rows: [u32], states: [record.file.State], steps: [i64]) {
+    if rows.is_empty() { return }
+    run.take(hour, rows[0], if states.is_empty() { .Value } else { states[0] }, steps[0])
+    let from = run.packed.len()
+    let most = from + (rows.len() - 1) * MOST_OF_A_CHANGE
+    if run.packed.cap() < most { run.grow(most) }
+    run.packed.resize_u8(most, 0)
+    let out = run.packed.slice_mut(from, most)
+    let (at, last, far) = (0u64, rows[0], 0u32)
+    for i in 1..rows.len() {
+        let row = rows[i]
+        assert row > last
+        let place = (row - last).to_u64() << 1
+        last = row
+        while place >= 0x80 {
+            out[at] = place.to_u8() | 0x80
+            at += 1
+            place >>= 7
+        }
+        out[at] = place.to_u8()
+        at += 1
+        let step = steps[i]
+        let left = record.codec.zigzag(step)
+        if left > std.u32.MAX.to_u64() - 2 && (step <= FAR.to_i64() || step > std.i32.MAX.to_i64()) { far += 1 }
+        while left >= 0x80 {
+            out[at] = left.to_u8() | 0x80
+            at += 1
+            left >>= 7
+        }
+        out[at] = left.to_u8()
+        at += 1
+    }
+    run.packed.truncate(from + at)
+    run.row = last
+    run.far += far
+    if !states.is_empty() || !run.states.is_empty() {
+        if run.states.is_empty() { run.states = Vec.filled(run.changes.to_u64(), record.file.State.Value) }
+        for i in 1..rows.len() { run.states.push(if states.is_empty() { .Value } else { states[i] }) }
+    }
+    run.changes += (rows.len() - 1).to_u32()
+}
+
 /// The most bytes that a change is packed into.
 priv const MOST_OF_A_CHANGE: u64 = 20
 /// Room for a quarter more, not for as much again: long runs of many columns wait for a commit at the same time.
-priv fn LiveRun.make_room(mut run: LiveRun) {
-    let longer: Vec<u8> = Vec.with_capacity(run.packed.len() + run.packed.len() / 4 + MOST_OF_A_CHANGE)
+priv fn LiveRun.make_room(mut run: LiveRun) { run.grow(run.packed.len() + run.packed.len() / 4 + MOST_OF_A_CHANGE) }
+priv fn LiveRun.grow(mut run: LiveRun, room: u64) {
+    let longer: Vec<u8> = Vec.with_capacity(room)
     longer.push_bytes(run.packed)
     run.packed = longer
 }

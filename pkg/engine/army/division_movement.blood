@@ -279,7 +279,7 @@ priv fn strategic_inputs(game_state: u64, seed: DivisionSeed, mut redeployments:
     let place = seed.location ?? 0
     let stands = redeployments.places.lookup(place)
     let state = stands ?? (try state_of(seed.location)).ok()
-    if stands.is_none() { redeployments.places.insert(place, state) }
+    if stands.is_none() { redeployments.keep_place(place, state) }
     Army.strategic_redeployment_inputs_with(game_state, owner_raw, owner, seed.roster_owner, mut redeployments) { if state is .Some(found) { .Ok(found) } else { .Err(engine.memory.Refused { why: "strategic action operand unreadable" }) } }?
 }
 /// The country that pays for a division: the one it was lent to, or its own.

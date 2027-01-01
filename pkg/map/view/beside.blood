@@ -99,6 +99,7 @@ priv fn HourSlot.take_led(mut slot: HourSlot, mut lane: NextLane, source: Source
     for one in move come {
         let own = one
         if own.at == .Some(now) && own.options == ask.options && own.slot.layers.are_made_with(source.held.history, ask.world) {
+            slot.prepared = std.mem.replace(mut own.slot.prepared, HourAnswers {})
             for layer in slot.layers.take_over(mut own.slot.layers, scene_of(slot.pair, source, ask, ask.later)) { slot.adds_waited(layer) }
         }
         own.at = .None
@@ -114,7 +115,7 @@ fn HourSlot.adds_waited(mut slot: HourSlot, layer: map.layers.run.Layer) {
 }
 
 /// The same hour for the views that are led, of the columns that were read for it. `NextHour.work` calls it behind the leading view's own layers. One that can't get its columns has no part (`LedHour.at`): it is late alone, and holds nobody up.
-fn NextHour.work_beside(mut next: NextHour, source: Source, given: MapGiven, campaign: Option<script.triggers.Given>) needs { SlotWork } {
+fn NextHour.work_beside(mut next: NextHour, source: Source, given: MapGiven, campaign: Option<script.triggers.Given>, read: (u64, HourSlot, u64) -> HourAnswers) needs { SlotWork } {
     if next.led.is_empty() { return }
     let limits = limits_in(given.world, source.held)
     let lenders: Vec<Lender> = [Lender { layers: std.mem.replace(mut next.slot.layers, map.layers.run.Layers.nothing()), ground: .Some(next.ground) }]
@@ -125,10 +126,12 @@ fn NextHour.work_beside(mut next: NextHour, source: Source, given: MapGiven, cam
         own.ground = own.slot.ground_beside(own.ground)
         next.slot.hand_on(mut own.slot)
         let ask = HourAsk { options: own.options, camera: own.camera, ground: own.ground, world: given.world, own: .Some(own.own), campaign, raid_offers: .Some(own.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, fills: next.fills }
+        let started = std.perf.now_ns()
         let is_made = own.slot.go_ahead(source, next.at, ask, limits, own.without, own.lacks_own, next.is_awaited())
         if is_made {
             own.slot.borrow_all(source, ask)
             own.slot.build_ahead(source, ask, next.is_awaited())
+            own.slot.prepared = read(own.number, own.slot, std.perf.now_ns().saturating_sub(started))
             own.slot.give_all_back()
         }
         next.is_read_beside = next.is_read_beside || own.slot.was_read

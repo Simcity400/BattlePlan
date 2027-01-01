@@ -47,6 +47,31 @@ pub fn Banked.including<K: Copy + Ord + Clone>(before: Banked<K>, keys: [K], cou
     Banked { width: before.width, keys: next_keys, counts: next_counts, uncounted, missed: before.missed }
 }
 
+/// The same counts by the keys of another recording, whose mods can give a country another number. `other`: no two keys become one. What has no key there stays behind, or it would count for something else. How many with a count did, stands beside them.
+pub fn Banked.renumbered<K: Copy + Ord + Clone>(before: Banked<K>, other: (K) -> Option<K>) -> (Banked<K>, u64) {
+    let (keys, counts, left): (Vec<K>, Vec<i64>, u64) = ([], [], 0)
+    for at in 0..before.keys.len() {
+        let .Some(key) = other(before.keys[at]) else {
+            for count in 0..before.width { if before.counts[at * before.width + count] != 0 { left += 1; break } }
+            continue
+        }
+        keys.push(key)
+        for count in 0..before.width { counts.push(before.counts[at * before.width + count]) }
+    }
+    let nothing: Banked<K> = Banked.nothing(before.width)
+    let banked = nothing.including(keys, counts)
+    banked.uncounted = before.uncounted.clone()
+    banked.missed = before.missed
+    (banked, left)
+}
+
+/// What the numbers of one recording are in the one that goes on from it: of countries, and of the words of the game's files. What isn't there nobody can find again.
+/// `spelled`: the words by their numbers there.
+pub struct Numbers { pub countries: Map<u32, u32>, pub words: Map<u32, u32>, pub spelled: Map<u32, str> }
+pub fn Numbers.nothing() -> Numbers { Numbers { countries: Map.new(), words: Map.new(), spelled: Map.new() } }
+pub fn Numbers.country(numbers: Numbers, country: u32) -> Option<u32> { numbers.countries.get_cloned(country) }
+pub fn Numbers.word(numbers: Numbers, word: u32) -> Option<u32> { numbers.words.get_cloned(word) }
+
 priv fn Banked.place<K: Copy + Ord + Eq>(banked: Banked<K>, key: K) -> Option<u64> {
     let at = banked.keys.view_of().partition_point({ held => held < key })
     if at < banked.keys.len() && banked.keys[at] == key { .Some(at * banked.width) } else { .None }

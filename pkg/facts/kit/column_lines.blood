@@ -90,7 +90,7 @@ priv fn darkness(lines: ColumnLines, own: Stand, holders: Stand) -> Option<value
 }
 /// Missing tables have the same meaning here as in single-hour reads and sweeps.
 priv fn stand_in(container: record.file.Container, run: record.file.RunDirectory, wanted: Wanted, hour: i32) -> Stand {
-    let .Some(directory) = run.table(.Recorded(wanted.table)) else { return stand_without(container, wanted.table) }
+    let .Some(directory) = run.table(.Recorded(wanted.table)) else { return stand_without(run, wanted.table) }
     let stand = stand_of(directory.standing_at(hour))
     if stand.has_rows() && is_strange(directory, wanted) { .Unavailable } else { stand }
 }

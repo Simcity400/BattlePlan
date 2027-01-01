@@ -12,8 +12,62 @@ fn App.map_focus(a: App, key: draw.marks.Key) -> Option<settings.app.Surface> {
 /// What the widget with the map shows: the map, or where it is, or why there is none.
 fn App.map_body(a: App) -> value.body.Body {
     let .Some(place) = a.state.map_place() else { return .Waiting }
-    if !(place is .Widget(_)) { return elsewhere_body(place) }
+    let .Widget(id) = place else { return elsewhere_body(place) }
+    a.own_map_body(id)
+}
+/// The same of any widget with a map of the shown campaign, each at its own time.
+fn App.own_map_body(a: App, id: settings.pages.PlacementId) -> value.body.Body {
+    if a.unrecorded_in(id) is .Some(own) { return unrecorded_body(own) }
     a.map_state_body()
+}
+/// Why the campaign of that widget has nothing at the widget's own time: the clock's, or the one that it is pinned to. Its map has no place then either, or it would lie over the words.
+fn App.unrecorded_in(a: App, id: settings.pages.PlacementId) -> Option<settings.campaigns.Unrecorded> {
+    let other = a.state.other_campaign(id)
+    let branch = if other is .Some(role) { a.state.campaigns().shown_in(role)?.branch } else { a.state.campaigns().shown()?.branch }
+    let pinned: Option<i32> = if a.state.pages().placement(id) is .Some(own) { stands_at(own.time, branch.extent.last) } else { .None }
+    let hour = if pinned is .Some(own) { own } else if other is .Some(role) { a.state.compare()?.hour(role, (a.state.map_sample()?).position)? } else { (a.state.map_sample()?).hour() }
+    let own = branch.unrecorded(hour)?
+    if pinned is .None && own is .Gap(gap) && a.passes_gap(other, gap) { .None } else { .Some(own) }
+}
+/// The same for the shown campaign at the clock, on the map's own page and in its own window.
+fn App.unrecorded_shown(a: App) -> Option<settings.campaigns.Unrecorded> {
+    let own = a.state.map_unrecorded()?
+    if own is .Gap(gap) && a.passes_gap(.None, gap) { .None } else { .Some(own) }
+}
+/// Where a map stands while the clock passes a gap: at the hour from which it came into it. Asked for an hour in the gap it would lose its countries.
+fn held_over(sample: game.time.Sample, lack: Option<settings.campaigns.Unrecorded>, back: bool = false) -> game.time.Sample { if lack is .Some(own) { game.time.Sample { position: own.nearest(sample.hour(), back).to_f64(), playing: false, ..sample } } else { sample } }
+/// Whether the clock is over this gap sooner than words would take to come up: then the last picture stays, or it would flash. A play is reckoned by its speed; a hand that pulls counts from where it came into the gap, for nobody knows where it goes.
+priv fn App.passes_gap(a: App, role: Option<settings.campaigns.Role>, gap: game.time.Extent) -> bool {
+    let words = a.dress.styles.view().chrome.empty_rise_ms.to_f64() / 1000.0
+    if a.is_scrub_moving() { return if a.own.maps.gaps_met.find_index({ met => met.is_of(role, gap) }) is .Some(at) { a.clock.now - a.own.maps.gaps_met[at].since <= words } else { true } }
+    a.state.sample() is .Some(sample) && sample.playing && plays_over(gap, sample.hours_per_second, words)
+}
+fn plays_over(gap: game.time.Extent, speed: f64, words: f64) -> bool { (gap.last.to_i64() - gap.first.to_i64() + 1).to_f64() <= speed * words }
+/// Whether the clock came from behind into the gap in which it is, as only a hand goes.
+fn App.comes_back(a: App, role: Option<settings.campaigns.Role>) -> bool { a.own.maps.gaps_met.any({ met => met.role == role && met.back }) }
+/// A gap in which the clock is, of the shown campaign or of another one, since when, and whether it came from behind.
+@derive(Copy)
+struct GapMet { role: Option<settings.campaigns.Role>, gap: game.time.Extent, since: f64, back: bool }
+fn GapMet.is_of(met: GapMet, role: Option<settings.campaigns.Role>, gap: game.time.Extent) -> bool { met.role == role && met.gap == gap }
+/// Before anybody asks what a map shows in this turn.
+fn App.meet_gaps(mut a: App) {
+    let met: Vec<GapMet> = []
+    let at = if a.state.map_sample() is .Some(sample) { sample.position } else { 0.0 }
+    let back = at < a.own.maps.clock_was
+    a.own.maps.clock_was = at
+    if a.state.map_unrecorded() is .Some(.Gap(gap)) { met.push(GapMet { role: .None, gap, since: a.clock.now, back }) }
+    for id in a.state.maps_of_others() {
+        let (.Some(role), .Some(compare), .Some(sample)) = (a.state.other_campaign(id), a.state.compare(), a.state.map_sample()) else { continue }
+        if compare.place(role, sample.position) is .Gap(gap) && !met.any({ one => one.is_of(.Some(role), gap) }) { met.push(GapMet { role: .Some(role), gap, since: a.clock.now, back }) }
+    }
+    for one in mut met { for before in a.own.maps.gaps_met { if before.is_of(one.role, one.gap) { one = before } } }
+    a.own.maps.gaps_met = met
+}
+fn unrecorded_body(own: settings.campaigns.Unrecorded) -> value.body.Body {
+    match own {
+        .Outside(hours) => .OutsideRecording { covers: .Some(value.body.Span { first: hours.first, last: hours.last }) }
+        .Gap(gap) => .NotRecorded { reason: .None, span: .Some(value.body.Span { first: gap.first, last: gap.last }) }
+    }
 }
 /// The map, or why there is none.
 fn App.map_state_body(a: App) -> value.body.Body {

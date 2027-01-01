@@ -40,7 +40,6 @@ ENGAGEMENTS = {"147d030", "147f390", "16b4740", "11dcfb0", "c0e940", "c0c660"}
 
 GAINS = {"104c825", "104c82c"}
 GAIN = "what a track gains, for the daily hook of its status to tell"
-FOLDERS = 10 << 56
 
 
 def is_nonsense(key):
@@ -54,7 +53,9 @@ def covers(a, b):
 
 
 def allowed(name, a, b, one, calls, whose, folders):
-    """The rule by which ours may differ, or None. No rule lets ours touch fewer rows than today's app does."""
+    """The rule by which ours may differ, or None. Ours touches fewer rows than today's app only where the reader compares what the hook would tell of."""
+    if name == "AirBases" and "cc0d40" in calls and covers(b, a):
+        return "how much room a country has at a base, which pkg/collector/air/bases compares itself"
     if name in ("PoliticsStructure", "Popularities") and a == ["0"] and b:
         named = one.get("CountryStability", []) + whose
         if "every" in named or "-" in named:
@@ -177,7 +178,7 @@ def judge(theirs, ours, ahead):
     may tell more of them than the other, the numbers differ by `ahead` for good."""
     whose = [line.split()[1] for line in ours if line.startswith("whose ")]
     shares = {line.split()[1] for line in ours if line.startswith("whose ") and line.endswith(" shares")}
-    folders = {str(int(line.split()[1]) | FOLDERS) for line in ours if line.startswith("grants ")}
+    folders = {folder for line in ours if line.startswith("grants ") for folder in line.split()[2:]}
     for line in ours:
         if line.startswith("unnamed "):
             yield f"{line.split()[1]} is touched by a family that its MARKS line doesn't name", f"unnamed-{line.split()[1]}", "stale without that family", None
@@ -191,7 +192,7 @@ def judge(theirs, ours, ahead):
         if a != b:
             yield f"{name}: Rust {' '.join(a) or 'nothing'}, ours {' '.join(b) or 'nothing'}", name, "every" if b == ["every"] else "more" if covers(a, b) else "missing", allowed(name, a, b, one, calls, whose, folders)
     if two.get("Doctrines") != ["every"] and not folders <= set(two.get("Doctrines", [])):
-        yield "the daily hook of a doctrine status doesn't tell that its folders are new", "Doctrines daily", "missing", None
+        yield "the daily hook of a doctrine status doesn't tell that what its folders gain is new", "Doctrines daily", "missing", None
     if two.get("Popularities") != ["every"] and not shares <= set(two.get("Popularities", [])):
         yield f"the daily update of politics doesn't tell that the shares of {' '.join(sorted(shares))} are new", "Popularities shares", "missing", None
     a, b = ([line for line in lines if not line.startswith("touched ")] for lines in (theirs, ours))

@@ -170,3 +170,34 @@ test "ModelTotals.handed_on compacts design and word pools with no duplicates or
     let .Some(site) = totals.kept_look([11u32], 2u8, (3u64 << 32) | 7) else { assert false; return }
     assert line.domain == .Some(.Land) && site.domain == .Some(.Air)
 }
+
+test "over a save a type is known by its word and a design by its number, and what can't be told apart stays behind" {
+    // A mod has put a country and a word before the others, and the second word is gone.
+    let numbers = facts.kit.Numbers.nothing()
+    numbers.spelled.insert(SHIP, "gun")
+    numbers.countries.insert(11, 12)
+    numbers.words.insert(GUN, SHIP)
+    let nothing: facts.kit.Banked<(u32, u32)> = facts.kit.Banked.nothing(PRODUCED_COUNTS)
+    let one: [i64; 8] = [5, 0, 4, 0, 50, 0, 40, 0]
+    let counts: Vec<i64> = []
+    let keys: Vec<(u32, u32)> = [(11, GUN), (11, SHIP), (11, design_part(3u64 << 32)), (11, EVERY_TYPE), (13, GUN)]
+    for _ in keys { for count in one { counts.push(count) } }
+    let builders: Map<str, u8> = Map.new()
+    let (there, left) = provide { facts.kit.Plain(.Ok(12)) } { ProducedTotals { made: nothing.including(keys, counts), builders }.over_save(numbers, .None) }
+    assert there.made.keys() == [(12u32, SHIP), (12, design_part(3u64 << 32)), (12, EVERY_TYPE)] && left == 2 && there.made.before((12, SHIP), 4) == 50
+    // Nothing names the type behind the save, and its builder is known all the same.
+    assert there.builders.contains("gun")
+    let types: facts.kit.Banked<(u32, u32)> = facts.kit.Banked.nothing(TYPE_COUNTS)
+    let words: Map<u32, str> = Map.new()
+    words.insert(GUN, "gun")
+    words.insert(SHIP, "ship")
+    let (typed, behind) = ProducedTypeTotals { made: types.including([(11, GUN), (11, SHIP)], [5, 0, 4, 0, 50, 6, 0, 6, 0, 60]), words }.over_save(numbers)
+    assert typed.made.keys() == [(12u32, SHIP)] && behind == 1 && typed.words.len() == 1 && typed.words.get_cloned(SHIP) == .Some("gun")
+    let looks: Vec<KeptModelLook> = [KeptModelLook { country: 11, kind: 1, variant: 9, design: 0, token: SHIP, type_word: 1, domain: .None }, KeptModelLook { country: 13, kind: 1, variant: 9, design: 0, token: GUN, type_word: 0, domain: .None }]
+    let designs: facts.kit.Banked<(u32, u64, u8)> = facts.kit.Banked.nothing(4)
+    let models = ModelTotals { designs: designs.including([(11, 9, 0), (13, 9, 0)], [7, 0, 70, 0, 8, 0, 80, 0]), reasons: [((11, 9, 0), 3), ((13, 9, 0), 3)], looks, kept_designs: [[1]], kept_words: ["ship"], ..ModelTotals.nothing() }
+    let (made, lacking) = models.over_save(numbers)
+    assert made.designs.keys() == [(12u32, 9u64, 0u8)] && made.designs.before((12, 9, 0), 2) == 70 && lacking == 1 && made.reasons == [((12u32, 9u64, 0u8), 3u8)]
+    // The number of its type is nobody's there, but its word came along.
+    assert made.looks.len() == 1 && made.looks[0].country == 12 && made.looks[0].token == 0 && made.kept_word(made.looks[0]) == .Some("ship")
+}

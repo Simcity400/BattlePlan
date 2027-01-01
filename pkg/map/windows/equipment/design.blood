@@ -16,7 +16,7 @@ struct Stats { lanes: Option<[Option<i64>; 10]>, gap: str, others: Vec<Option<i6
 priv const WITHHELD: str = "Not recorded: this stat was withheld or not recorded for this design at this hour."
 fn Stats.lane(stats: Stats, lane: u64) -> Option<i64> { if stats.lanes is .Some(own) { own[lane] } else { .None } }
 fn Stats.other(stats: Stats, index: u64) -> Option<i64> { if index < stats.others.len() { stats.others[index] } else { .None } }
-/// What of a design has to stand beside it to mark what a tried module changes.
+/// What the original design has to hold beside a changed or tried one, to mark what rises and falls.
 struct Compared { stats: Stats, figures: Option<Figures>, manpower: Option<i32> }
 @derive(Eq)
 struct ResourceNeed { key: Option<str>, token: u32, amount: i64 }
@@ -79,6 +79,7 @@ struct Design {
     /// Prices start from the selected copy. The persisted edit is still relative to the recording.
     paid: Edit = Edit.default()
     tried: Option<Tried>
+    tries_level: bool = false
     compared: Vec<Compared>
     /// The company that is no change.
     unchanged_team: Option<u64>
@@ -98,6 +99,9 @@ struct Step {
     down: Option<map.windows.host.Press>
     up: Result<map.windows.host.Press, str>
     tank: Option<UpgradeHints> = .None
+    /// The states with one level less and one more, for while the pointer rests on their buttons.
+    tries: [Option<str>; 2] = [.None, .None]
+    is_changed: bool = false
 }
 
 /// Things that were worked out once and serve every change of the design.
@@ -161,23 +165,8 @@ priv fn line_above(database: content.names.equipment.Database, at: u64) -> Vec<u
     }
     out
 }
-/// A saved design has its own values, but recreating them consults the equipment it inherits
-/// from. A module's category also decides which sub-unit takes even an unedited design.
-fn Site.equipment_for(site: Site, at: u64) fails { content.Refused } {
-    let proof: view content.layers.reach.Catalogue = site.given.files.withheld
-    if proof.is_clear() { return }
-    for own in line_above(site.database, at) { proof.key(std.text.from_utf8_lossy(site.database.equipment[own].name))? }
-}
-priv fn Site.recorded_inputs(site: Site, ask: UnitAsk) fails { content.Refused } {
-    let proof: view content.layers.reach.Catalogue = site.given.files.withheld
-    if proof.is_clear() { return }
-    proof.key(site.hour.key)?
-    site.equipment_for(site.hour.at)?
-    for token in ask.modules {
-        let .Some(name) = site.word(token) else { fail refused("Cannot check the definition of module $token without its recorded spelling") }
-        proof.key(name)?
-    }
-}
+/// A saved design has its own values, but recreating them consults the equipment it inherits from.
+fn Site.equipment_for(site: Site, at: u64) fails { content.Refused } { site.database.holds_by(site.given.files.withheld, site.database.equipment[at].name)? }
 priv fn upgrades_of(database: content.names.equipment.Database, at: u64) -> Vec<str> {
     for own in line_above(database, at) { if !database.equipment[own].upgrades.is_empty() { return [std.text.from_utf8_lossy(name) for name in database.equipment[own].upgrades] } }
     []
@@ -228,12 +217,9 @@ fn Site.recorded(site: Site, mut kept_: Kept) -> Design {
         unit = match (hour.modules, hour.units) {
             (.Err(why), _) => .Some(.Err("the sub-unit the design fits, whose modules are missing at this hour ($why)"))
             (_, .Err(why)) => .Some(.Err("the sub-unit the design fits, from sub-units missing at this hour ($why)"))
-            _ => match (try site.recorded_inputs(ask)) {
-                .Err(why) => { warnings.push(why.why.clone()); .Some(.Err(why.why.clone())) }
-                .Ok(_) => {
-                    figures = site.figures(hour.kind, ask, mut warnings)
-                    site.unit_part(mut kept_.units, ask)
-                }
+            _ => {
+                figures = site.figures(hour.kind, ask, mut warnings)
+                site.unit_part(mut kept_.units, ask)
             }
         }
     }
@@ -502,7 +488,7 @@ priv fn Site.validate_design(site: Site, mut design: Design, mut known_: content
     let incomplete = false
     slots.for_each { _, held => if held is .Unknown(_) { incomplete = true } }
     if incomplete { return }
-    let checked = try design.fitting.judged(site.database, .None, mut known_)
+    let checked = try design.fitting.judged(site.database, site.given.files.withheld, .None, mut known_)
     if checked is .Err(why) {
         design.warnings.push("The design's module requirements could not be checked: ${why.why}")
         return
@@ -994,6 +980,9 @@ priv fn Site.set_steps(site: Site, mut design: Design, saving: Saving, unlocked_
         let step = Step { down, up }
         if site.hour.kind == .Tank && upgrade is .Some(found) {
             step.tank = .Some(site.tank_hints(saving, found, name, own, step, unlocked_only, mut design.warnings))
+            if step.down is .Some(_) { step.tries[0] = .Some((Edit { tried_level: .Some((name.clone(), own - 1)), ..design.edit.clone() }).text()) }
+            if step.up is .Ok(_) { step.tries[1] = .Some((Edit { tried_level: .Some((name.clone(), own + 1)), ..design.edit.clone() }).text()) }
+            step.is_changed = design.paid.moves_level(name, before, own)
         }
         design.steps.insert(name, step)
     }

@@ -594,7 +594,8 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     a.clock.has_drawn = has_to_draw(draws || a.is_windowed || a.own.maps.is_beside_new(), brings_pictures, a.own.maps.stands()) && !a.leaves_to_card(draws)
     let held = if waits_for_row { a.holds_picture() } else { 0 }
     let awaits_size = a.is_windowed && a.is_page_shown() && a.page.awaits_size()
-    let awaits_picture = awaits_size || a.awaits_map_there() && !a.own.maps.is_popped
+    let is_covered = !(still.lent is .Some(lent) && !a.own.maps.live.is_empty() && !a.own.maps.live[0].is_covered(lent.given.world))
+    let awaits_picture = awaits_size || a.awaits_map_there(is_covered) && !a.own.maps.is_popped
     let drew: Drew = if held != 0 || awaits_picture { .NoRoom } else if a.clock.has_drawn { a.draw_windows(still) } else { .Same }
     if !(drew is .Sent) && !a.own.screen.is_empty() { a.own.screen[0].cancel_gpu_time() }
     a.clock.mark_for = a.clock.drawn_for
@@ -699,6 +700,8 @@ fn App.next_unseen(a: App) -> Option<f64> {
         if a.state.leaving().is_staying() { next = sooner(next, a.state.update().next_check()) }
         next = sooner(next, app.base.undo_next_due(a.state.frames().state()))
     }
+    // Nothing else wakes a map that stands, and then its memory is filled.
+    if a.may_fill_at_rest() && a.rest_left() > 0.0 { next = sooner(next, .Some(a.rest_left() + app.base.AFTER)) }
     // A playhead that moves is told the time now and then, so that a recording that ends stops there.
     if a.is_hour_moving() { next = sooner(next, .Some(1.0)) }
     next
@@ -853,7 +856,8 @@ fn App.lacks(a: App, awaits_unstarted_map: bool) -> Option<str> {
     if a.is_page_shown() && a.page.is_naming() { return .Some("names of the page are being read") }
     // The box kept by map_first belongs to the last picture. A visible map also waits for its first one, while the layers are being read.
     if a.own.maps.is_wanted() && !(a.own.maps.stands() is .Some(stands) && stands.is_whole) && (a.own.maps.box is .Some(_) || (awaits_unstarted_map && a.map_box().is_some())) { return .Some("the map isn't whole") }
-    if (a.own.maps.box is .Some(_) || a.own.maps.has_other_picture() || a.state.map_place() is .None) && a.lack_beside() is .Some(what) { return .Some(what) }
+    if a.lack_beside() is .Some(what) { return .Some(what) }
+    if a.own.maps.is_wanted() && a.awaits_scripts_beside() { return .Some("the scripts of another campaign are being read for its map") }
     let windows = a.own.windows.waiting_for(true)
     if windows.is_empty() { .None } else { .Some(windows[0].clone()) }
 }

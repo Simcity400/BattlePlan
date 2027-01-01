@@ -66,6 +66,8 @@ pub linear struct Files {
     /// The installed game was not looked for, as `ResolveOptions.carried_alone` allows. Nobody can say then whether a picture that lies in a file of its own is there: open
     /// the files anew without that when `Lacked.pictures` names any.
     pub is_alone: bool = false
+    /// The parts that were read of the same files, also for other campaigns (`share_with`): one set, or none.
+    set: Vec<std.sync.Shared<PartSet>>
 }
 /// What is left to do when all is read: to find what the next opening compares by; to keep what had to be made; to compare the installed files with the
 /// recording's; to keep the names that an update of the game or of a mod would take away.
@@ -142,7 +144,7 @@ pub fn Files.installed(places: content.layers.ResolveOptions, stop: content.laye
     let roles = std.sync.Shared.new([script.triggers.RoleFiles.read(mount.layers(), [])].to_vec())
     let mounts: Vec<content.layers.Mount> = Vec.new_linear()
     mounts.push_linear(move mount)
-    Files { identity, language: found.language.clone(), user: places.user_dir.clone(), mounts, grounds: std.sync.Shared.new(grounds), refused: .None, dlc, events: content.events.LazyEvents.new(), roles, rules, settling: std.sync.Mutex.new(.Nothing) }
+    Files { identity, language: found.language.clone(), user: places.user_dir.clone(), mounts, grounds: std.sync.Shared.new(grounds), refused: .None, dlc, events: content.events.LazyEvents.new(), roles, rules, settling: std.sync.Mutex.new(.Nothing), set: Vec.new_linear() }
 }
 /// `withheld`: why names and definitions may not be read. Pictures are shown all the same, as in the Rust app.
 fn Files.mounted(move own: content.layers.Pack, identity: record.identity.Identity, withheld: Option<str>, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> Files needs { Reading } { Files.mounted_beside(move own, identity, withheld, places, stop, mut memory, .None) }
@@ -182,7 +184,7 @@ priv fn Files.mounted_beside(move own: content.layers.Pack, identity: record.ide
             let roles = std.sync.Shared.new([script.triggers.RoleFiles.read(mount.layers(), [])].to_vec())
             let mounts: Vec<content.layers.Mount> = Vec.new_linear()
             mounts.push_linear(move mount)
-            Files { identity: identity.clone(), language: language_of(identity), user: places.user_dir.clone(), mounts, grounds: std.sync.Shared.new(grounds), refused: .None, dlc: names, events: content.events.LazyEvents.new(), roles, rules, settling: std.sync.Mutex.new(if is_alone { .Nothing } else { .Find }), is_alone }
+            Files { identity: identity.clone(), language: language_of(identity), user: places.user_dir.clone(), mounts, grounds: std.sync.Shared.new(grounds), refused: .None, dlc: names, events: content.events.LazyEvents.new(), roles, rules, settling: std.sync.Mutex.new(if is_alone { .Nothing } else { .Find }), set: Vec.new_linear(), is_alone }
         }
     }
 }
@@ -195,14 +197,19 @@ priv fn Files.without(identity: record.identity.Identity, why: str, move dlc: Ve
     if why.starts_with(UNREADABLE) || why.starts_with(FOREIGN) || why.starts_with(BAD_STACK) { grounds.nameless = .Some("Content names are unavailable from the recording's own facts: $why") }
     // The pictures that such files give are kept for the next opening too.
     let next: Settling = if mounts.is_empty() { .Nothing } else { .Find }
-    Files { identity: identity.clone(), language: language_of(identity), user: places.user_dir.clone(), mounts, grounds: std.sync.Shared.new(grounds), refused: .Some(why.clone()), dlc, events: content.events.LazyEvents.new(), roles: std.sync.Shared.new([]), rules, settling: std.sync.Mutex.new(next) }
+    Files { identity: identity.clone(), language: language_of(identity), user: places.user_dir.clone(), mounts, grounds: std.sync.Shared.new(grounds), refused: .Some(why.clone()), dlc, events: content.events.LazyEvents.new(), roles: std.sync.Shared.new([]), rules, settling: std.sync.Mutex.new(next), set: Vec.new_linear() }
 }
 priv const UNREADABLE: str = "the recording's game facts cannot be read"
 /// How the reasons begin with which a mount refuses the pack of another recording.
 priv const FOREIGN: str = "the recording's facts "
 priv const BAD_STACK: str = "The recording's content stack is unreadable"
 pub fn Files.close(move files: Files) {
-    let Files { mounts, grounds, events, roles, settling, .. } = move files
+    let has_changed = files.have_changed()
+    let Files { mounts, grounds, events, roles, settling, set, .. } = move files
+    for own in move set {
+        own.with { parts => parts.leave(has_changed) }
+        release_set(move own)
+    }
     let _ = settling.into_inner()
     for mount in move mounts { let _ = mount.close() }
     grounds.release()
@@ -490,6 +497,7 @@ pub fn Content.vouch(mut own: Content, files: Files) {
 pub fn Files.vouch(mut files: Files) {
     let clear = files.grounds.with { grounds => Grounds { names: [], withheld_names: .Some(0), ..grounds.clone() } }
     std.mem.replace(mut files.grounds, std.sync.Shared.new(clear)).release()
+    for set in files.set { set.with { own => own.vouch() } }
 }
 /// The numbers of the installed files, for whoever draws those files and says nothing of the campaign by them.
 pub fn Content.drawing_rules<T: ?Discard>(own: Content, read: (content.defines_values.Defines) -> Result<T, content.Failure>) -> Result<T, content.Failure> {
@@ -511,7 +519,7 @@ pub fn Files.settle(files: Files, stop: content.layers.Stop) -> bool needs { Rea
         .Find => {
             // Before the search in the program, which takes longer: whoever closes the app now doesn't read all of the game once more the next time.
             mount.flush_unsaved()
-            mount.find_words()
+            if mount.has_room_to_keep() { mount.find_words() }
             .Keep
         }
         .Keep => {
@@ -572,7 +580,24 @@ priv fn Files.may_keep(files: Files, is_sparing: bool) fails { content.Failure }
 }
 /// A file that has come or gone since the mount was made is noticed here: the readers asked nobody for one that the mount had not come across.
 priv fn content.layers.Mount.still_stands(mount: content.layers.Mount) needs { Reading } fails { content.Failure } { mount.admit() catch { content.Failure { .. } => fail changed_meanwhile() } }
-priv fn Content.read_wanted(mut own: Content, files: Files, wanted: Vec<facts.kit.ContentPart>, before: Before, stop: content.layers.Stop) needs { Reading } fails { content.Failure } {
+priv fn Content.read_wanted(mut own: Content, files: Files, wanted: Vec<facts.kit.ContentPart>, before: Before, stop: content.layers.Stop, grows: Vec<facts.kit.ContentPart> = []) needs { Reading } fails { content.Failure } {
+    // Whoever reads only what somebody looks at has parts that are not whole.
+    if own.is_sparing || files.set.is_empty() { return own.read_these(files, wanted, before, stop)? }
+    let fresh: Vec<facts.kit.ContentPart> = [part for part in wanted if !grows.contains(part)]
+    let (mine, lent) = files.set[0].with { set => set.begin(fresh, own.is_guarded, stop) }
+    if own.is_guarded { own.hold_back(move lent) } else { own.parts.take(move lent) }
+    let left = mine.clone()
+    left.append_cloned(grows)
+    let done: Result<(), content.Failure> = if left.is_empty() { try stop.check() } else { try own.read_these(files, left, before, stop) }
+    let all = own.as_read()
+    let back = Parts.none()
+    if done is .Ok(_) { files.set[0].with { set => for part in left { if all.place(part) is .Some(at) && move set.offer(part, all.held[at].piece, !own.is_guarded) is .Some(held) { back.put(move held) } } } }
+    files.set[0].with { set => set.end(mine) }
+    all.close()
+    if own.is_guarded { own.hold_back(move back) } else { own.parts.take(move back) }
+    done?
+}
+priv fn Content.read_these(mut own: Content, files: Files, wanted: Vec<facts.kit.ContentPart>, before: Before, stop: content.layers.Stop) needs { Reading } fails { content.Failure } {
     // What nothing else waits for goes beside the rest, which is read step by step: so the longest part holds up nobody.
     let lanes: Vec<Vec<facts.kit.ContentPart>> = []
     let rest: Vec<facts.kit.ContentPart> = []
@@ -680,6 +705,7 @@ pub fn Content.surprises(own: Content) -> Lacked { std.sync.Shared.with_mutex(ow
 pub fn Content.has_surprises(own: Content) -> bool { std.sync.Shared.with_mutex(own.asked) { mut asked => !asked.is_empty() } }
 pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop: content.layers.Stop) needs { Reading } fails { content.Failure } {
     let wanted = own.lacking(with_below(lacked.parts))
+    let missing = wanted.clone()
     let before = Before { is_sparing: own.is_sparing, asked: lacked.clone(), ..Before.nothing() }
     // These parts grow: what they had stays, and what was asked for comes in.
     if !lacked.events.is_empty() {
@@ -707,9 +733,11 @@ pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop:
         if !wanted.contains(.StaticModifiers) { wanted.push(.StaticModifiers) }
     }
     if !lacked.scripts.is_empty() { own.read_roles(files, lacked.scripts)? }
-    for part in wanted.clone() { for below in own.lacking(with_below([part])) { if !wanted.contains(below) { wanted.push(below) } } }
+    for part in wanted.clone() { for below in own.lacking(with_below([part])) { if !wanted.contains(below) { wanted.push(below); missing.push(below) } } }
     if wanted.is_empty() { return }
-    own.read_wanted(files, wanted, before, stop)?
+    // What it had of them stays, and somebody else may have asked for something else: so they are read here in any case.
+    let grows = [part for part in wanted if !missing.contains(part)]
+    own.read_wanted(files, wanted, before, stop, grows)?
 }
 /// Lends what was read of the scripts in which characters were made while the game ran, for `script.triggers.World.learn`: one, or none where the files are withheld.
 pub fn Content.with_roles<R>(own: Content, f: ([script.triggers.RoleFiles]) -> R) -> R { own.roles.with { roles => f(roles) } }

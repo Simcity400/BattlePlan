@@ -242,6 +242,20 @@ test "how whole a railway is" {
     assert railway_health(0, 0, 0) == 0 && railway_health(3, 3, 0) == 100_000 && railway_health(4, 2, 5_000_000) == 62_500 && railway_health(5, std.i64.MAX, 0) == -1
     assert damaged_levels(3, 50_000) == 2 && damaged_levels(4, 50_000) == 2 && damaged_levels(5, 0) == 0
 }
+test "before a campaign only what stands has a slot, and whoever doesn't see a state can't count its buildings" {
+    // Without a number of open slots.
+    assert slots_shown([2, 0, 1], [NO_ENDS, NO_ENDS, NO_ENDS], .None, true, 25) == [SharedSlot.Level { kind: 0, index: 1, count: 2 }, .Level { kind: 2, index: 1, count: 1 }]
+    let hidden = [slots_shown(levels, [NO_ENDS], .None, false, 25) for levels in [[5i16], [2i16], [0i16]]]
+    assert hidden.all({ slots => slots == [SharedSlot.Empty { unlocked: false, count: 25 }] })
+    // A recording says how many are open, seen or not.
+    for sees in [true, false] { assert slots_shown([2], [NO_ENDS], .Some(4), sees, 25) == slot_fill([2], [NO_ENDS], 4, 25) }
+}
+test "a railway that nobody has damaged yet has its level" {
+    let railway = Railway.new()
+    for level in [1i32, 3, 2] { railway.step(0, .Ok(level)) }
+    assert railway.damage == 0 && railway.highest() == 3 && railway.levels is .Ok((_, 3))
+}
+
 test "the worst railway of a state counts" {
     let railway = Railway.new()
     railway.step(20_000, .Ok(2))
@@ -319,7 +333,9 @@ test "what additions to the game show" {
     let plain = content.names.buildings.BuildingType.default()
     let gun = content.names.buildings.BuildingType { gun_emplacement: true, ..content.names.buildings.BuildingType.default() }
     let quarters = content.names.buildings.BuildingType { naval_headquarter: true, ..content.names.buildings.BuildingType.default() }
-    assert hidden_by_features(plain, 0) == .Some(false) && hidden_by_features(gun, 0) == .Some(true) && hidden_by_features(gun, 1 << 13) == .Some(false) && hidden_by_features(quarters, 1 << 13) == .Some(true)
+    assert hidden_by_features(plain, .Some(0))? == .Some(false) && hidden_by_features(gun, .Some(0))? == .Some(true) && hidden_by_features(gun, .Some(1 << 13))? == .Some(false) && hidden_by_features(quarters, .Some(1 << 13))? == .Some(true)
+    // Without the additions only the kinds that hang on them are in doubt.
+    assert hidden_by_features(plain, .None)? == .Some(false) && (try hidden_by_features(gun, .None)) is .Err(_)
 }
 
 // The state
@@ -389,6 +405,17 @@ test "the buttons of the window of an air region" {
 }
 priv fn menu() -> map.windows.land_combat.host.AirMenu {
     map.windows.land_combat.host.AirMenu { details: false, enemy: false, missions: 0b0111, mission_groups: .Ok([0b0011, 0b0100, 0b1000]), range: 0, channels: 0, shift: false, control: false, initial_side: true }
+}
+priv fn felt_by(index: u32, key: str, mask: u32) -> record.tables.domains.politics.ModifierDefinitionRow {
+    record.tables.domains.politics.ModifierDefinitionRow { index, token: 0, name_key: std.bytes.of_str(key), postfix_key: [], argument: [], flags: 3, category_mask: mask, feature_selector: 0, precision: 0, eligibility: 0 }
+}
+test "the weather's card names it and lists only what it does to planes" {
+    let definitions = map.windows.land_combat.texts.Definitions.listed([felt_by(3, "MADE_FLIGHT", 2), felt_by(5, "MADE_MARCH", 4), felt_by(6, "MADE_AIM", 3)], [("made_flight", 3), ("made_march", 5), ("made_aim", 6)])
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("WEATHER_MODIFIERS", r#"Sky ($WEA$):"#), ("MADE_FLIGHT", "Flight"), ("MADE_MARCH", "March"), ("MADE_AIM", "Aim")])?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let sum = map.windows.land_combat.texts.Block.of_values([(3, -20_000), (5, -30_000), (6, -10_000)])
+    assert air_weather_text(words, RegionSky { name: "Rain", sum }, definitions)? == "Sky (Rain):\n  - Flight: \u{11}R-20%\u{11}!\n  - Aim: \u{11}R-10%\u{11}!"
+    assert air_weather_text(words, RegionSky { name: "Clear", sum: map.windows.land_combat.texts.Block.default() }, definitions)? == "Sky (Clear):\n"
 }
 test "what a click on them changes" {
     let own = menu()

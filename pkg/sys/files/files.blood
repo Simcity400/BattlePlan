@@ -10,6 +10,7 @@ pub shareable extern service Native {
     fn words(code: u32, mut to: [u8]) -> u64 = "sys_error_words"
     /// How many bytes this user may still write below a folder, or all ones when the system doesn't say.
     fn room_in(folder: [u8]) -> u64 = "sys_free_space"
+    fn memory_fits(bytes: u64) -> i32 = "sys_memory_fits"
     // For `listing.blood`, which knows the forms.
     fn open_folder(path: [u8], mut told: [u64]) -> u64 = "sys_open_folder"
     fn list_on(folder: u64, volume: u64, mut to: [u8], mut told: [u64]) -> u32 = "sys_list_on"
@@ -56,6 +57,9 @@ pub fn free_space(folder: str) -> Option<u64> needs { Native } {
     let free = Native.room_in(std.bytes.of_str(folder))
     if free == std.u64.MAX { .None } else { .Some(free) }
 }
+
+/// `sys.process.memory_fits`, for whoever holds what files said and has nothing else to ask of the process.
+pub fn memory_fits(bytes: u64) -> bool needs { Native } { Native.memory_fits(bytes) != 0 }
 
 /// As Rust prints an `io::Error` of the system.
 pub fn system_words(code: u32) -> str needs { Native } {

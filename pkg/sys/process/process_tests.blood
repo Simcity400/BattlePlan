@@ -264,17 +264,7 @@ test "stamps are kept in order, some of them once" {
     }
 }
 
-test "a process goes below the others and comes back" {
-    provide { Native } {
-        // On Windows somebody may watch over the computer's programs and lift it again at once, so only its way back is certain.
-        if !(std.os.target() is .Windows) { assert !give_way(true) }
-        let _ = give_way(true)
-        assert !give_way(false)
-        assert !give_way(false)
-    }
-}
-
-/// Asked for as a trial they were memory of this process, for whoever counts it.
+/// Asked for as a trial they were memory of this process, for whoever counts it, and made the page file grow.
 test "whether there is memory is asked without taking any" {
     provide { Native } {
         let before = memory().peak_private

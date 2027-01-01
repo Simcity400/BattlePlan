@@ -102,7 +102,7 @@ test "the changes of a part that a page adds to a structured or an optional colu
         let later: Vec<u8> = [13, kind, 20, 10, 1, 0, 1, 10, 1, 0, 0]
         later.push_bytes(change)
         let read = Shelf { extents: [part.section.extent for part in parts], held: [.Raw(opening), .Raw(later)] }
-        let sections = Sections { read, kept: .None, coding: .EarlyByColumn }
+        let sections = Sections { read, kept: .None, codings: Codings { began: .EarlyByColumn, until: std.u64.MAX } }
         let heard = HeardCells { told: [], texts: [] }
         let cells = sections.watch(entry, parts, 20, EVERY_CHUNK, mut heard)?
         let (state, number): (State, i64) = if kind == 1 { (.Value, 0) } else { (.Missing, NO_REASON) }

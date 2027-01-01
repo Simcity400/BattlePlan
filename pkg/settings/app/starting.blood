@@ -36,6 +36,11 @@ pub fn App.map_sample(app: App) -> Option<game.time.Sample> {
     let .Some(files) = start.files else { return .None }
     .Some(game.time.Sample { branch: 0, position: files.hour.to_f64(), playing: false, hours_per_second: 0.0, generation: 0 })
 }
+/// Why the shown campaign has nothing at the hour of the clock that its map follows: in a gap, or beside another campaign, where the clock goes before or behind all of it too. There is no map then, for the last one isn't of that date.
+pub fn App.map_unrecorded(app: App) -> Option<settings.campaigns.Unrecorded> {
+    if app.start.is_some() { return .None }
+    (app.campaigns.shown()?).branch.unrecorded((app.sample()?).hour())
+}
 fn App.start_event(mut app: App, event: StartEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
     if !(app.page() is .Map) { fail .NotNow }
     if event is .Toggle {

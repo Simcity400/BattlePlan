@@ -46,6 +46,40 @@ A film never goes this way, so a film cannot prove it. `parity_m2 flight .. prov
 
 What lies under a window is still shaded. The finish measures how bright the whole scene is, so leaving pixels out would change those that are seen.
 
+### Look land up by its place while the camera moves
+
+**While the camera moves above the fog of war, the grain of the land may differ pixel by pixel from land shaded in place.** With the simple shaders the colour of a place does not depend on where it is looked at from, but for a trace of the sun's gloss, so a pan needs no new colours for ground that was there a picture before. Above the height where shadows and the fog of war end nothing lies on the land either. What the game's land shader makes of a place is therefore kept, finished and with day and night in it, in a layer as seen from straight above. A pan shades the strips that come into sight, by that same shader and over real squares of land, because snow asks for the ground's height; every pixel looks its place up.
+
+Tone, sharpness, flicker and rest stay as they are, and each of them has decided something:
+
+- The shader is told to take the version of the ground's pictures that the picture's own pixels would take. With that of the finer layer the edges of forests had another tone, a band of up to 5 of 255.
+- The layer has 2.5 texels for each pixel where the ground is nearest, never fewer than one for each pixel of the map, and holds halves. With 1.5 texels of bytes the ground was either softer or flickered more, by how the card goes over from one texel to the next; with these it is neither. That step is a quarter as long as the card's own.
+- When the camera stops, the exact land is drawn, and the looked-up one fades out over it in eight pictures.
+
+Ground whose country colours, stripes, snow or mud change is shaded anew in the same picture. More than two million texels or 256 pieces at once, another height, a free camera, the detailed shaders and any other shader file draw the land as ever. So does light that is another one in every picture: while time plays slowly, day and night glide by. Where they stand still, as on a map that is paused, they are part of the layer.
+
+No picture may cost more than one that draws the land as ever. While the camera moves the layer is therefore only gone on with, never begun. It is made, and kept ready, in the first 300 pictures behind a movement, a part at a time and only in pictures in which nothing changes, for the hand often only pauses; a camera that stands longer costs nothing, and what changes is noted until it moves. While time plays at 12 hours a second or more it is kept ready only where it has at most 1.6 texels for a pixel of the map, which is high above it: a day changes some 700,000 such pixels at once, and nearer to the ground that is more than a picture may shade, so the layer would be made and lost again and again.
+
+The layer is the largest picture a view has: 120 MB of the card at 1920 by 1080, 202 at 2560 by 1440 and 440 at 3840 by 2160. It is made only once a camera has moved above the fog, and goes when nobody could use it for 300 pictures. A card without room for it, or that allows no picture so large, draws the land as ever.
+
+**Near the ground, where fog and shadow lie on the land, a camera that stands keeps the land without them.** The fog of war drifts in every picture, a pause too, so land there was shaded whole although neither the camera nor the ground had moved. What fog and shadow don't touch is now kept by the picture's pixels: the ground in full light, and what the sun gives to it, of which a shadow takes its part away. Each picture puts the two together, and the rest of the game's own shader, with the fog of war and the night, runs over that as it stands in the file.
+
+The two layers have the shader's full precision, 32 bits a number. In halves every pixel was rounded twice, and one in two million came out two steps of 255 off. In full precision a few in two million are one step off, and in one of 344 pictures a single one was more. They take 66 MB of the card at 1920 by 1080, are made once nothing has changed for eight pictures, and go when nobody could use them for 300. Several samples a pixel, the detailed shaders, any other shader file and a card without room draw the land as ever.
+
+**A camera that moves near the ground looks the same two up by their place on the map.** They lie as seen from straight above, like the finished colours high up, and a pan shades only their strips. Two layers cost twice the reading, and a view near the ground is tilted, so four things are otherwise than high up:
+
+- Two texels for each pixel in place of 2.5, and never more than 4.8 for a pixel all in all, for the far edge shows much more ground than the near one. The sun's layer has 4 bytes: 12 a texel, 134 MB at 1920 by 1080.
+- The step from one texel to the next is a share of a pixel, about a fifth. A harder one flickered a tenth more, and more texels didn't help.
+- The version of the ground's pictures is that of the middle of the view.
+- Slopes seen nearly from their edge are shaded in place. The game takes a much coarser version of its pictures there; looked up, the snow of the Alps was grainy and up to 26 of 255 darker.
+
+When that camera stops it goes on with them for eight pictures, and each of these shades one strip of the land at rest. Then the one fades out over the other as high up. So no picture of a stop has to shade all land.
+
+These were tried and not taken:
+
+- **Two layers coloured for two heights, blended while the camera zooms.** The fill of a border is a front that runs through the province with the height. Halfway between two heights a factor of two apart it was up to 80 of 255 off.
+- **Earth and slope alone, with borders, snow and mud added for every pixel.** The game's sums for those cost more than the lookup saves.
+
 ### Look into no list at a computed place
 
 The shadow on land is asked at five places, in a loop that looks into a list of its own, and the light from around lies in two lists of six colours that every pixel looks into six times. A graphics card reads a computed place in such a list from slow memory, or one place after another. Before a file is compiled, a loop of four to eight known rounds is therefore written out, and the day's colour becomes a choice between two, in every file and every mod, with the same numbers in the same order. The simple land and water also leave the lower layer of country colours out where it is empty.

@@ -69,6 +69,7 @@ fn RaidHour.raid_type(hour: RaidHour, mut e: script.triggers.Evaluator, token: u
 /// The name of the building that a token means.
 fn RaidHour.building_name(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> str fails { content.Refused } {
     let spelled = hour.spelling(mut e, token, "building template")?
+    hour.raids.building_rules.key(spelled) catch { content.Refused { why } => fail refused_token("building template $why") }
     let found = hour.raids.building_names.resolve(spelled) catch { content.Refused { why } => fail refused_token("building template $why") }
     let .Some(name) = found else { fail refused_token("building template $spelled is not an authored building type") }
     name
@@ -521,6 +522,7 @@ fn RaidHour.carriage_of(hour: RaidHour, kind: content.raids.RaidType) -> Carriag
 }
 fn RaidHour.equipment_category(hour: RaidHour, name: str) -> u64 fails { content.Refused } {
     if hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+    hour.equipment.holds(std.bytes.of_str(name))?
     let .Some(own) = hour.equipment.named(name) else { fail refused("essential equipment $name is not in the content") }
     hour.equipment.category(own)
 }

@@ -6,7 +6,8 @@ namespace engine.raids
 pub struct RaidStateInputs {}
 
 /// `gate` and `origin` and `supply_route` are 0 or 1. The four numbers of `recruitment` are the modifiers for manpower,
-/// for manpower that is not of the core, and for recruits, added and multiplied.
+/// for manpower that is not of the core, and for recruits, added and multiplied. `is_short`: they couldn't be read, and
+/// somebody who controls the state has them.
 @derive(Eq)
 pub struct InputRow {
     pub state: u32
@@ -17,6 +18,7 @@ pub struct InputRow {
     pub infrastructure_modifier: i64
     pub supply_route: u8
     pub recruitment: Option<[i64; 4]>
+    pub is_short: bool = false
 }
 /// A resource of a state. A row is left out when all of it is 0.
 @derive(Copy, Eq)
@@ -80,8 +82,14 @@ priv fn fill_buffers(game_state: u64, scope: RaidStateInputsScope, mut buffers: 
     let descriptors = if scope.everything || scope.countries { resource_descriptors()? } else { [] }
     fill_from(game_state, descriptors, choose_states(game_state, scope, wish)?, mut buffers, is_wanted)?
 }
-/// What the walk reads of the states from which a country gets resources, as far as it controls them: each as for `.Inputs`, by their numbers. The other states of the country aren't looked at, so this can be done for one country after the other.
-pub fn RaidStateInputs.read_origins(game_state: u64, country: engine.memory.Country) -> Vec<InputRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// What of a state that sends its resources somewhere goes up and down by itself: how far its infrastructure has come, `.None` where there is none, and whether supply comes through (0 or 1).
+@derive(Copy, Eq)
+pub struct OriginRow { pub state: u32, pub infrastructure_level: Option<i32>, pub supply_route: u8 }
+/// Whether the row of a state holds the modifier for its infrastructure. It is only asked for where resources are sent and there is infrastructure.
+pub fn InputRow.is_worked(row: InputRow) -> bool { row.origin != 0 && row.infrastructure_level.is_some() }
+/// That part of the rows for the states from which a country gets resources, as far as it controls them, by their numbers. The other states of the country aren't looked at, so this can be done for one country after the other. None of the state's modifiers is
+/// looked at either: the game puts them elsewhere each time it works them out anew, and mostly they say what they said.
+pub fn RaidStateInputs.read_origins(game_state: u64, country: engine.memory.Country) -> Vec<OriginRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let resources: u64 = field(object<engine.country.Country>(country.pointer), engine.country.Country.RESOURCES, "country fields unreadable")?
     if resources == 0 { return refused("country resources pointer unreadable or null")? }
     check_class(resources, engine.parts.CountryResources.VTABLE_RVA, ClassWords { withheld: NO_STATE_ADDRESS, mismatch: "country resources vtable mismatch" })?
@@ -89,9 +97,13 @@ pub fn RaidStateInputs.read_origins(game_state: u64, country: engine.memory.Coun
     if origins.count == 0 { return [] }
     let chosen = states_behind(game_state, country, origins)?
     if chosen.pointers.is_empty() { return [] }
-    let buffers = RaidStateInputsBuffers.new()
-    fill_from(game_state, [], chosen, mut buffers, { _ => false })?
-    buffers.inputs
+    let records = engine.memory.gather(chosen.pointers.clone(), ORIGIN_RECORD)
+    let (states, _) = read_states(records, engine.memory.gather([], STATE_DETAILS), engine.memory.gather([], STATE_HEAD), chosen)?
+    let nations = Nations.read(game_state, mut states, [])?
+    let nothing = RaidStateInputsBuffers.new()
+    nations.read_resources(mut states, [], mut nothing, { _ => false })?
+    nations.find_supply(game_state, records, mut states)?
+    [OriginRow { state: state.id, infrastructure_level: state.level, supply_route: if state.supply { 1 } else { 0 } } for state in states]
 }
 /// The states of these origins that their country controls.
 priv fn states_behind(game_state: u64, country: engine.memory.Country, origins: engine.memory.List) -> ChosenStates needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -203,6 +215,15 @@ priv const STATE_RECORD: engine.memory.Shape<engine.world.State> = engine.memory
     engine.world.State.RESOURCE_MODIFIER_GATE.span(1)
     engine.world.State.BASE_MODIFIERS.span(engine.memory.List.HEADER)
     engine.world.State.COUNTRY_MODIFIERS.span(COUNTRY_TABLE_BYTES)
+])
+/// The same without the modifiers.
+priv const ORIGIN_RECORD: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([
+    TABLE
+    engine.world.State.PROVINCES.span(engine.memory.List.HEADER)
+    engine.world.State.ID.part()
+    engine.world.State.CONTROLLER.part()
+    engine.memory.Part { from: STATE_INDICES, length: engine.memory.List.HEADER }
+    engine.memory.Part { from: STATE_BUILDINGS, length: engine.memory.List.HEADER }
 ])
 priv const POOL_HEAD_BYTES: u64 = 24
 priv const CONTAINER_BYTES: u64 = 0x38
@@ -370,6 +391,7 @@ priv fn StatePass.push_state(mut pass: StatePass, held: HeldState, records: engi
         infrastructure_modifier
         supply_route: if state.origin && state.supply { 1 } else { 0 }
         recruitment
+        is_short: buffers.recruitment_enabled && state.controller.to_i32() > 0 && recruitment.is_none()
     })
 }
 

@@ -19,6 +19,8 @@ struct NameBook {
     whole: u64 = 0
     /// Some of those behind them were named while something was lacking that is not there yet.
     is_short: bool = false
+    /// The places of rows that nobody sees: something in their names waits for the world of an hour, and nobody reads it for them before they come into sight (`take_up`).
+    off: Set<u32> = Set.new()
 }
 priv const ALWAYS: i32 = std.i32.MIN
 fn NameBook.new() -> NameBook { NameBook { run: NO_RUN, held: no_hour(0), places: Map.new(), texts: [], arts: [], paints: [], lists: [], hours: [] } }
@@ -43,9 +45,28 @@ fn NameBook.forget_awaited(mut book: NameBook) {
         for at in 0..texts.len() { if texts[at][book.texts[at].which[place].to_u64()] { is_awaited = true } }
         for at in 0..arts.len() { if arts[at][book.arts[at].which[place].to_u64()] { is_awaited = true } }
         for at in 0..lists.len() { if lists[at][book.lists[at].which[place].to_u64()] { is_awaited = true } }
-        if is_awaited { let _ = gone.insert(place.to_u32()) }
+        if is_awaited && !book.off.contains(place.to_u32()) { let _ = gone.insert(place.to_u32()) }
     }
     if !gone.is_empty() { book.places.retain { _, place => !gone.contains(place) } }
+}
+/// Those of the rows whose names wait for a world are not asked for again until somebody sees them. They were named just now.
+fn NameBook.put_off(mut book: NameBook, answer: Answer, rows: [u32], hour: i32) {
+    for row in rows { if book.find(answer, row, hour) is .Some(place) && book.is_awaited_at(place.to_u64()) { let _ = book.off.insert(place) } }
+}
+/// These rows are seen: what was put off of them has no name yet for whoever asks next. Whether there was any.
+fn NameBook.take_up(mut book: NameBook, answer: Answer, rows: [u32]) -> bool {
+    if book.off.is_empty() { return false }
+    let has_some = false
+    for row in rows {
+        let bytes = answer.id_bytes(row)
+        if book.places.get_cloned(bytes) is .Some(place) && book.off.remove(place) { let _ = book.places.remove(bytes); has_some = true }
+    }
+    has_some
+}
+/// Whether nobody waits for the rest of a row's names.
+fn NameBook.is_put_off(book: NameBook, answer: Answer, row: u32) -> bool { !book.off.is_empty() && book.places.get_cloned(answer.id_bytes(row)) is .Some(place) && book.off.contains(place) }
+priv fn NameBook.is_awaited_at(book: NameBook, place: u64) -> bool {
+    book.texts.any({ column => is_text_awaited(column.told[column.which[place].to_u64()]) }) || book.arts.any({ column => is_art_awaited(column.told[column.which[place].to_u64()]) }) || book.lists.any({ column => is_list_awaited(column.told[column.which[place].to_u64()]) })
 }
 /// More of the game's files is there, of the same ones: only what was named with something lacking is asked for again.
 fn NameBook.keep_whole(mut book: NameBook) {
@@ -54,6 +75,7 @@ fn NameBook.keep_whole(mut book: NameBook) {
     book.is_short = false
     if whole == book.hours.len() && book.places.len() == whole { return }
     book.places.retain { _, place => place.to_u64() < whole }
+    book.off.retain { place => place.to_u64() < whole }
     for column in mut book.texts { column.which.truncate(whole) }
     for column in mut book.arts { column.which.truncate(whole) }
     for column in mut book.paints { column.truncate(whole) }
@@ -181,6 +203,7 @@ fn NameBook.take_from(mut book: NameBook, other: NameBook, answer: Answer, rows:
     let more = other.names_at(places, at.hour)
     more.held = other.held
     book.take_in(move more, places.len(), at, other.held)
+    for row in fresh { if other.is_put_off(answer, row) && book.find(answer, row, at.hour) is .Some(place) { let _ = book.off.insert(place) } }
     if other.is_short { book.is_short = true }
 }
 /// Those of some rows that have no name in it yet.

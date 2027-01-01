@@ -6,10 +6,12 @@
 /// ```
 namespace map.base
 
-pub struct GiveWay { priv is_wanted: std.sync.Atomic<bool> }
-pub fn GiveWay.new() -> GiveWay { GiveWay { is_wanted: std.sync.Atomic.new(false) } }
+/// A card travelling with an hour can also run out of the time that the layers took.
+pub struct GiveWay { priv is_wanted: std.sync.Atomic<bool>, priv until: Option<u64> }
+pub fn GiveWay.new(until: Option<u64> = .None) -> GiveWay { GiveWay { is_wanted: std.sync.Atomic.new(false), until } }
+pub fn GiveWay.is_timed(way: GiveWay) -> bool { way.until is .Some(_) }
 pub fn GiveWay.ask(way: GiveWay, is_wanted: bool) { way.is_wanted.store(is_wanted, .Release) }
-pub fn GiveWay.is_asked(way: GiveWay) -> bool { way.is_wanted.load(.Acquire) }
+pub fn GiveWay.is_asked(way: GiveWay) -> bool { way.is_wanted.load(.Acquire) || way.until is .Some(end) && std.perf.now_ns() >= end }
 /// None: somebody waits for this work itself, and it goes through to its end.
 pub fn gives_way(way: Option<view GiveWay>) -> bool { if way is .Some(own) { own.is_asked() } else { false } }
 

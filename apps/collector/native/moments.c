@@ -30,7 +30,6 @@ void core_moment_asked(void) {
     u64 nobody = 0, then = now();
     atomic_compare_exchange_strong(&asked_at, &nobody, then);
     atomic_store(&over_at, then);
-    core_word_hour_over();
 }
 static void game_comes(u64 then) {
     u64 since = atomic_exchange(&over_at, 0), gap = then > since ? then - since : 0;

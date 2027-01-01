@@ -6,6 +6,8 @@
 /// Everything here counts in points of the window. The page alone draws in pixels, and works out by itself which of them a point is.
 namespace app.turn
 
+/// So much memory a recording may need that is opened before anybody asks for it.
+priv const NEXT_FILE: u64 = 64 << 20
 priv const PAGE_LAYER: str = "docked bars and page"
 /// How soon and how near the second press of a double click comes, in seconds and points, as egui has it.
 priv const DOUBLE_CLICK: f64 = 0.3
@@ -22,6 +24,7 @@ fn App.pass_time(mut a: App, seconds: f64) needs { Drawing } { a.pass_time_as(se
 fn App.pass_time_as(mut a: App, seconds: f64, play_seconds: f64) needs { Drawing } {
     let undo_before = app.base.undo_seconds_shown(a.state.frames().state())
     let queue: Vec<settings.app.AppEvent> = []
+    if a.state.wants_ahead() { a.state.tell_room(sys.process.memory_carries(NEXT_FILE)) }
     if !a.advance_finish(seconds) { let _ = a.step(.Tick(if a.clock.is_held { 0.0 } else { play_seconds }), mut queue) }
     if app.base.undo_seconds_shown(a.state.frames().state()) != undo_before { a.clock.is_due = true }
     if !a.clock.is_held {

@@ -44,6 +44,28 @@ test "recording commands and the app report several beginnings without calling t
     }
 }
 
+test "a command names the campaign's other recordings that lie beside the one it was given" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
+        let folder = std.r#test.TempDir.with_prefix("beside")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let campaign = publish.made.CAMPAIGN
+        let later = game.text.join_path(folder.path(), "$campaign (2)")
+        std.sys.Fs.make_dir_all(later)?
+        // Where the recorder puts the next part, one that somebody copied beside it, and another campaign's.
+        let (one, two, three, other) = (game.text.join_path(folder.path(), "a.battleplan"), game.text.join_path(later, "b.battleplan"), game.text.join_path(folder.path(), "c.battleplan"), game.text.join_path(folder.path(), "d.battleplan"))
+        for (path, name) in [(one.clone(), campaign.clone()), (two.clone(), campaign.clone()), (three.clone(), campaign.clone()), (other.clone(), "0123abcd-0123-4567-89ab-999999999999")] {
+            let segment = publish.made.segment_in(name, publish.made.a_session(1), [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 2, load: 0, players: 1 }])?
+            publish.made.add_to_recording(path, std.bytes.of_str(name), [segment], "session-1")?
+        }
+        let .Some(command) = agent.registry.find("recording info") else { assert false; return }
+        let pairs: Vec<(str, Vec<str>)> = [(one.clone(), [two.clone(), three.clone()]), (two.clone(), [one.clone(), three.clone()]), (other.clone(), [])]
+        for (path, beside) in pairs {
+            let reply = recording_details(agent.request.Request.new(command, game.json.object([("recording", game.json.of_text(path))])))
+            let told = [warning.message.clone() for warning in reply.warnings if warning.code == "recording.part"]
+            assert told.len() == (if beside.is_empty() { 0u64 } else { 1 }) && beside.all({ own => told[0].contains(own) }) && !told.any({ own => own.contains(other) })
+        }
+    }
+}
 test "late readings reopen with the same data and a plain date" {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()) } {
         let folder = std.r#test.TempDir.with_prefix("hour-marks")?
@@ -204,8 +226,8 @@ test "an hour outside names both ends" {
 
 priv fn refused_file(why: record.file.Refused) -> campaign.open.NotStarted { .Recording(.File(.File(why.clone()))) }
 test "a recording that does not open says so by a code" {
-    let older = open_failure("a.battleplan", refused_file(.OlderFormat { format: 5 }))
-    assert older.code == "recording.olderFormat" && older.class == .Failed && older.message.starts_with("The recording a.battleplan cannot be read: This recording was made with an older BattlePlan nightly")
+    let older = open_failure("a.battleplan", refused_file(.OlderFormat { format: 4 }))
+    assert older.code == "recording.olderFormat" && older.class == .Failed && older.message.starts_with("The recording a.battleplan cannot be read: This recording was made with an older BattlePlan test build")
     assert open_failure("a", refused_file(.DevelopmentBuild)).code == "recording.olderFormat"
     assert open_failure("a", refused_file(.NewerFormat)).code == "recording.newerFormat"
     assert open_failure("a", .Recording(.File(.Contents(.NewerFormat)))).code == "recording.newerFormat"

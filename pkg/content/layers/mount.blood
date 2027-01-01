@@ -31,6 +31,8 @@ pub struct Layer {
     pub dlc_name: Option<str>
     /// A DLC of nothing but looks and sound: another version of it can make no fact, name or text wrong.
     is_only_looks: bool = false
+    /// What is missing of it only didn't answer (`content.Failure.is_passing`).
+    is_unread: bool = false
     /// Where what the game knows of this layer comes from.
     pub facts: Facts
     /// The installed layer as hashed, including its portable descriptor for mods.
@@ -40,6 +42,12 @@ pub struct Layer {
     priv recorded: Option<RecordedLayer>
     /// Read once, before the notice promises a comparison for this layer.
     priv prior: Option<PriorNames> = .None
+    /// Of a mod that is gone: the folders that it had facts in, in small letters, as the recording names them, or for an older one as we kept them.
+    priv had_folders: Option<Set<Vec<u8>>> = .None
+    /// A mod that is gone, read from what we kept of it (`kept_mods`).
+    is_kept: bool = false
+    /// The installed mod in whose place it is read: another state of it, with its descriptor.
+    gave_way: Option<(LayerSource, Option<str>)> = .None
     /// Its files were read, so that their digests are known.
     priv hashed: bool
     priv inventory: Inventory
@@ -56,6 +64,8 @@ priv struct RecordedLayer { hash: [u8; 32], archive: bool, pack: [u8; 32] }
 priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> Layer {
     Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, dlc_name: .None, facts: .Own, pack_at: .None, recorded: .None, hashed: false, inventory: empty_inventory(), descriptor_digest: .None, descriptor_read: .None }
 }
+/// Whether these files were mounted for no recording at all, as for the map before any campaign. What a recording lacks makes no such mount of its own.
+pub fn Mount.is_for_start(mount: Mount) -> bool { mount.recording is .None }
 /// How the layer is called when a person reads it.
 pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
 /// Where a DLC keeps how things look and sound.
@@ -87,6 +97,9 @@ pub fn Layer.covered_files(layer: Layer) -> Vec<Vec<u8>> {
 }
 pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
 /// Whether a file of the layer is refused when it is not the one whose digest is known.
+/// Whether the case of the letters counts in its files' names, as in an archive. What we kept of a mod is packed, and goes on being the folder or the archive that the recording was made with.
+fn Layer.has_case(layer: Layer) -> bool { layer.source is .Archive(_) && !layer.was_folder() }
+fn Layer.was_folder(layer: Layer) -> bool { layer.is_kept && !(layer.recorded is .Some(own) && own.archive) }
 fn Layer.verifies(layer: Layer) -> bool { layer.facts == .Own && (!layer.is_overlay() || layer.hashed) }
 
 /// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
@@ -151,12 +164,47 @@ pub fn Mount.content_digest(mount: Mount) -> Option<[u8; 32]> {
         let layer: view Layer = mount.layers[at]
         let .Some(own) = layer.recorded else { return .None }
         if layer.withheld is .Some(_) { return .None }
-        let id = std.bytes.of_str(layer.id)
-        all.push_u32_le(id.len().to_u32())
-        all.push_bytes(id)
-        all.push_bytes(own.hash)
+        put_named(mut all, layer.id, own.hash)
     }
     .Some(std.crypto.sha256(all))
+}
+/// By what the files of a recording are known from others: two mounts with the same one give everybody the same, for as long as nobody has met a changed file. `seen`: what lay on the disk when it was mounted. The recording alone doesn't
+/// say it: a mod may be another one today, or be put right between two openings.
+@derive(Eq)
+pub struct FilesKey { priv identity: Identity, priv packs: Vec<[u8; 32]>, priv game_dir: str, priv user_dir: str, priv shown: Vec<content.layers.visual.Choice>, priv seen: [u8; 32] }
+/// None: this is no recording's content, or some of it has changed since.
+pub fn Mount.files_key(mount: Mount) -> Option<FilesKey> needs { std.sys.Fs } {
+    let .Some(own) = mount.recording else { return .None }
+    if mount.has_changed() { return .None }
+    .Some(FilesKey { identity: own.identity.clone(), packs: [pack.fingerprint for pack in mount.packs], game_dir: own.options.game_dir.clone(), user_dir: own.options.user_dir.clone(), shown: own.options.window_mods.clone(), seen: mount.looked_at()? })
+}
+/// What the files are that this mount gives now, also where they are no longer those of the recording (`Layers.state_digest`). None while nobody knows that, or when a file has changed since.
+fn Mount.files_digest(mount: Mount) -> Option<[u8; 32]> {
+    if mount.recording is .None || !mount.is_compared() || mount.has_changed() || mount.is_unsound() { return .None }
+    let found = mount.compared()
+    if found.base_uncompared || mount.standing.held.with({ mut held => !held.mods.is_empty() }) { return .None }
+    let all: Vec<u8> = []
+    for at in mount.recorded.at {
+        let layer: view Layer = mount.layers[at]
+        let .Some(own) = layer.recorded else { return .None }
+        put_named(mut all, layer.id, own.hash)
+        put_line(mut all, layer.withheld ?? "")
+        put_line(mut all, layer.unproven ?? "")
+    }
+    for one in found.changed {
+        put_line(mut all, one.kind)
+        put_named(mut all, one.id, one.installed)
+    }
+    for line in found.lines { put_line(mut all, line) }
+    .Some(std.crypto.sha256(all))
+}
+fn put_line(mut all: Vec<u8>, text: str) {
+    all.push_u32_le(std.bytes.of_str(text).len().to_u32())
+    all.push_bytes(std.bytes.of_str(text))
+}
+priv fn put_named(mut all: Vec<u8>, name: str, digest: [u8; 32]) {
+    put_line(mut all, name)
+    all.push_bytes(digest)
 }
 /// What has to match for two mounts to give the same files. The flag keeps reporting changes discovered after the drawings were made.
 pub linear struct FileSource {
@@ -192,6 +240,17 @@ pub fn Mount.close(move mount: Mount) -> Notes {
     pieces.close()
     packs.drain_with { move pack => pack.close() }
     notes.close()
+}
+
+/// Closes all but the recording's pack, for whoever mounts the same once more.
+fn Mount.give_back(move mount: Mount) -> Option<Pack> {
+    let Mount { notes, packs, standing, pieces, .. } = move mount
+    standing.close()
+    pieces.close()
+    let _ = notes.close()
+    let own = try packs.pop_linear()
+    packs.drain_with { move pack => pack.close() }
+    (move own).ok()
 }
 
 /// Runs work that reads many of the mount's files side by side: more of what a recording carries stays unpacked meanwhile.

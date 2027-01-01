@@ -589,10 +589,6 @@ test "what is selected has counters of its own" {
 /// One column at three hours. Division 1 starts moving, 2 comes under the same parent,
 /// 3 has a custom icon hidden by NATO, 4 is a headquarters, 5 and 6 are selected and 8 is foreign.
 priv fn members_at(hour: u32, height: f32) -> Vec<Vec<u32>> {
-    let made = map.layers.counters.Made {
-        viewer: .None, vision: .None, engagements: .None, countries: .None, relations: .None, pins: .None, counters: .None, guns: .None, land_markers: .None, naval_markers: .None, bases: .None, air_missions: .None
-        naval_forces: .None, installations: .None, naval_missions: .None, naval_results: .None, geography: .None, versions: [0; 14]
-    }
     let room = StackRoom.new()
     let rules = JoinRules { is_coarse: height > 300.0f32, by_country: true, nato: hour == 2, splits_selected: height < 100.0f32 }
     for id in 0..9u32 {
@@ -604,7 +600,7 @@ priv fn members_at(hour: u32, height: f32) -> Vec<Vec<u32>> {
             ..division_of(owner, .Some(true))
         })
         room.undecided.push(false)
-        room.fit_unit(made, id.to_u64(), rules)
+        room.fit_unit(.None, .None, .None, id.to_u64(), rules)
     }
     let members: Vec<Vec<u32>> = []
     for list in 0..room.fitting.len() {
@@ -716,6 +712,27 @@ test "places of counters under the pointer are used again" {
     if kept is .Some(last) { hits.take_parts(last, [20.0f32, 30.0f32]) }
     assert hits.part_at(0, [22.0f32, 32.0f32]) is .None && hits.part_at(1, [2.0f32, 2.0f32]) is .None
     assert hits.part_at(1, [22.0f32, 32.0f32]) is .Some(found) && found.control == .Supply && found.rect == [21.0f32, 31.0f32, 2.0f32, 2.0f32]
+}
+
+test "signs beyond a counter take the pointer where they are drawn, even after a move" {
+    let hits = LandHits.nothing()
+    hits.add(.Division, true, [20.0f32, 30.0f32, 10.0f32, 10.0f32], .None, 3, false, false)
+    hits.begin_parts(.Division(8), 7, [20.0f32, 30.0f32], .None)
+    hits.add_part(.DefendingArea, [-6.0f32, 2.0f32, 4.0f32, 4.0f32], map.gui.files.Spot { window: 0, at: 1 })
+    hits.add_part(.InvalidOrders, [8.0f32, -2.0f32, 6.0f32, 4.0f32], map.gui.files.Spot { window: 0, at: 2 })
+    assert hits.contains(0, [14.0f32, 32.0f32])
+    assert hits.part_at(0, [14.0f32, 32.0f32]) is .Some(sign) && sign.control == .DefendingArea
+    assert hits.contains(0, [33.0f32, 29.0f32])
+    assert !hits.contains(0, [18.0f32, 33.0f32]) && !hits.contains(0, [34.0f32, 29.0f32])
+    assert hits.contains(0, [25.0f32, 35.0f32])
+    hits.clear()
+    hits.add(.Division, true, [40.0f32, 50.0f32, 10.0f32, 10.0f32], .None, 3, false, false)
+    let kept = hits.find_parts(.Division(8), 7)
+    assert kept is .Some(_)
+    if kept is .Some(last) { hits.take_parts(last, [40.0f32, 50.0f32]) }
+    assert !hits.contains(0, [14.0f32, 32.0f32])
+    assert hits.contains(0, [34.0f32, 52.0f32]) && hits.contains(0, [53.0f32, 49.0f32])
+    assert hits.part_at(0, [53.0f32, 49.0f32]) is .Some(sign) && sign.control == .InvalidOrders
 }
 
 test "how far an upright bar stands aside" {

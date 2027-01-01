@@ -73,6 +73,8 @@ pub struct Layers {
     trail: Option<view Trail>
     /// See `ahead`.
     is_ahead: bool = false
+    /// See `for_drawing`.
+    is_drawing: bool = false
 }
 
 pub fn Mount.layers(mount: Mount) -> Layers from { mount } { Layers { mount, sees: .Recorded, notes: mount.notes, reads: .None, stop: .None, strict: false, settled: false, trail: .None } }
@@ -96,6 +98,11 @@ pub fn Layers.for_load(layers: Layers) -> Layers from { layers } { Layers { sett
 /// For whoever reads the files before they are compared with the recording's and holds back what he has read until then (`campaign.content.Content.is_guarded`), or only draws by it: nothing is withheld from him meanwhile, so nothing has to be
 /// read once more where the files are the recording's. Behind the comparison this is as everybody else reads.
 pub fn Layers.ahead(layers: Layers) -> Layers from { layers } { Layers { is_ahead: true, ..layers } }
+/// For whoever only draws by the files and tells no figure, name or word of them. Of a mod that is gone, whoever asks for a fact that
+/// it had or may have had itself hears that nobody knows it, and whoever draws has that of the layer beneath.
+pub fn Layers.for_drawing(layers: Layers) -> Layers from { layers } { Layers { is_drawing: true, ..layers } }
+/// Whether that makes a difference here. Without such a mod both are one, also in what is kept.
+fn Layers.draws(layers: Layers) -> bool { layers.is_drawing && layers.mount.layers.any({ layer => layer.is_gone_known() }) }
 /// Why no definition can be vouched for (`Mount.definition_gap`).
 fn Layers.definition_gap(layers: Layers) -> Option<str> { if layers.is_ahead && !layers.mount.is_compared() { .None } else { layers.mount.definition_gap() } }
 /// The same of a mount itself.

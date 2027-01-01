@@ -61,6 +61,7 @@ const MUTE: str = "Mute Map Audio"
 const UNMUTE: str = "Unmute Map Audio"
 const POP_OUT: str = "Pop Out Map"
 const CHOOSE_COUNTRY: str = "Choose Country"
+const LOADING_COUNTRY: str = "Loading Country"
 
 /// The name of a part of the settings.
 pub fn section_label(section: settings.app.Section) -> str {

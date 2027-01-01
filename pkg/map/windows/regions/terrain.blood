@@ -81,14 +81,16 @@ priv fn Ground.sea_text(ground: Ground, province: u32, mut gaps: GroundGaps) -> 
     let basis = ground.rows.world.basis()
     let named: Option<str> = .None
     if map.windows.land_combat.host.province_region(ground.rows.world, province) is .Some(area) && basis.regions.get_view(area) is .Some(own) { named = own.waters()? }
+    // By the region's own word first: the ocean stands only for one that never was a kind of terrain.
+    if named is .Some(word) { basis.terrain_rules.key(word)? }
     let .Some(at) = basis.terrain.naval_category(named) else { fail map.cards.refused("the terrain database declares no ocean") }
-    basis.terrain_rules.key(std.text.from_utf8_lossy(basis.terrain.categories[at].name))?
     ground.prefix(basis.terrain.categories[at].name, mut gaps.dropped)?
 }
 /// What a kind of sea does, before the weather.
 fn Ground.prefix(ground: Ground, name: [u8], mut dropped: Vec<str>) -> str fails { content.Refused } {
     let countries = map.cards.told(try ground.rows.frame.complete<record.tables.domains.world.CountryRow>())?
     let seas = map.cards.lent(part_of(ground.rows.world)?.seas)?
+    ground.rows.world.basis().terrain_rules.key(std.text.from_utf8_lossy(name))?
     seas.prefix(ground.words, ground.rows.world.basis().terrain, name, ground.definitions, tag_of(countries, ground.ours), mut dropped)?
 }
 /// The tag of the country that looks, or why nobody knows it.

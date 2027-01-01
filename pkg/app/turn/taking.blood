@@ -53,7 +53,13 @@ priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEve
         .Shared(seen) => if !a.shared_read(seen, mut queue) { return }
         .Detected(found) => a.has_detected(found, mut queue)
         .IsGame { folder, is_there } => a.game_looked_for(folder, is_there)
-        .Looked { of, news } => a.has_looked(of, news, mut queue)
+        // It comes each second for every open campaign and nearly always brings nothing: then it is no reason for a picture either.
+        .Looked { of, news } => {
+            let (events, about) = (queue.len(), about_following(of.role))
+            let was_told = a.state.notices().about(about) is .Some(_)
+            a.has_looked(of, news, mut queue)
+            if queue.len() == events && (a.state.notices().about(about) is .Some(_)) == was_told { return }
+        }
         .WatchBegan(ticket) => if a.books.watch_ticket == ticket {
             if move std.mem.replace(mut a.books.first_list, .None) is .Some(job) {
                 a.counted.lists += 1
@@ -78,6 +84,7 @@ priv fn App.take(mut a: App, move made: Made, mut queue: Vec<settings.app.AppEve
             a.asked.encoders_of = .Some(backend)
             a.asked.encoders = [found]
         }
+        .KeptMods(found) => a.asked.kept_mods = .Some(found)
         .CacheSize { visit, result } => if visit == a.asked.diagnostics_visit {
             a.asked.cache = .Some(match result {
                 .Ok((bytes, unreadable)) => .Measured { bytes, unreadable, visit }

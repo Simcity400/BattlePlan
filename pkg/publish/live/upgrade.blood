@@ -1,10 +1,9 @@
 /// Brings a finished recording to the format that this BattlePlan writes.
 namespace publish.live
 
-/// `left_out`: how many findings there was no room for. Whoever opens the recording works them out. `most`: how long the file may get by what is worked out later (`past.tell`), and `revision` by which that knows the file again.
-@derive(Copy)
-pub struct Upgraded { pub before: u64, pub after: u64, pub left_out: u64, pub most: u64, pub revision: record.file.RevisionPlace }
-/// Whichever it is, the recording is as it was.
+/// `kept`: how the old file is called now, when it stayed, and `left`: the first folder that earlier tries have left beside it. `left_out`: how many findings there was no room for. Whoever opens the recording works them out. `most`: how long the file may get by what is worked out later (`past.tell`), and `revision` by which that knows the file again.
+pub struct Upgraded { pub before: u64, pub after: u64, pub left_out: u64, pub most: u64, pub revision: record.file.RevisionPlace, pub kept: Option<str> = .None, pub left: Option<str> = .None }
+/// Whichever it is, the recording is as it was, and but for `OnlyKept` under its name.
 pub enum NotUpgraded {
     Stopped
     NoRoom { needed: u64, free: u64 }
@@ -13,6 +12,14 @@ pub enum NotUpgraded {
     /// Somebody wrote into it while it was read.
     Changed
     ReadOnly
+    /// A file or folder of this name lies where an upgrade needs it.
+    InTheWay { path: str }
+    /// The new file is not proved to hold what the recording does. Both stay.
+    Unlike { new: str, why: str }
+    /// Tries that were cut off have left as many folders as there may be. The first is called so.
+    TriesLeft { path: str }
+    /// Another file took the recording's name in the last moment. The recording is as it was, and is called so now.
+    OnlyKept { path: str }
     /// Its last session never ended. Hours of it may still wait with the recorder, so only that one ends it: when the campaign is recorded again.
     Unfinished
     Refused(record.file.Refused)
@@ -22,71 +29,84 @@ pub enum NotUpgraded {
 pub fn can_upgrade(format: u32) -> bool { format == 1 || format >= 6 && format <= 8 }
 /// Bytes of the old file in a second on sixteen threads, before this computer has upgraded anything.
 pub const FIRST_SPEED: u64 = 12_500_000
-/// What an unfinished file is called behind the recording's own name.
-priv const UNFINISHED: str = ".upgrading"
-/// And the file in which parts of it wait, behind that one's.
-priv const WAITING: str = ".parts"
-/// And the old file while the new one gets its name, behind that one's too.
-priv const SECOND: str = ".old"
-
 /// The new file may be a little larger than the old one, and its parts wait beside it, packed lightly: this many hundredths of the old one are asked for.
 priv const ROOM: u64 = 260
 /// What the lists of the revisions behind take at most: 0.16 MB in the two recordings that were measured.
 priv const LISTS: u64 = 200_000
 
-/// Writes a new file beside the old one, compares both as they lie on the disk and gives it the old one's name. Blocks its thread. A stop that comes in the last step
-/// loses: it is `Upgraded` then, never `Stopped` with the new file in place. `is_stopped` is asked before the first step and right before the last one, whatever `stop` says.
+/// Writes a new file beside the old one, compares both as they lie on the disk, whole, and gives it the old one's name (`give_names`). Only right behind that the old file goes. Blocks its thread. A stop that comes in the last step loses: it is `Upgraded` then, never `Stopped`
+/// with the new file in place. `is_stopped` is asked before the first step and right before the last one, whatever `stop` says.
 ///
-/// The recording stays claimed until the new file has its name and nothing is left beside it, so no recorder can add an hour that would go with the old one, and no other upgrade works
-/// with the same names. A program that knows of no claim may bring another recording under the name at any time: that one keeps its name, and this is `Changed`.
+/// The recording stays claimed until the new file has its name, so no recorder can add an hour that would go with the old one, and no other upgrade works beside this. A program that knows of no claim may bring another recording under the name at any time: that one keeps it.
 pub fn upgrade(path: str, told: record.write.Progress, stop: record.write.Stop, is_stopped: () -> bool) -> Upgraded needs { publish.Outside } fails { NotUpgraded } {
     if stop.is_asked() || is_stopped() { fail .Stopped }
-    let (claim, old) = Claim.take(path) catch { why => fail not_claimed(why) }
-    let before = old.length
-    let done = try installed(claim, old, path, told, stop, is_stopped)
+    let (claim, old) = Claim.take(path) catch { why => {
+        if why is .Recording(.Held(.FromNovember)) { return november_upgraded(path, told, stop, is_stopped)? }
+        fail not_claimed(why)
+    } }
+    let done = try later_upgraded(claim, old, path, told, stop, is_stopped)
     old.close()
     claim.give_back()
-    let (treated, revision) = (move done)?
-    let most = (treated.plain + treated.plain / 100 * record.write.MOST_GROWN).saturating_sub(LISTS)
-    Upgraded { before, after: treated.after, left_out: treated.left_out, most, revision }
-}
-priv fn installed(claim: Claim, old: record.file.Container, path: str, told: record.write.Progress, stop: record.write.Stop, is_stopped: () -> bool) -> (record.write.Treated, record.file.RevisionPlace) needs { publish.Outside } fails { NotUpgraded } {
-    if !old.root.open.is_empty() { fail .Unfinished }
-    clear_beside(path)
-    let beside = "$path$UNFINISHED"
-    let (new, treated) = written_beside(old, beside, told, stop)?
-    let placed = try put_in_place(claim, old, new, beside, path, stop, is_stopped)
-    if placed is .Err(_) { remove_own(new.file(), beside) }
-    let revision = new.revision()
-    new.close()
-    if placed is .Err(why) {
-        // Somebody else's recording may lie there by now. When it has the name as well, it is no longer this claim that keeps others away.
-        if claim.is_at(path) { clear_beside(path) } else { clear_upgrade(path) }
-        fail why.clone()
-    }
-    (treated, revision)
-}
-/// Removes a file by the hand that made or read it, and never another one that has the name by now.
-fn remove_own(file: std.os.Fd, path: str) needs { std.sys.Fs, sys.places.Native } {
-    if !sys.opened.is_at(file, path) { return }
-    let held = try sys.places.HeldFile.open(path)
-    if move held is .Ok(own) { if sys.opened.is_at(file, path) { let _ = try own.delete(path) } else { own.close() } }
-}
-/// Gives the new file the name, unless that leads to another file than the one that was read, before or in this very moment. `new`: the file that was compared. Only it may get the name, and only when it has it the old one goes.
-priv fn put_in_place(claim: Claim, old: record.file.Container, new: record.file.Container, beside: str, path: str, stop: record.write.Stop, is_stopped: () -> bool) needs { publish.Outside } fails { NotUpgraded } {
-    if stop.is_asked() || is_stopped() { fail .Stopped }
-    if !claim.is_as_read(old) || !claim.is_at(path) || !sys.opened.is_at(new.file(), beside) { fail .Changed }
-    let is_done = exchange_names(claim, old, new, beside, path)?
-    if is_done { return }
-    let lock = names_of(path)?
-    let done = try change_names(claim, old, new.file(), beside, path)
-    lock.release()
     done?
 }
+priv fn later_upgraded(claim: Claim, old: record.file.Container, path: str, told: record.write.Progress, stop: record.write.Stop, is_stopped: () -> bool) -> Upgraded needs { publish.Outside } fails { NotUpgraded } {
+    if is_waiting(old)? { fail .Unfinished }
+    let (folder, needed) = (game.text.parent_path(path) ?? "", old.length * ROOM / 100)
+    if sys.files.free_space(if folder.is_empty() { "." } else { folder }) is .Some(free) && free < needed { fail .NoRoom { needed, free } }
+    told.begin(old.length)
+    let drawn = never_used()?
+    let number = begun_folder(path, OF_LATER)?
+    let (home, kept) = (numbered("$path${OF_LATER.under_way}", number), numbered("$path${OF_LATER.kept}", number))
+    let work = sys.files.join(home, drawn)
+    let done = try made_in(claim, old, path, home, work, kept, told, stop, is_stopped)
+    leave_folders(work, home)
+    let (treated, revision) = (move done)?
+    Upgraded { before: old.length, after: treated.after, left_out: treated.left_out, most: most_of(treated.plain), revision, left: if number == 1 { .None } else { .Some("$path${OF_LATER.under_way}") } }
+}
+/// Whether hours may still come to it from its last session, or wait for a save of the game. What is saved is named by its place in the file, which is none in another one: whoever opened that would find nothing.
+priv fn is_waiting(old: record.file.Container) -> bool needs { publish.Outside } fails { NotUpgraded } {
+    if !old.root.open.is_empty() { return true }
+    let unpacker = old.unpacker()
+    defer unpacker.close()
+    let saved = old.saved_revision(mut unpacker) catch { why => fail .Refused(why) }
+    saved is .Some(place) && place != old.revision()
+}
+/// Writes and compares in the folder `work`, and gives the new file its name out of `home`.
+priv fn made_in(claim: Claim, old: record.file.Container, path: str, home: str, work: str, kept: str, told: record.write.Progress, stop: record.write.Stop, is_stopped: () -> bool) -> (record.write.Treated, record.file.RevisionPlace) needs { publish.Outside } fails { NotUpgraded } {
+    std.sys.Fs.create_dir(work) catch { error => fail of_file(error) }
+    let file = sys.files.join(work, NEW)
+    let (fd, own) = own_file(file)?
+    let written = try treated_into(old, move fd, sys.files.join(work, "parts"), told, stop)
+    let done: Result<record.file.RevisionPlace, NotUpgraded> = if written is .Err(why) { .Err(why.clone()) } else { try proved(claim, old, own, file, path, home, kept, told, stop, is_stopped) }
+    if done is .Err(why) {
+        // It goes as long as it is not whole, or when somebody asks for the end while it is compared. Behind the comparison it goes too, as long as the recording is under its name as it was compared.
+        let is_needed = why is .Unlike { .. } | .OnlyKept { .. } || !written.is_err() && !(why is .Stopped) && !(claim.is_at(path) && claim.is_as_read(old))
+        if !is_needed { for at in [file, sys.files.join(home, NEW)] { remove_own(own, at) } } else if why is .Changed {
+            // Nobody can say which of both has more.
+            done = .Err(.Unlike { new: sys.files.join(home, NEW), why: "the recording has changed meanwhile" })
+        }
+    }
+    std.sys.Fs.close_quiet(move own)
+    let revision = done?
+    ((move written)?, revision)
+}
+/// `own`: the second hand on the new file, which is called `file`.
+priv fn proved(claim: Claim, old: record.file.Container, own: std.os.Fd, file: str, path: str, home: str, kept: str, told: record.write.Progress, stop: record.write.Stop, is_stopped: () -> bool) -> record.file.RevisionPlace needs { publish.Outside } fails { NotUpgraded } {
+    let (new, written) = compared(old, own, file, told, stop)?
+    defer new.close()
+    // Before it leaves the folder where nobody else can be.
+    if stop.is_asked() || is_stopped() { fail .Stopped }
+    let _ = rename_free(file, sys.files.join(home, NEW))?
+    let is_certain = give_names(claim, .Today(old), new, written, home, path, kept, { => false })?
+    // Every cell of it was just found in the file that has its name now, on the disk as well, and nobody has written into either since. Otherwise it stays, as when somebody holds it, and whoever opens the recording is told.
+    if is_certain && is_as_written(new, written) && sys.opened.is_at(new.file(), path) && claim.is_as_read(old) { claim.remove(kept) }
+    new.revision()
+}
+fn most_of(plain: u64) -> u64 { (plain + plain / 100 * record.write.MOST_GROWN).saturating_sub(LISTS) }
 /// The lock under which the recorder looks for the file of a campaign and opens it, and the library gives another name. Whoever has it never sees a recording between its two names.
-priv fn names_of(path: str) -> sys.places.Lock needs { publish.Outside } fails { NotUpgraded } {
-    let folder = std.path.parent(path) ?? ""
-    let above = std.path.parent(folder) ?? ""
+fn names_of(path: str) -> sys.places.Lock needs { publish.Outside } fails { NotUpgraded } {
+    let folder = game.text.parent_path(path) ?? ""
+    let above = game.text.parent_path(folder) ?? ""
     if !above.is_empty() && game.text.path_name(record.settings.unsaved_folder(above)) == game.text.path_name(folder) { folder = above }
     for _ in 0..PATIENCE {
         let taken = record.settings.try_names(if folder.is_empty() { "." } else { folder }) catch { refused => fail .Failed { why: refused.why.clone() } }
@@ -95,52 +115,9 @@ priv fn names_of(path: str) -> sys.places.Lock needs { publish.Outside } fails {
     }
     fail .InUse
 }
-/// Exchanges both names in one step, looks at what has which name now, and exchanges them back when it isn't these two. False when the system or the drive can't do it.
-priv fn exchange_names(claim: Claim, old: record.file.Container, new: record.file.Container, beside: str, path: str) -> bool needs { publish.Outside } fails { NotUpgraded } {
-    if std.os.target() is .Windows { return false }
-    let exchanged = try sys.places.replace_keeping(beside, path)
-    if exchanged is .Err(refused) {
-        if cannot_exchange(refused.code) { return false }
-        fail of_system(refused.code)
-    }
-    if claim.is_at(beside) && claim.is_as_read(old) && sys.opened.is_at(new.file(), path) {
-        claim.remove(beside)
-        return true
-    }
-    let _ = try sys.places.replace_keeping(beside, path)
-    fail .Changed
-}
-/// The same in two steps, where the system knows no exchange: the old file gets a second name, then the new one its first. Neither step puts a file over another. Windows has a call for both
-/// (`ReplaceFileW`), but refuses it while anybody reads the new file, as a virus scanner does. Cut off in between, `clear_upgrades` gives the old file its name back.
-fn change_names(claim: Claim, old: record.file.Container, new: std.os.Fd, beside: str, path: str) needs { publish.Outside } fails { NotUpgraded } {
-    let second = "$beside$SECOND"
-    // A scanner or a backup may forbid it for a moment, most likely of a file that was just written. Asked before the first step, so that nobody waits between the two.
-    for _ in 0..PATIENCE {
-        if can_be_renamed(beside) && can_be_renamed(path) { break }
-        std.sys.Clock.sleep(std.time.millis(100))
-    }
-    let _ = sys.places.rename_new(path, second) catch { refused => fail of_system(refused.code) }
-    if !claim.is_at(second) || !claim.is_as_read(old) {
-        // When another one has the name by now, `clear_beside` finds a name for this. The same goes for each way back below.
-        let _ = try sys.places.rename_new(second, path)
-        fail .Changed
-    }
-    let _ = sys.places.rename_new(beside, path) catch { refused => {
-        let _ = try sys.places.rename_new(second, path)
-        if refused.is_taken() { fail .Changed }
-        fail of_system(refused.code)
-    } }
-    if !sys.opened.is_at(new, path) {
-        // Another file had the unfinished one's name.
-        let _ = try sys.places.rename_new(path, beside)
-        let _ = try sys.places.rename_new(second, path)
-        fail .Changed
-    }
-    claim.remove(second)
-}
 /// Tenths of a second. Who forbids it for longer is told by the step that is refused.
-priv const PATIENCE: u32 = 50
-priv fn can_be_renamed(path: str) -> bool needs { sys.places.Native } {
+const PATIENCE: u32 = 50
+fn can_be_renamed(path: str) -> bool needs { sys.places.Native } {
     let held = try sys.places.HeldFile.open(path)
     match move held {
         .Ok(own) => {
@@ -150,8 +127,6 @@ priv fn can_be_renamed(path: str) -> bool needs { sys.places.Native } {
         .Err(_) => false
     }
 }
-/// `EINVAL`, `ENOSYS` and `EOPNOTSUPP`, as some drives of Linux answer.
-priv fn cannot_exchange(code: u32) -> bool { code == 22 || code == 38 || code == 95 }
 /// `ERROR_ACCESS_DENIED` and `ERROR_WRITE_PROTECT`, `EACCES`, `EPERM` and `EROFS`.
 priv fn of_system(code: u32) -> NotUpgraded needs { publish.Outside } {
     let is_closed = if std.os.target() is .Windows { code == 5 || code == 19 } else { code == 13 || code == 1 || code == 30 }
@@ -182,40 +157,33 @@ priv fn own_file(path: str) -> (std.os.Fd, std.os.Fd) needs { publish.Outside } 
         }
     }
 }
-/// The new file, compared and on the disk. It stays open: so it is known again whatever name it has.
-priv fn written_beside(old: record.file.Container, beside: str, told: record.write.Progress, stop: record.write.Stop) -> (record.file.Container, record.write.Treated) needs { publish.Outside } fails { NotUpgraded } {
-    let folder = std.path.parent(beside) ?? ""
-    if sys.files.free_space(if folder.is_empty() { "." } else { folder }) is .Some(free) && free < old.length * ROOM / 100 { fail .NoRoom { needed: old.length * ROOM / 100, free } }
-    told.begin(old.length)
-    let (fd, own) = own_file(beside)?
-    let made = try compared(old, move fd, own, beside, told, stop)
-    if made is .Err(_) { remove_own(own, beside) }
-    std.sys.Fs.close_quiet(move own)
-    (move made)?
-}
-/// `own`: the second hand on the file that is written.
-priv fn compared(old: record.file.Container, move fd: std.os.Fd, own: std.os.Fd, beside: str, told: record.write.Progress, stop: record.write.Stop) -> (record.file.Container, record.write.Treated) needs { publish.Outside } fails { NotUpgraded } {
-    let date = (try std.sys.Fs.stat_fd(old.file())).ok()
-    let treated = treated_into(old, move fd, "$beside$WAITING", told, stop)?
+/// The new file, compared and on the disk, and when it was written last before that. It stays open: so it is known again whatever name it has. `own`: a hand on it.
+priv fn compared(old: record.file.Container, own: std.os.Fd, file: str, told: record.write.Progress, stop: record.write.Stop) -> (record.file.Container, std.time.Timestamp) needs { publish.Outside } fails { NotUpgraded } {
     // By the hand and not by the name: what is compared is what was written. Meanwhile it reaches the disk.
     let again = sys.opened.read_again(own)
     let .Some(hand) = move again else { fail .Changed }
-    let new = record.file.Container.over(move hand, beside, .Today) catch { why => fail .Refused(why) }
+    let new = record.file.Container.over(move hand, file, .Today) catch { why => fail unlike(file, why.text()) }
     errdefer new.close()
-    let (is_same, is_there) = scope {
-        let bringing = fork { try sys.places.sync(beside) }
-        let same = try record.write.tells_a_share(old, new, [record.session.OURS_NAME], 0, 1, told, stop, std.u64.MAX)
-        (move same, std.tasks.Task.join_ok(move bringing))
-    }
-    if move is_same is .Err(why) { fail not_written(why) }
-    if move is_there is .Err(refused) { fail .Failed { why: sys.files.system_words(refused.code) } }
     // A list by date keeps its order.
-    if date is .Some(was) && move (try std.sys.Fs.open(beside, .ReadWrite)).ok() is .Some(new_file) {
+    if (try std.sys.Fs.stat_fd(old.file())) is .Ok(was) && move (try std.sys.Fs.open(file, .ReadWrite)).ok() is .Some(new_file) {
         if sys.opened.are_same(new_file, new.file()) { let _ = try std.sys.Fs.set_times_fd(new_file, .Omit, .At { value: was.modified }) }
         std.sys.Fs.close_quiet(move new_file)
     }
-    (move new, treated)
+    let written = std.sys.Fs.stat_fd(new.file()) catch { error => fail of_file(error) }
+    let (is_same, is_there) = scope {
+        let bringing = fork { try sys.places.sync(file) }
+        let same = try record.write.tells_a_share(old, new, [record.session.OURS_NAME], 0, 1, told, stop, std.u64.MAX)
+        (move same, std.tasks.Task.join_ok(move bringing))
+    }
+    if move is_same is .Err(why) {
+        if why is .Stopped { fail .Stopped }
+        let words = not_written(why)
+        fail unlike(file, match words { .Refused(refused) => refused.text(), .Failed { why: own_words } => own_words.clone(), _ => "it could not be compared" })
+    }
+    if move is_there is .Err(refused) { fail .Failed { why: sys.files.system_words(refused.code) } }
+    (move new, written.modified)
 }
+priv fn unlike(new: str, why: str) -> NotUpgraded { .Unlike { new: new.clone(), why: why.clone() } }
 
 priv fn treated_into(old: record.file.Container, move fd: std.os.Fd, waiting: str, told: record.write.Progress, stop: record.write.Stop) -> record.write.Treated needs { publish.Outside } fails { NotUpgraded } {
     // It is ours from here on, also when the recorder's pass writes behind it: the mark of the treatment ends with the next revision that packs.
@@ -244,99 +212,7 @@ priv fn treated_into(old: record.file.Container, move fd: std.os.Fd, waiting: st
     }
 }
 
-/// Takes away what an upgrade left that was cut off with its program or with the power: only files by such a name whose recording stands beside them, and only while this holds that recording, so
-/// no upgrade is under way and none can begin meanwhile.
-pub fn clear_upgrades(folder: str) needs { record.file.Reading, sys.opened.Native, sys.places.Native } {
-    let .Ok(names) = try std.sys.Fs.list(folder) else { return }
-    let recordings: Vec<str> = []
-    for entry in names {
-        for left in left_names("") {
-            if !entry.name.ends_with(left) { continue }
-            let own = sys.files.join(folder, entry.name[..entry.name.len() - left.len()])
-            if record.settings.is_recording(own) && !recordings.contains(own) { recordings.push(own) }
-        }
-    }
-    for path in recordings { clear_upgrade(path) }
-}
-/// A recording of this folder that has only its second name: an upgrade is between its two steps, or was cut off there (`change_names`). Nobody finds it by its own.
-pub fn nameless(folder: str) -> Option<str> needs { std.sys.Fs } {
-    let end = "$UNFINISHED$SECOND"
-    for entry in std.sys.Fs.list(folder) ?? [] {
-        if !entry.name.ends_with(end) { continue }
-        let own = sys.files.join(folder, entry.name[..entry.name.len() - end.len()])
-        if record.settings.is_recording(own) && (try std.sys.Fs.stat(own)).is_err() { return .Some(sys.files.join(folder, entry.name)) }
-    }
-    .None
-}
-/// For whoever doesn't hold the recording at `path`.
-priv fn clear_upgrade(path: str) needs { record.file.Reading, sys.opened.Native, sys.places.Native } {
-    if (try std.sys.Fs.stat(path)).is_err() {
-        // Between the two steps of `change_names` the old file has only its second name.
-        let second = "$path$UNFINISHED$SECOND"
-        if (try std.sys.Fs.stat(second)).is_err() || sys.opened.has_writer(second) || (try sys.places.rename_new(second, path)).is_err() { return }
-    }
-    let claimed = try sys.opened.write_alone(path, .Existing)
-    if move claimed is .Ok(file) {
-        clear_beside(path)
-        std.sys.Fs.close_quiet(move file)
-    }
-}
-priv const RECORDING: str = ".battleplan"
-/// Everything that an upgrade of the recording at `path` may leave.
-priv fn left_names(path: str) -> [str; 3] { ["$path$UNFINISHED$WAITING", "$path$UNFINISHED", "$path$UNFINISHED$SECOND"] }
-/// For whoever holds the recording at `path`. What another program writes stays.
-priv fn clear_beside(path: str) needs { record.file.Reading, sys.opened.Native, sys.places.Native } {
-    for left in left_names(path) {
-        let held = try sys.opened.write_alone(left, .Existing)
-        if move held is .Ok(file) {
-            match whose(left, path) {
-                .Ours => remove_own(file, left)
-                .Anothers => put_aside(left, path)
-                .Unknown => {}
-            }
-            std.sys.Fs.close_quiet(move file)
-        }
-    }
-}
-priv enum Whose { Ours, Anothers, Unknown }
-/// An unfinished file doesn't open. A finished one was made from the recording, or the recording from it. Anything else is a recording that somebody brought under the name while the names
-/// were exchanged, and nobody has it anywhere else. So what couldn't be read just now is nobody's, and stays.
-priv fn whose(left: str, path: str) -> Whose needs { record.file.Reading } {
-    let opened = try record.file.Container.open(left, .Today)
-    match move opened {
-        .Err(why) => match why {
-            .Unopened { .. } | .Unreadable { .. } | .NoMemory | .Superseded { .. } => .Unknown
-            _ => match (try record.file.standing_or_why(left)) { .Err(_) => .Unknown, .Ok(.None) | .Ok(.Some(.UpToDate)) => .Ours, .Ok(_) => .Anothers }
-        }
-        .Ok(own) => {
-            let unpacker = own.unpacker()
-            let recording = try record.file.Container.open(path, .Today)
-            let answer: Whose = match move recording {
-                .Err(_) => .Unknown
-                .Ok(held) => {
-                    let is_ours = record.write.was_made_from(own, held, mut unpacker) || record.write.was_made_from(held, own, mut unpacker)
-                    held.close()
-                    if is_ours { .Ours } else { .Anothers }
-                }
-            }
-            unpacker.close()
-            own.close()
-            answer
-        }
-    }
-}
-/// Gives it a name by which the library shows it.
-priv fn put_aside(left: str, path: str) needs { sys.places.Native } {
-    let stem = path[..path.len() - (if record.settings.is_recording(path) { RECORDING.len() } else { 0 })]
-    for number in 2..1_000u32 {
-        let named = try sys.places.rename_new(left, "$stem ($number)$RECORDING")
-        match named {
-            .Ok(_) => return
-            .Err(refused) => if !refused.is_taken() { return }
-        }
-    }
-}
-priv fn not_written(why: record.write.NotWritten) -> NotUpgraded {
+fn not_written(why: record.write.NotWritten) -> NotUpgraded {
     match why {
         .Stopped => .Stopped
         .Held(refused) => .Refused(refused.clone())

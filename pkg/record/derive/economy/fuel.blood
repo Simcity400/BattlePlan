@@ -29,12 +29,14 @@ pub fn fuel_rates(pack: record.tables.domains.economy.FuelDemandRead) -> FuelRat
     FuelRates { army: try unit_rate(pack.divisions, pack.army_reason), navy: try unit_rate(pack.task_forces, pack.navy_reason), air: try air_rate(pack) }
 }
 priv fn unit_rate(units: [record.tables.domains.economy.FuelDemandUnit], reason: [u8]) -> i64 fails { record.Invalid } {
+    let (sum, lacks) = (0i64, false)
+    for unit in units { if unit.rate_raw is .Some(rate) { sum = sum.wrapping_add(rate) } else { lacks = true } }
+    units_rate(sum, lacks, reason)?
+}
+/// What units want together that add up to `sum`. `lacks`: one's rate isn't known. `reason`: why they were not all read.
+pub fn units_rate(sum: i64, lacks: bool, reason: [u8]) -> i64 fails { record.Invalid } {
     if !reason.is_empty() { fail refuse("fuel current cached-unit census incomplete") }
-    let sum: i64 = 0
-    for unit in units {
-        let .Some(rate) = unit.rate_raw else { fail refuse("fuel current cached-unit rate unavailable") }
-        sum = sum.wrapping_add(rate)
-    }
+    if lacks { fail refuse("fuel current cached-unit rate unavailable") }
     sum
 }
 priv fn air_rate(pack: record.tables.domains.economy.FuelDemandRead) -> i64 fails { record.Invalid } {

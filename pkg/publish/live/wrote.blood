@@ -30,6 +30,9 @@ fn Wrote.hold(mut wrote: Wrote, file: std.os.Fd) needs { publish.Outside } fails
     if std.mem.replace(mut wrote.fd, .Some(move again)) is .Some(before) { std.sys.Fs.close_quiet(move before) }
 }
 
+/// One more hand on the file, once there is one.
+fn Wrote.again(wrote: Wrote) -> Option<std.os.Fd> needs { publish.Outside } { if wrote.fd is .Some(fd) { sys.opened.read_again(fd) } else { .None } }
+
 /// The newest state of the file, whatever else has its name by now.
 fn Wrote.container(wrote: Wrote) -> record.file.Container needs { publish.Outside } fails { Failed } {
     let .Some(fd) = wrote.fd else { fail wrong("${wrote.path}: nothing was written yet") }

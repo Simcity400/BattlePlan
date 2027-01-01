@@ -255,7 +255,8 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
         let was_part = place < out.pages.len() && out.pages[place].is_part && out.searches.awaits_rest
         if place < out.pages.len() {
             let held = std.mem.replace(mut out.pages[place].moments, .None)
-            if out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && asks_alike(out.pages[place].ask, question.ask) { moments = move held }
+            // They name rows by where they stand, and in a part, or in another one, these stand elsewhere.
+            if out.pages[place].of_part == number && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && asks_alike(out.pages[place].ask, question.ask) { moments = move held }
         }
         // Its rows are picked among moments for which nothing was lacking.
         let is_whole = was_whole && moments is .Some(_)
@@ -531,6 +532,25 @@ priv fn admitted_in(all: facts.kit.Every, ask: facts.kit.PageAsk) -> Set<(u32, u
     admitted
 }
 
+/// Which entries of a log somebody sees who scrolls through these pages: none from `until` on, counted from the first of the log. A name can need the world of its own hour, a hundred of them on a page of 22 years, and the rows below those in sight do without: they get all other names, and
+/// these when they come into sight. `adds`: others look at the same pages and see what they have said. Of a page that nobody scrolls through all is seen.
+pub fn Answers.look_at(mut out: Answers, places: [u64], until: u64, adds: bool) {
+    for place in places {
+        if place >= out.pages.len() || !out.pages[place].ask.is_scrolled { continue }
+        out.pages[place].seen_until = if adds { std.num.max(out.pages[place].seen_until, until) } else { until }
+    }
+}
+/// The rows among some of a page that are seen, and those below them.
+priv fn GivenPage.in_sight(given: GivenPage, rows: [u32]) -> (Vec<u32>, Vec<u32>) {
+    if given.seen_until == std.u64.MAX || !given.ask.is_scrolled { return (rows.to_vec(), []) }
+    let (entries, last, first_unseen) = (given.ask.offset, std.u64.MAX, std.u32.MAX)
+    for row in given.page.rows {
+        if row.position != last { entries += 1; last = row.position }
+        if entries > given.seen_until { first_unseen = row.first; break }
+    }
+    ([row for row in rows if row < first_unseen], [row for row in rows if row >= first_unseen])
+}
+
 /// The names of some rows of a page, counted as in its answer.
 pub fn page_names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { names_of_page(on, kept, found, mut out, place, rows, true)? }
 /// Names whatever is new on these pages and is said there, and reads the worlds of the hours that a text is told from. For whoever has several pictures made side by side behind it: none of them reads a world, so one with a text that waited would be made twice.
@@ -540,6 +560,11 @@ pub fn name_pages(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
     for place in places {
         // What somebody else lacked before tells nothing of this page.
         let was_short = facts.kit.Content.lacks_files()
+        let every: Vec<u32> = [row.to_u32() for row in 0..out.pages[place].page.answer.keys.len()]
+        let (seen, _) = out.pages[place].in_sight(every)
+        let answer = std.mem.replace(mut out.pages[place].page.answer, facts.kit.Answer.new(out.pages[place].page.answer.at, []))
+        if out.pages[place].book.take_up(answer, seen) { out.pages[place].is_told = false }
+        out.pages[place].page.answer = move answer
         let given: view GivenPage = out.pages[place]
         // Without a world to wait for its rows are named with its picture, in the task of its own.
         if given.ask.is_unnamed || given.is_told && out.searches.makes_logs && !out.searches.is_played { continue }
@@ -568,8 +593,20 @@ priv fn names_of_page(on: record.file.Recording, kept: record.hour.Kept, found: 
     let source: view [Found] = if out.pages[place].of_part is .Some(number) {
         if part is .Some(own) && own.number == number { own.found.view_of() } else { nobody.view_of() }
     } else if newest is .Some(own) { own.found.view_of() } else { found }
-    let names = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, brings)
-    if out.is_apart && names is .Ok(told) && told.await_worlds() { out.lacks_worlds = true; book.forget_awaited() }
+    let (seen, unseen) = out.pages[place].in_sight(rows)
+    let _ = book.take_up(answer, seen)
+    let fresh = book.unnamed(answer, unseen, at)
+    if !fresh.is_empty() {
+        let has_waited = facts.kit.Content.awaits_worlds()
+        let below = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, fresh, false)
+        if below is .Ok(_) { book.put_off(answer, fresh, at.hour) }
+        // Others name rows at the same time, and what they wait for stays.
+        if !out.is_apart && !has_waited { facts.kit.Content.forget_worlds() }
+    }
+    let names = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, seen, brings)
+    if out.is_apart && names is .Ok(told) && told.await_worlds() { out.lacks_worlds = true }
+    if !unseen.is_empty() && names is .Ok(_) { names = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, false) }
+    if out.lacks_worlds { book.forget_awaited() }
     out.put_back(place, is_aside, move laid)
     out.pages[place].page.answer = move answer
     out.pages[place].book = move book
@@ -580,7 +617,8 @@ fn Answers.remember_in_index(mut out: Answers, place: u64, is_whole: bool) {
     if place >= out.pages.len() || out.pages[place].of_part.is_some() || out.pages[place].by_newest || out.pages[place].book.is_empty() { return }
     let dataset = out.pages[place].dataset
     let at = out.pages[place].page.answer.at
-    let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[place].page.answer.keys.len()]
+    // What nobody has seen yet still waits, and whoever searches needs all of it.
+    let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[place].page.answer.keys.len() if !out.pages[place].book.is_put_off(out.pages[place].page.answer, row.to_u32())]
     let index = out.lend_index(dataset)
     index.take_from(out.pages[place].book, out.pages[place].page.answer, rows, at)
     if is_whole { index.is_whole_so_far() }

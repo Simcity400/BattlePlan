@@ -27,8 +27,9 @@ fn ModelList.prepare<S: map.windows.equipment.DesignSource>(mut models: ModelLis
     if models.units == units && models.category == category && models.excluded == excluded { return }
     models = ModelList { units, category, excluded }
     if models.units.is_empty() { return }
-    models.unit = priority_unit(given, around.template, models.units)
-    models.figure = figure_unit(given, models.units, models.unit)
+    models.unit = priority_unit(given, around.template, shown)
+    // Without a leading unit the portrait stays the recorded template's.
+    models.figure = figure_unit(given, models.units, if models.unit.is_empty() { around.template.unit } else { models.unit })
     let .Ok(roster) = given.content.roster else { return }
     if models.gather(given, around, roster, mut designer, source) is .Err(why) { models.gap = .Some(why.clone()) }
 }
@@ -118,7 +119,7 @@ priv fn ModelList.gather<S: map.windows.equipment.DesignSource>(mut models: Mode
         }
         kinds.sort_by { a, b => a.0.cmp(b.0) }
         for (_, archetype) in kinds {
-            let designs = designer.equipment_choices(given.hour.tables, around.template.locals_of, archetype)?
+            let designs = designer.figure_designs(given.hour.tables, around.template.locals_of, archetype)?
             for id in designs {
                 if models.excluded.contains(id) { continue }
                 let design = design_of(given, around, sheets, unit.category, id)?
@@ -163,22 +164,20 @@ priv fn Nation.candidates<S: map.windows.equipment.DesignSource>(nation: Nation,
         tag: nation.tag, cosmetic: nation.cosmetic, culture: nation.culture, key: unit.key, sprite: unit.sprite
         selected_sprite: design.sprite, selected: .Some(design.level)
     }
-    let numbered: Vec<content.graphics.equipment_graphics.Candidate> = []
-    let made = naming.add_numbered(group.variants.clone(), group.best, 0, { name => roster.has_entity(name) }, mut numbered) catch { content.Refused { why } => return .Err(why) }
+    let candidates = source.models(design.country, design.creator, design.key, .Some(unit.key.clone()))?
+    let pooled: Vec<str> = [own.entity.clone() for own in candidates]
+    let made = naming.add_numbered(group.variants.clone(), group.best, 0, { name => roster.has_entity(name) }, mut candidates) catch { content.Refused { why } => return .Err(why) }
     let texts: view content.texts.localisation.Localisation = given.given.texts
     let names: Vec<Result<Vec<u8>, str>> = [.Ok(std.bytes.of_str(map.windows.equipment.text_or_key(texts, "USE_DEFAULT_MODEL")).to_vec())]
     let entities: Vec<str> = []
-    let pictures = source.models(design.country, design.creator, design.key, .Some(unit.key.clone()))?
-    if !design.explicit.is_empty() && roster.has_entity(design.explicit) { entities.push(design.explicit.clone()) }
-    for model in pictures {
-        if !model.is_empty() && roster.has_entity(model) && !entities.contains(model) { entities.push(model.clone()) }
+    if !design.explicit.is_empty() && roster.has_entity(design.explicit) && !candidates.any({ own => own.entity == design.explicit }) {
+        entities.push(design.explicit.clone())
+        names.push(.Ok(std.bytes.of_str(design.label).to_vec()))
     }
-    for _ in entities { names.push(.Ok(std.bytes.of_str(design.label).to_vec())) }
-    for model in numbered {
-        if entities.contains(model.entity) { continue }
+    for model in candidates {
         let label = design.label.clone()
         for (entity, origin) in made {
-            if entity != model.entity { continue }
+            if entity != model.entity || pooled.contains(entity) { continue }
             match origin {
                 .Subunit => { label = country_name(texts, nation.tag, unit.key) }
                 .Listed(id) | .Best(id) => if id != design.level.design { label = group.names.get_cloned(id) ?? label.clone() }

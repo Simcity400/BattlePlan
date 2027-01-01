@@ -40,6 +40,8 @@ pub struct BasisGiven {
     ahead: Option<view Ahead> = .None
     /// How the player has the camera lean, where the settings say it.
     tilt: Option<f32> = .None
+    /// The map of the same files before a save in a mod.
+    before: Option<view Basis> = .None
 }
 
 /// How high the land lies, one byte a pixel, the northern row first, in a kept file of its own: eleven megabytes that are only looked up.
@@ -117,6 +119,8 @@ pub linear struct Basis {
     pub terrain: content.script.terrain.TerrainDefinitions
     pub terrain_rules: content.layers.reach.Catalogue
     pub province_rules: content.layers.reach.Catalogue
+    /// Which buildings may say something else in the campaign. Whoever tells a figure by one asks; where one stands and how it looks is today's.
+    pub building_rules: content.layers.reach.Catalogue
     pub files: content.script.terrain.DefaultMap
     pub bitmaps: Bitmaps
     /// How provinces lie beside each other and where, for raids, invasions, stripes and tooltips: one, or none with the reason.
@@ -177,9 +181,9 @@ pub struct Changed { pub why: str }
 /// `stop` ends the load early when nobody wants the map any more.
 pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> Basis needs { Loading } fails { content.Failure, Changed } { Basis.load_ahead(move mount, ask, shaders, stop, .None)? }
 /// The same, and beside the readers what `Ahead` says.
-pub fn Basis.load_ahead(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store, stop: content.layers.Stop, ahead: Option<view Ahead>) -> Basis needs { Loading } fails { content.Failure, Changed } {
+pub fn Basis.load_ahead(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store, stop: content.layers.Stop, ahead: Option<view Ahead>, before: Option<view Basis> = .None) -> Basis needs { Loading } fails { content.Failure, Changed } {
     if ask.cache is .Some(folder) { mount.keep_soon(folder, ask.program) }
-    match move mount.loading({ => try read_contents(mount.layers().stopped_by(stop), ask, shaders, ahead) }) {
+    match move mount.loading({ => try read_contents(mount.layers().stopped_by(stop), ask, shaders, ahead, before) }) {
         .Ok(contents) => basis_of(move mount, ask, move contents)
         .Err(failure) => {
             let changed = changed_under(mount, failure)

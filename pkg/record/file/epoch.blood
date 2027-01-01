@@ -248,7 +248,7 @@ pub fn SharedEvents.nothing() -> SharedEvents { SharedEvents { section: .None, w
 /// Decodes one column of a bundle, whose changes share their rows and hours with the other columns.
 priv fn open_bundled<W: Watcher>(raw: [u8], slot: u16, entry: EpochEntry, part: EpochPart, hour: i32, wanted_rows: Chunks, mut events: SharedEvents, mut watcher: W) -> Plane fails { Refused } {
     let c = open_section(.Bundle, raw)?
-    let head = BundleHead.read(mut c)?
+    let head = BundleHead.read(mut c, part.coding)?
     let wanted = slot.to_u64()
     if wanted >= head.columns.len() { fail damaged(BUNDLE, "names an invalid column slot") }
     let column = head.columns[wanted]

@@ -8,15 +8,9 @@ priv const BURST: u64 = 8 << 20
 priv const PIECE: u64 = 64 << 10
 priv const SECOND: u64 = 1_000_000_000
 priv const CATCH_UP_WORKERS: u64 = 4
-/// While the game runs, long work is done for so long at once, and then the processor is left for so long: a recording's first hour, a commit, a compaction. On four threads nearly
-/// every one of them is the game's, and tenths of a second of ours in one go hold up whoever stands behind them. The hours behind the first are not cut up so: they are a few
-/// milliseconds each, and one that finds the tables of the last one gone from the caches takes a quarter longer.
-priv const STEP: u64 = 4_000_000
-priv const REST: u64 = 8_000_000
-
 @derive(Copy, Eq)
 pub enum Manner {
-    /// The game runs: one thread, and the disk no faster than its share. The recorder's helper gives way to the game as a whole then (`sys.process.give_way`), and no longer once it has fallen behind.
+    /// The game runs: one thread, and the disk no faster than its share.
     Background
     /// The same, but the recorder fell behind: more threads, as fast as they can.
     CatchUp
@@ -44,17 +38,10 @@ priv struct State {
     /// When the bytes that were asked for so far are paid.
     paid: u64
     timings: [Option<u64>; 5]
+    /// What was done since the game's end, each with the time from there to its end.
+    steps: Vec<(str, u64)> = []
     /// Hours taken from this session's journals, including declined loads. Unknown after a takeover.
     taken: Option<u64> = .Some(0)
-}
-
-/// The two of our threads that work while the game runs.
-@derive(Copy, Eq)
-pub enum Hand {
-    /// Takes the hours over and commits them.
-    Writer
-    /// Lays compactions out.
-    Beside
 }
 
 /// One for a recorder, lent to all its threads. It has to be closed, but isn't marked `linear`: the compiler lends no value with
@@ -63,23 +50,15 @@ pub struct Pace {
     state: Mutex<State>
     /// Has a permit as long as nothing is held back. Who waits for the disk's share waits for it, and gives it on at once.
     free: std.sync.Semaphore
-    /// When each hand has rested last.
-    writer_rested: std.sync.Atomic<u64>
-    beside_rested: std.sync.Atomic<u64>
-    word: GameWord
-    /// Somebody waits for hours, or has said something that nobody has heard yet: the game's word doesn't count until then.
-    is_wanted: std.sync.Atomic<bool>
-    is_called: std.sync.Atomic<bool>
     wrote: std.sync.Atomic<u64>
 }
 
 pub fn Pace.new() -> Pace needs { std.sys.Clock } {
-    Pace { state: Mutex.new(State { is_behind: false, promoted: .None, paid: std.sys.Clock.now(), timings: [.None; 5] }), free: std.sync.Semaphore.new(0), writer_rested: std.sync.Atomic.new(0u64), beside_rested: std.sync.Atomic.new(0u64), word: GameWord.nobody(), is_wanted: std.sync.Atomic.new(false), is_called: std.sync.Atomic.new(false), wrote: std.sync.Atomic.new(0u64) }
+    Pace { state: Mutex.new(State { is_behind: false, promoted: .None, paid: std.sys.Clock.now(), timings: [.None; 5] }), free: std.sync.Semaphore.new(0), wrote: std.sync.Atomic.new(0u64) }
 }
 
 pub fn Pace.close(move pace: Pace) {
-    let Pace { state, word, .. } = move pace
-    word.close()
+    let Pace { state, .. } = move pace
     let _ = Mutex.into_inner(move state)
 }
 
@@ -118,48 +97,8 @@ pub fn Pace.since_promoted(pace: Pace) -> Option<u64> needs { std.sys.Clock } {
     .Some(std.sys.Clock.now().saturating_sub(at))
 }
 
-/// From now on the word of the session's collector counts: nothing is done while the game takes all that it can get.
-pub fn Pace.listen(pace: Pace, session: str) { pace.word.listen(session) }
-/// Whether the game waits by itself, as its collector says. Nothing where none does: then the recorder works beside the game, in small pieces.
-pub fn Pace.game_rests(pace: Pace) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } { pace.word.rests() }
-/// How soon that is worth asking again.
-pub fn Pace.asks_again_in(pace: Pace) -> u64 needs { std.sys.Clock } { pace.word.asks_again_in() }
-/// Whether hours are wanted whatever the game does.
-pub fn Pace.want(pace: Pace, is_wanted: bool) { pace.is_wanted.store(is_wanted, .Release) }
-/// Somebody has said something. Until it is `heard` nobody waits for the game.
-pub fn Pace.call(pace: Pace) { pace.is_called.store(true, .Release) }
-pub fn Pace.heard(pace: Pace) { pace.is_called.store(false, .Release) }
-/// Whether to do nothing now.
-pub fn Pace.holds_back(pace: Pace) -> bool needs { std.sys.Fs, std.sys.Clock } { !pace.is_wanted.load(.Acquire) && !pace.is_called.load(.Acquire) && pace.manner() == .Background && pace.game_rests() == .Some(false) }
-/// Waits until the game waits by itself, or somebody for us. `is_awaited`: another one of ours for whoever asks here.
-pub fn Pace.stand_back(pace: Pace, is_awaited: () -> bool) needs { std.sys.Fs, std.sys.Clock } { while !is_awaited() && pace.holds_back() { std.sys.Clock.sleep(std.time.nanos(pace.asks_again_in())) } }
-
-/// Asked between two pieces of work, as often as one likes: rests when that is due. Whether the hand has to do alone what is to be done, so that no more threads of ours
-/// stand in the game's way; once nothing is held back it is false, and nobody rests.
-pub fn Pace.step(pace: Pace, hand: Hand) -> bool needs { std.sys.Fs, std.sys.Clock } { pace.step_unless(hand, { => false }) }
-/// The same for one that another of ours may wait for.
-pub fn Pace.step_unless(pace: Pace, hand: Hand, is_awaited: () -> bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    if pace.manner() == .Background {
-        pace.stand_back(is_awaited)
-        // A game that waits needs no processor of ours back.
-        if pace.manner() == .Background && pace.game_rests() == .Some(true) { return true }
-    }
-    let rested = match hand { .Writer => pace.writer_rested.load(.Relaxed), .Beside => pace.beside_rested.load(.Relaxed) }
-    let has_worked = std.sys.Clock.now().saturating_sub(rested) >= STEP
-    if pace.manner() != .Background { return false }
-    if has_worked {
-        std.sys.Clock.sleep(std.time.nanos(REST))
-        let now = std.sys.Clock.now()
-        match hand { .Writer => pace.writer_rested.store(now, .Relaxed), .Beside => pace.beside_rested.store(now, .Relaxed) }
-    }
-    true
-}
-
-/// Only the first hour is long enough to rest within it. Its whole tables can be shared while the game itself is paused.
-pub fn Pace.goes_on(pace: Pace, is_first: bool) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    if !is_first { return pace.manner() == .Background }
-    pace.step(.Writer) && pace.game_rests() != .Some(true)
-}
+/// Whether the writer does alone what is to be done, so that no more threads of ours stand in the game's way. Asked between two pieces of work, for that may change in the middle of an hour or a commit.
+pub fn Pace.is_alone(pace: Pace) -> bool { pace.manner() == .Background }
 
 /// How long it takes to pay for so many bytes.
 priv fn cost(bytes: u64) -> u64 { bytes / BYTES_A_SECOND * SECOND + bytes % BYTES_A_SECOND * SECOND / BYTES_A_SECOND }
@@ -194,6 +133,13 @@ priv fn State.add(mut state: State, at: u64, since: u64, now: u64) {
     let before = state.timings[at] ?? 0
     state.timings[at] = .Some(before + now.saturating_sub(std.num.max(since, promoted)))
 }
+
+/// Notes that something of the end is done. For the log: on a full computer an end takes long although no part of it does.
+pub fn Pace.mark(pace: Pace, step: str) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    pace.state.with { mut state => if state.promoted is .Some(at) { state.steps.push((step.clone(), now.saturating_sub(at))) } }
+}
+pub fn Pace.steps(pace: Pace) -> Vec<(str, u64)> { pace.state.with { mut state => state.steps.clone() } }
 
 /// Count an hour once its journal record has advanced.
 pub fn Pace.took_hour(pace: Pace) {

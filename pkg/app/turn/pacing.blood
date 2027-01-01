@@ -203,11 +203,11 @@ fn App.what_moves(a: App) -> Vec<str> {
     if out.is_empty() { out.push("other") }
     out
 }
-/// `content`, `clock`, `motion:bars.plate,menus`, `-` for a turn that drew nothing: the last word of its mark. `same`: it was drawn for content, and not one pixel is another than before.
+/// `content`, `content+window` where a window that was clicked in this very turn has its rows, `clock`, `motion:bars.plate,menus`, `-` for a turn that drew nothing: the last word of its mark. `same`: it was drawn for content, and not one pixel is another than before.
 fn App.drawn_for_told(a: App) -> str {
     match a.clock.mark_for {
         .Nothing => "-"
-        .Content => if !a.own.screen.is_empty() && a.own.screen[0].picture.areas().is_empty() { "same" } else { "content" }
+        .Content => if !a.own.screen.is_empty() && a.own.screen[0].picture.areas().is_empty() { "same" } else if a.own.maps.has_its_rows { "content+window" } else { "content" }
         .Clock => "clock"
         .Motion => "motion:${std.text.join(a.clock.motions, ",")}"
     }

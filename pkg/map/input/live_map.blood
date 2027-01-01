@@ -29,6 +29,8 @@ pub linear struct LiveMap {
     last_shown: Option<Shown> = .None
     click: u64 = 0
     clicked: Option<HeldClick> = .None
+    /// The seas wait for the files to be compared, and a mod is reason enough to do it before anybody points at something.
+    wants_proof: bool = false
     details: Vec<map.raids.RaidDetails> = []
     needs_raid_list: bool = false
     card: CardHeld = CardHeld {}
@@ -73,8 +75,24 @@ pub linear struct LiveMap {
     rests: bool = false
     /// Whether a battle or map window is waiting to appear, so heavy background map models and scripts yield to its sprites.
     awaits_window: bool = false
+    /// The job that finds what a click on the ground opens, until the one that writes that window is in line behind it (`LiveMap.ask_behind_click`).
+    opens_behind: Option<u64> = .None
+    /// `LiveMap.set_room_ahead`.
+    has_room_ahead: bool = true
+    /// The window for which this turn has asked rows because somebody has clicked, and how long its picture may wait for them.
+    rows_for: Option<u64> = .None
+    rows_wait: map.view.SoughtWait = map.view.SoughtWait {}
+    /// How long the last ones of each kind of window took (`kind_of`): one that needs longer than a picture is not waited for.
+    rows_took: [map.view.SoughtWait; 8] = [map.view.SoughtWait {}; 8]
     /// Jobs that are under way, by their tickets.
     under_way: Vec<UnderWay> = []
+    at_pointer: AtPointer = AtPointer {}
+    /// The kinds of window of which none was written since the map opened (`LiveMap.ask_ahead`), and how far the still map had come when the first of them was written last.
+    ahead: Vec<AheadKind> = AHEAD_KINDS.to_vec()
+    ahead_with: Option<map.windows.land_combat.host.StillStamp> = .None
+    /// The hour at which that began, and once all of them are written at the same one, that hour: what a window asks of it lies in its room then, a click and a card ask for a few rows, and nobody decodes the whole hour for them.
+    ahead_from: Option<record.file.RunHour> = .None
+    ahead_at: Option<record.file.RunHour> = .None
     /// The designs of planes whose picture the open window lacks, and those that were answered.
     designs: Vec<facts.kit.DesignPicture> = []
     pictures: map.windows.land_combat.host.DesignPictures = map.windows.land_combat.host.DesignPictures {}
@@ -137,7 +155,7 @@ struct HeldClick { ask: map.input.clicks.ClickAsk, place: Option<map.raids.Offer
 /// A sound of the interface. `control`: what was clicked, so that a second click begins it anew.
 struct Heard { effect: str, control: Option<u64>, order: u64 }
 @derive(Copy, Eq)
-enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, Scripts, Models, Passes, Shape, Sprites, Cursors }
+enum AskedFor { Click, Raid, Card, Pointer, Window(u64), Names, NextHour, Scripts, Models, Passes, Shape, Sprites, Cursors, Ahead, AtPointer, Behind }
 /// A job that was handed out and has not come back. `question`: of those that ask about the picture on the screen.
 @derive(Copy, Eq)
 struct UnderWay { ticket: u64, asked: AskedFor, question: Option<Question> = .None }
@@ -222,6 +240,10 @@ pub fn LiveMap.give_up_scripts(mut own: LiveMap) -> Vec<script.triggers.World> {
 
 /// The state begins with nothing when it takes a map that is there already, one that comes back or one that was loaded for a film: the modes and the chosen plane are told once more. For
 /// `settings.map.MapEffect.Create`.
+/// The pictures of a file that only this map has on the card.
+pub fn LiveMap.from_file(own: LiveMap, parts: map.world.Parts, path: str, mut out: Vec<map.base.FromFile>) { for view_ in own.view_ { view_.from_file(parts, path, mut out) } }
+/// Pictures of the map's files have been put into the textures that show them.
+pub fn LiveMap.is_repainted(mut own: LiveMap) { for at in 0..own.view_.len() { own.view_[at].forget_land() } }
 pub fn LiveMap.tell_again(mut own: LiveMap) {
     own.choices.has_told_modes = false
     own.plane_told = []
@@ -324,6 +346,7 @@ fn LiveMap.refresh_windows(mut own: LiveMap) {
     let raid_click = own.clicked is .Some(click) && click.place.is_some()
     own.under_way.retain({ held => !(held.asked is .Window(_) | .Raid) && !(raid_click && held.asked == .Click) })
     for window in mut own.over[0].windows { window.grown() }
+    own.forget_at_pointer()
     own.is_restless = true
 }
 
@@ -346,6 +369,13 @@ pub fn LiveMap.go(mut own: LiveMap, given: map.view.MapGiven, source: map.view.S
     let result = try own.turn(for_windows(given, windows), source, now, wants, mut card, mut ring)
     own.windows = move windows
     result?
+}
+/// Behind `go`, in the same turn: the window that was clicked has got its rows since, and stands in this very picture. What was heard is done already, and the ground stays as `go` has left it.
+pub fn LiveMap.go_with_rows(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow) needs { MapTurning } {
+    let windows = std.mem.replace(mut own.windows, map.gui.files.WindowSet {})
+    let _ = own.carry_out(for_windows(given, windows), source, now, map.gui.sprites.extent_of(now.size, own.ui_scale))
+    own.windows = move windows
+    own.is_new = true
 }
 fn for_windows(given: map.view.MapGiven, windows: map.gui.files.WindowSet) -> map.view.MapGiven from { given, windows } {
     map.view.MapGiven { world: given.world.with_windows(windows), ..given }
@@ -514,16 +544,22 @@ pub fn LiveMap.bytes(own: LiveMap) -> (u64, u64) { (own.view_[0].bytes(), 0) }
 /// A text that somebody wants on the clipboard: the list of limitations. Taken once.
 pub fn LiveMap.take_copy(mut own: LiveMap) -> Option<str> { std.mem.replace(mut own.copied, .None) }
 /// Shows the list of limitations open or closed (Rust: `diagnostics_open`).
-/// What the windows of states, units and battles show that stand open, the lowest first: for a map that takes the place of this one.
-pub fn LiveMap.open_windows(own: LiveMap) -> Vec<map.reads.combat.Selection> {
-    let out: Vec<map.reads.combat.Selection> = []
-    for slot in [MAIN_WINDOW, AIR_WINDOW] { if own.over[0].windows[slot].is_open() && own.over[0].windows[slot].selection is .Some(one) { out.push(one) } }
+/// A window of a state, a unit or a battle that stands open, and where.
+@derive(Copy)
+pub struct OpenWindow { pub selection: map.reads.combat.Selection, place: map.windows.land_combat.host.WindowPlace }
+/// Those that stand open, the lowest first: for a map that takes the place of this one.
+pub fn LiveMap.open_windows(own: LiveMap) -> Vec<OpenWindow> {
+    let out: Vec<OpenWindow> = []
+    for slot in [MAIN_WINDOW, AIR_WINDOW] { if own.over[0].windows[slot].is_open() && own.over[0].windows[slot].selection is .Some(selection) { out.push(OpenWindow { selection, place: own.over[0].windows[slot].place() }) } }
     out
 }
-/// The windows of the map that this one takes the place of, as they stand now: whoever closed or opened one meanwhile did it there.
-pub fn LiveMap.take_windows(mut own: LiveMap, open: Vec<map.reads.combat.Selection>) {
+/// The windows of the map that this one takes the place of, where they stand now: whoever closed, opened or moved one meanwhile did it there.
+pub fn LiveMap.take_windows(mut own: LiveMap, open: [OpenWindow]) {
     let mine = own.open_windows()
-    for one in mine { if !open.contains(one) { own.over[0].windows[window_of(one)].close() } }
-    for one in open { if !mine.contains(one) { own.open_window(one) } }
+    for one in mine { if !open.any({ other => other.selection == one.selection }) { own.over[0].windows[window_of(one.selection)].close() } }
+    for one in open {
+        if !mine.any({ other => other.selection == one.selection }) { own.open_window(one.selection) }
+        own.over[0].windows[window_of(one.selection)].put(one.place)
+    }
 }
 pub fn LiveMap.open_limits(mut own: LiveMap, is_open: bool) { own.limits.is_open = is_open }

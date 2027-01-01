@@ -5,13 +5,13 @@ namespace map.counters.naval
 /// Whether two task forces at sea, by their places in `at_sea`, share a counter. `first` is the first of its group, as the game asks. `coarse`:
 /// the camera is so high that countries are drawn as one. `by_country`: plates have the colours of countries, so only one country's join.
 /// Whether both are picked or neither is stays with whoever stacks, as for divisions.
-pub fn SeaForces.can_join(forces: SeaForces, first: u32, other: u32, made: map.layers.counters.Made, coarse: bool, by_country: bool) -> bool {
+pub fn SeaForces.can_join(forces: SeaForces, first: u32, other: u32, countries: Option<view map.layers.counters.Countries>, coarse: bool, by_country: bool) -> bool {
     let one: view SeaForce = forces.at_sea[first.to_u64()]
     let two: view SeaForce = forces.at_sea[other.to_u64()]
     if one.owner != two.owner {
         if by_country { return false }
-        let .Some(countries) = made.countries else { return false }
-        if !countries.is_same_group(one.owner, two.owner) { return false }
+        let .Some(known) = countries else { return false }
+        if !known.is_same_group(one.owner, two.owner) { return false }
     }
     if coarse || one.owner != forces.ours || one.fleet == two.fleet { return true }
     one.fleet != 0 && two.fleet != 0 && forces.sea_terms[first.to_u64()].reserve == .Some(true) && forces.sea_terms[other.to_u64()].reserve == .Some(true)
@@ -132,23 +132,22 @@ pub fn Flotillas.at(all: Flotillas, number: u32) -> view Flotilla from { all } {
 ///
 /// ```
 /// flotillas.clear()
-/// let number = flotillas.add(forces, [4u32, 7u32], made, picture.world, coarse)
+/// let number = flotillas.add(forces, [4u32, 7u32], made.relations, equipment, coarse)
 /// plates.push(SeaPlate { flotilla: number, column, ordinal, local })
 /// ```
-pub fn Flotillas.add(mut all: Flotillas, forces: SeaForces, members: [u32], made: map.layers.counters.Made, world: map.world.World, coarse: bool) -> u32 { all.put(forces, forces.at_sea, forces.sea_terms, members, made, world, coarse, false) }
+pub fn Flotillas.add(mut all: Flotillas, forces: SeaForces, members: [u32], relations: Option<view map.layers.counters.Relations>, equipment: content.names.equipment.Database, coarse: bool) -> u32 { all.put(forces, forces.at_sea, forces.sea_terms, members, relations, equipment, coarse, false) }
 
 /// The same for forces in port, by their places in `forces.in_port`.
-fn Flotillas.add_in_port(mut all: Flotillas, forces: SeaForces, members: [u32], made: map.layers.counters.Made, world: map.world.World) -> u32 { all.put(forces, forces.in_port, forces.port_terms, members, made, world, false, true) }
+fn Flotillas.add_in_port(mut all: Flotillas, forces: SeaForces, members: [u32], relations: Option<view map.layers.counters.Relations>, equipment: content.names.equipment.Database) -> u32 { all.put(forces, forces.in_port, forces.port_terms, members, relations, equipment, false, true) }
 
-priv fn Flotillas.put(mut all: Flotillas, forces: SeaForces, list: [SeaForce], terms: [ForceTerms], members: [u32], made: map.layers.counters.Made, world: map.world.World, coarse: bool, port: bool) -> u32 {
+priv fn Flotillas.put(mut all: Flotillas, forces: SeaForces, list: [SeaForce], terms: [ForceTerms], members: [u32], relations: Option<view map.layers.counters.Relations>, equipment: content.names.equipment.Database, coarse: bool, port: bool) -> u32 {
     assert !members.is_empty()
     let number = all.count
     if number == all.held.len() { all.held.push(Flotilla.empty()) }
     all.count += 1
     all.room.gather(forces, list, terms, members)
-    all.held[number].fill(forces, list, terms, members, made, all.room, coarse, port)
-    let equipment: Option<view content.names.equipment.Database> = .Some(world.basis().names.equipment)
-    all.held[number].hull = if forces.ships_are_told { map.reads.counters.hull_icon(forces.models, all.room.hulls, equipment, mut all.room.best) } else { .Unrecorded }
+    all.held[number].fill(forces, list, terms, members, relations, all.room, coarse, port)
+    all.held[number].hull = if forces.ships_are_told { map.reads.counters.hull_icon(forces.models, all.room.hulls, .Some(equipment), mut all.room.best) } else { .Unrecorded }
     if port { all.held[number].flag_owner = port_flag(list, terms, members, forces.ships_are_whole, mut all.room.totals) }
     all.held[number].decks.clear()
     if forces.ships_are_told { for hull in all.room.hulls {
@@ -184,7 +183,7 @@ priv fn told_member(own: map.reads.counters.NavalMember) -> map.gui.sprites.Nava
 }
 
 /// Everything but the picture of the ship and the flag of a port with several countries.
-priv fn Flotilla.fill(mut out: Flotilla, forces: SeaForces, list: [SeaForce], terms: [ForceTerms], members: [u32], made: map.layers.counters.Made, room: FlotillaRoom, coarse: bool, port: bool) {
+priv fn Flotilla.fill(mut out: Flotilla, forces: SeaForces, list: [SeaForce], terms: [ForceTerms], members: [u32], relations: Option<view map.layers.counters.Relations>, room: FlotillaRoom, coarse: bool, port: bool) {
     let aggression: [i64] = forces.aggression
     let (first, last) = (list[members[0].to_u64()], list[members[members.len() - 1].to_u64()])
     let lead = terms[members[0].to_u64()]
@@ -222,10 +221,10 @@ priv fn Flotilla.fill(mut out: Flotilla, forces: SeaForces, list: [SeaForce], te
     out.is_told = forces.ships_are_told
     out.byte = first.byte
     out.moving = first.position.motion is .Some(_)
-    out.kind_side = if made.relations is .Some(relations) { relations.side(lead.roster, lead.logical) } else { .None }
+    out.kind_side = if relations is .Some(known) { known.side(lead.roster, lead.logical) } else { .None }
     out.tint = if out.kind_side is .Some(_) { .Some(map.layers.counters.plate_of(own, out.kind_side)) } else { .None }
     if port {
-        out.plate = if made.relations is .Some(relations) { relations.mission_side(own, lead.roster, lead.logical) } else { .None }
+        out.plate = if relations is .Some(known) { known.mission_side(own, lead.roster, lead.logical) } else { .None }
         out.port_icons = map.reads.counters.port_carrier(room.signs)
         out.signs = 0
         out.supply = map.reads.counters.port_supply(room.members)

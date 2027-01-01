@@ -1,8 +1,8 @@
 /// What a designer shows beside the values: how a ship does in each kind of sea, how a plane does in each mission, and what only ships are counted by.
 namespace map.windows.equipment
 
-/// A badge with its lines, and for each of its three pictures whether it is better, worse or neither.
-struct Badge { name: str, sprite: str, lines: Vec<str>, signs: [i64; 3], pictures: Vec<str> = [] }
+/// A badge with its lines, and for each of its three pictures whether it is better, worse or neither. A sign that nobody knows isn't drawn, for the grey one says 'neither'.
+struct Badge { name: str, sprite: str, lines: Vec<str>, signs: [Option<i64>; 3], pictures: Vec<str> = [] }
 
 /// How well a ship can be hit, and what it is worth for ruling the sea.
 struct Seaworthy { profile: Result<i64, str>, dominance: Result<Dominance, str> }
@@ -180,7 +180,7 @@ fn Site.seas(site: Site, design: Design, mut warnings: Vec<str>) -> Vec<Badge> f
             let pictures: Vec<str> = [adjusters[0].clone(), "${adjusters[1]}\n${adjusters[2]}", std.text.join(modifiers, "\n")]
             if other == 0 && !modifiers.is_empty() { other = 1 }
             let combat = effects.attack + effects.defence
-            out.push(Badge { name: adjuster_title(text_or_key(texts, name)), sprite: "GFX_adjuster_${name}_bg", lines, pictures, signs: [effects.movement, if combat == 0 { effects.attack } else { combat }, other] })
+            out.push(Badge { name: adjuster_title(text_or_key(texts, name)), sprite: "GFX_adjuster_${name}_bg", lines, pictures, signs: [.Some(effects.movement), .Some(if combat == 0 { effects.attack } else { combat }), .Some(other)] })
         }
     }
     out
@@ -203,6 +203,10 @@ fn mission_icon(order: [u64], lines: [(u64, str)], votes: [i64]) -> (i64, str) {
     }
     (if score == 0 && !picked.is_empty() { 1 } else { score }, std.text.join(picked, "\n"))
 }
+
+/// The recording has what a mission changes. Without what the modules say of it a tie stays open: it is green if one of them touches such a stat, and grey if none does.
+/// `leaves_out`: the mission does without one of the modules. If no other one speaks of it the designer counts nothing, whatever the values are.
+fn sure_sign(score: i64, is_told: bool, is_changed: bool, leaves_out: bool) -> Option<i64> { if is_told || !is_changed || score != 0 && !leaves_out { .Some(score) } else { .None } }
 
 /// The designer shows what the modules add on this mission. The difference
 /// between final stats (which also includes thrust and weight) only votes on
@@ -251,33 +255,48 @@ fn allowed_missions(words: content.script.Vocabulary, database: content.names.eq
     }
     allowed
 }
+/// Fails if a module of the design may be another one in the campaign.
+fn Site.modules_hold(site: Site, design: Design) fails { content.Refused } {
+    let fitted: Vec<str> = []
+    design.modules.fit().for_each { _, module => fitted.push(module.clone()) }
+    for module in fitted { site.given.files.withheld.key(module)? }
+}
 /// The missions of the recorded plane, or of what is now fitted or held into a slot.
 fn Site.active_missions(site: Site, design: Design) -> Vec<(str, u32)> fails { content.Refused } {
     let words = site.words()
     let all: Vec<(str, u32)> = match words.auxiliary.equipment_missions { .Ok(own) => own.clone(), .Err(withheld) => fail refused("$withheld") }
     let is_changed = !design.edit.fit.is_empty() || design.tried is .Some(_)
+    if is_changed { site.modules_hold(design)? }
     let enabled = if is_changed { allowed_missions(words, site.database, design.modules)? } else { site.hour.design.mission_mask }
     enabled = enabled & ~record.tables.domains.air.AIR_MISSION_TRAINING
     let active = [own.clone() for own in all if own.1 & enabled != 0]
     active.sort_by { a, b => a.1.cmp(b.1) }
     active
 }
-/// The missions that a plane can fly, with what its modules change only there.
-fn Site.missions(site: Site, design: Design) -> Vec<Badge> fails { content.Refused } {
+/// The missions that a plane can fly, with what its modules change only there. Where one of those may be another one in the campaign the missions stand without its lines, and with the signs that the recording tells.
+fn Site.missions(site: Site, design: Design, mut late: Vec<str>) -> Vec<Badge> fails { content.Refused } {
     let (texts, words) = (site.given.given.texts, site.words())
     let active = site.active_missions(design)?
     let modules: Vec<str> = []
     design.modules.fit().for_each { _, module => modules.push(module.clone()) }
     let table = stat_table(words)
-    let terms = mission_terms(words, site.database, modules)?
+    let sure = try site.modules_hold(design)
+    if sure is .Err(refused) { late.push("Designer adjusters: ${refused.why}") }
+    let is_told = sure is .Ok(_)
+    let terms = if is_told { mission_terms(words, site.database, modules)? } else { [] }
     let out: Vec<Badge> = []
     for (key, mask) in active {
         let lines: Vec<(u64, str)> = []
         let votes: [i64; 78] = [0; 78]
+        let is_changed = false
+        let leaves_out = site.hour.state() is .Some(state) && state.module_mission_exclusions.any({ held => held.mask & mask != 0 })
         for (missions, changes) in design.deltas {
             if missions != mask { continue }
-            lines = site.mission_lines(design, terms, mask, table)?
-            if lines.is_empty() { break }
+            if is_told {
+                lines = site.mission_lines(design, terms, mask, table)?
+                if lines.is_empty() { break }
+            }
+            is_changed = true
             for (index, change) in changes {
                 if index < table.len() && index < votes.len() { votes[index] = if table[index].2 == (change > 0) { 1 } else { -1 } }
             }
@@ -287,7 +306,7 @@ fn Site.missions(site: Site, design: Design) -> Vec<Badge> fails { content.Refus
         let defence = mission_icon(DEFENCE, lines, votes)
         out.push(Badge {
             name: adjuster_title(text_or_key(texts, "adjuster_mission_$key")), sprite: "GFX_adjuster_${key}_bg"
-            lines: [own.1.clone() for own in lines], signs: [movement.0, attack.0, defence.0], pictures: [movement.1, attack.1, defence.1]
+            lines: [own.1.clone() for own in lines], signs: [sure_sign(movement.0, is_told, is_changed, leaves_out), sure_sign(attack.0, is_told, is_changed, leaves_out), sure_sign(defence.0, is_told, is_changed, leaves_out)], pictures: [movement.1, attack.1, defence.1]
         })
     }
     out
@@ -307,7 +326,11 @@ fn show_badges(mut form: map.windows.host.Form, given: map.gui.files.Given<map.g
     show_choices(mut form, given, "info/adjuster_stats/stats_grid", template, choices, mut portraits) { at, mut entry =>
         if has_sprite(given, badges[at].sprite) { entry.sprite(given, "background", badges[at].sprite) }
         for which in 0u64..3 {
-            entry.frame(fields[which], adjuster_frame(badges[at].signs[which]))
+            let .Some(sign) = badges[at].signs[which] else {
+                entry.hide(fields[which])
+                continue
+            }
+            entry.frame(fields[which], adjuster_frame(sign))
             if which < badges[at].pictures.len() { entry.hover(fields[which], map.windows.host.Hover { title: badges[at].pictures[which].clone() }) }
         }
     }

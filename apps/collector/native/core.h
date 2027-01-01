@@ -148,11 +148,6 @@ u32 core_reads_past(const Thread *t);
 void core_batch_left(void);
 u32 core_wait_for_hour(u32 is_batch);
 void core_moment_comes(void);
-void core_word_batch_begins(void);
-void core_word_batch_ends(void);
-void core_word_hour_over(void);
-void core_word_loads(void);
-void core_word_looks(void);
 void core_update_left(void);
 void core_read_before_update(void);
 void core_read_before_load(void);
@@ -279,7 +274,7 @@ COLLECTOR_INLINE void core_tell_what_stood(void) {}
 int core_outlives_trap(const char *what, u32 (*is_whole)(void *));
 void core_join(char *out, size_t room, const char *a, const char *b, const char *c);
 
-enum { READY, DETACH, DONE, IDLE, NAME, OUTPUT, RECORDING, WITNESS, DETAIL, PROGRESS, RESTS, HANDLES };
+enum { READY, DETACH, DONE, IDLE, NAME, OUTPUT, RECORDING, WITNESS, DETAIL, PROGRESS, HANDLES };
 u64 core_held(u32 which);
 int core_is_held(HANDLE handle);
 void core_handles_watch(void);

@@ -102,7 +102,7 @@ pub fn Army.movement_speed_keys(template: u64, mut keys: Vec<u32>) needs { engin
 /// What a pass has read for `strategic_redeployment_inputs`: each owner by his number, his own modifier, the state of each province (`.None`: unread), and of each state what it says to a roster's divisions under an owner. Hundreds of divisions take the railway at once, and few states have them all.
 ///
 /// The state of a province stands for as long as the world does. All else but the countries' addresses lasts (`RailAsked`): whoever goes on with `next_hour` keeps a picture of what each was read from (`take_fresh` names the new ones), and has those that differ read again (`renew`) before anybody asks.
-pub struct RedeploymentMemo { priv fresh: Vec<RailAsked>, priv countries: Map<u32, u64>, priv places: Map<u64, Option<u64>>, priv owners: Map<u64, Option<i64>>, priv states: Map<(u64, u32, u32), Result<StateSays, game.values.strategic_action.StrategicActionFailure>> }
+pub struct RedeploymentMemo { priv fresh: Vec<RailAsked>, priv countries: Map<u32, u64>, priv places: Map<u64, Option<u64>>, priv learnt: Vec<(u64, Option<u64>)>, priv has_unread: bool, priv owners: Map<u64, Option<i64>>, priv states: Map<(u64, u32, u32), Result<StateSays, game.values.strategic_action.StrategicActionFailure>> }
 @derive(Copy)
 priv struct StateSays { state_modifier: i64, friendly_state_modifier: Option<i64> }
 /// What the railway goes by: whether a country closes its railways, and what a state says to a roster's divisions under an owner.
@@ -112,11 +112,19 @@ pub enum RailAsked { Payer(u64), State((u64, u32, u32)) }
 pub fn RedeploymentMemo.next_hour(mut memo: RedeploymentMemo) {
     memo.countries.clear()
     memo.fresh.clear()
-    // One that couldn't be read is asked again.
-    memo.places.retain({ _place, state => state.is_some() })
+    memo.learnt.clear()
+    if memo.has_unread { memo.places.retain({ _place, state => state.is_some() }) }
+    memo.has_unread = false
 }
-/// Takes over the provinces that another one has asked for in this world.
-pub fn RedeploymentMemo.learns_places(mut memo: RedeploymentMemo, other: RedeploymentMemo) { if other.places.len() > memo.places.len() { for (place, state) in other.places.entries() { if state.is_some() && !memo.places.contains(place) { memo.places.insert(place, state) } } } }
+/// Which state a province lies in lasts as long as the world. One that couldn't be read is asked again in the next hour.
+fn RedeploymentMemo.keep_place(mut memo: RedeploymentMemo, place: u64, state: Option<u64>) {
+    memo.places.insert(place, state)
+    if state.is_some() { memo.learnt.push((place, state)) } else { memo.has_unread = true }
+}
+/// The provinces that were asked for in this hour for the first time. Once.
+pub fn RedeploymentMemo.take_places(mut memo: RedeploymentMemo) -> Vec<(u64, Option<u64>)> { std.mem.take(mut memo.learnt) }
+/// Takes them over from another one of this world.
+pub fn RedeploymentMemo.learns_places(mut memo: RedeploymentMemo, places: [(u64, Option<u64>)]) { for (place, state) in places { memo.places.insert(place, state) } }
 /// What was read in this hour for the first time. Once.
 pub fn RedeploymentMemo.take_fresh(mut memo: RedeploymentMemo) -> Vec<RailAsked> { std.mem.take(mut memo.fresh) }
 /// Reads one of them again. One that can't be read is forgotten, so that whoever asks for it hears why. False for such a one.
@@ -136,7 +144,7 @@ pub fn RedeploymentMemo.renew(mut memo: RedeploymentMemo, game_state: u64, asked
 }
 /// A country's own modifier, which closes its railways when it is anything but 0.
 priv fn closes_railways(owner: u64) -> Option<i64> needs { engine.memory.Game } { (try engine.world.ModifierAccumulator.requested_effective_at(owner.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), game.values.modifier_keys.DISABLE_STRATEGIC_REDEPLOYMENT)).ok() }
-pub fn RedeploymentMemo.new() -> RedeploymentMemo { RedeploymentMemo { fresh: [], countries: Map.new(), places: Map.new(), owners: Map.new(), states: Map.new() } }
+pub fn RedeploymentMemo.new() -> RedeploymentMemo { RedeploymentMemo { fresh: [], countries: Map.new(), places: Map.new(), learnt: [], has_unread: false, owners: Map.new(), states: Map.new() } }
 /// The country with this number.
 fn RedeploymentMemo.pointer_of(mut memo: RedeploymentMemo, game_state: u64, raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if memo.countries.lookup(raw) is .Some(known) { return known }

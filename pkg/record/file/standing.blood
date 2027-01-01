@@ -6,6 +6,8 @@ pub enum FormatStanding {
     UpToDate
     /// It opens as it is.
     Older { format: u32 }
+    /// From November 2026: it opens once it has been written anew.
+    November
     /// No reader of this BattlePlan opens it.
     TooOld { format: u32 }
     Newer { format: u32 }
@@ -15,12 +17,13 @@ pub enum FormatStanding {
 ///
 ///     assert standing_of([]) == .None
 pub fn standing_of(header: [u8]) -> Option<FormatStanding> {
+    if is_from_november(header) { return .Some(.November) }
     if header.len() < HEADER_BYTES || !header.starts_with(MAGIC) { return .None }
-    let format = std.bytes.load_u32_le(header, 8)
+    let format = told_by(std.bytes.load_u32_le(header, 8))
     if format == 0 { return .None }
     if format > FORMAT { return .Some(.Newer { format }) }
     if format == FORMAT { return .Some(.UpToDate) }
-    .Some(if format >= MIN_FORMAT || format == FIRST_FORMAT { .Older { format } } else { .TooOld { format } })
+    .Some(if opens(format) { .Older { format } } else { .TooOld { format } })
 }
 
 /// One short read. Nothing when the file can't be read, or is no recording: whoever opens it is told why.

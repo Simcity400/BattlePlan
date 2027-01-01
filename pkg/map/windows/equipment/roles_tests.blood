@@ -13,11 +13,17 @@ test "tank role candidates come from this country's unlocked modules before chec
         defer content.script.close_sample(move mount)
         let database = content.names.equipment.read(mount.layers(), content.script.sample_names())?
         database.complete()?
-        assert available_roles(database, .Some(.Ok(["basic"]))) == 0
-        assert available_roles(database, .Some(.Ok(["basic", "newly_researched"]))) == 32
-        assert available_roles(database, .Some(.Ok(["elsewhere"]))) == 64
-        assert available_roles(database, .Some(.Err("missing"))) == 0
-        assert available_roles(database, .None) == 96
+        let sure = content.layers.reach.Catalogue.default()
+        assert available_roles(database, sure, .Some(.Ok(["basic"]))) == 0
+        assert available_roles(database, sure, .Some(.Ok(["basic", "newly_researched"]))) == 32
+        assert available_roles(database, sure, .Some(.Ok(["elsewhere"]))) == 64
+        assert available_roles(database, sure, .Some(.Err("missing"))) == 0
+        assert available_roles(database, sure, .None) == 96
+        // A module that an update changed opens no role: which one it opened in the campaign nobody can say.
+        let changed: Map<str, str> = Map.new()
+        changed.insert("newly_researched", "another file")
+        let doubted = content.layers.reach.Catalogue.of(.None, changed)
+        assert available_roles(database, doubted, .Some(.Ok(["basic", "newly_researched", "elsewhere"]))) == 64 && available_roles(database, doubted, .None) == 64
     }
 }
 

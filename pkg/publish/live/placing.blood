@@ -1,0 +1,197 @@
+/// How a new file takes the place of a recording, for every upgrade. Each try has a folder of its own beside the recording and works in there below a name that was never there before, so what lies under it is its own, whatever a backup brings back.
+/// Once the new file is proved the old one gets another name and the new one its name. Nothing that lay there is ever taken away or written over, nothing that an earlier try left is gone on with, and whoever cleans up later only gives names back.
+namespace publish.live
+
+/// What the old file is called once the new one has its name, and the folder of a try, both behind the recording's name. Neither is listed. A try that was cut off leaves its folder, and the next one takes the next number; its old file has the same number. So nobody takes what one
+/// try has left for that of another.
+/// `goes`: the old file is taken away right behind the comparison. Where one could not go then, the next try takes the next number. Otherwise it stays for good, and a taken name is somebody's.
+struct Endings { kept: str, under_way: str, goes: bool }
+const OF_NOVEMBER: Endings = Endings { kept: ".november-2026", under_way: ".november-2026-unfinished", goes: false }
+const OF_LATER: Endings = Endings { kept: ".before-update", under_way: ".update-unfinished", goes: true }
+/// As an earlier BattlePlan called the old file between two names.
+const OF_BEFORE: str = ".upgrading.old"
+/// So many folders may lie beside a recording. Then its owner has to take them away.
+const TRIES: u32 = 3
+fn numbered(name: str, number: u32) -> str { if number == 1 { name.clone() } else { "$name ($number)" } }
+/// The new file in the folder. It has no recording's name: the library and the recorder look into folders too.
+const NEW: str = "recording"
+/// The same right before the names change, which the last step uses up: where it stands and the old file has its second name, just this try was cut off in between.
+const GOES_IN: str = "recording-goes-in"
+
+/// Makes the folder for this try and gives its number. Only a folder is one of ours.
+fn begun_folder(path: str, endings: Endings) -> u32 needs { std.sys.Fs } fails { NotUpgraded } {
+    for number in 1..TRIES + 1 {
+        let (home, kept) = (numbered("$path${endings.under_way}", number), numbered("$path${endings.kept}", number))
+        if is_free(home) && !is_free(kept) {
+            if endings.goes { continue }
+            fail .InTheWay { path: kept }
+        }
+        let made = try std.sys.Fs.create_dir(home)
+        let .Err(error) = made else { return number }
+        if !(error.kind is .Exists) { fail of_file(error) }
+        if !((try std.sys.Fs.lstat(home)) is .Ok(own) && own.kind is .Dir) { fail .InTheWay { path: home } }
+    }
+    let first = "$path${endings.under_way}"
+    fail .TriesLeft { path: if is_free(first) { "$path${endings.kept}" } else { first } }
+}
+/// A name that nothing ever had: 32 digits drawn for this try.
+fn never_used() -> str fails { NotUpgraded } {
+    let drawn = provide { std.sys.Random.Live } { try std.sys.Random.bytes(16) }
+    let .Ok(bytes) = drawn else { fail .Failed { why: "the system gives no random numbers" } }
+    "${std.text.fmt_hex_u64(std.bytes.load_u64_le(bytes, 0), 16)}${std.text.fmt_hex_u64(std.bytes.load_u64_le(bytes, 8), 16)}"
+}
+/// Also taken when nobody can say it now.
+fn is_free(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Err(error) && error.kind is .NotFound }
+/// Only empty folders: behind a name that ends so no system takes a file away.
+fn leave_folders(work: str, home: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove("$work/")
+    let _ = try std.sys.Fs.remove("$home/")
+}
+
+/// The file that was read, in the container of today or in that of November.
+@derive(Copy)
+enum Old { Today(view record.file.Container), November(view record.november.Source, view record.november.Root) }
+/// Whether what `claim` holds is still in the state that was read, with nothing behind it.
+fn Old.is_as_read(old: Old, claim: Claim) -> bool needs { publish.Outside } {
+    match old {
+        .Today(container) => claim.is_as_read(container)
+        .November(source, root) => {
+            if !sys.opened.are_same(claim.fd, source.file()) { return false }
+            let again = sys.opened.read_again(claim.fd)
+            if move again is .Some(hand) { source.is_newest_of(root, move hand) } else { false }
+        }
+    }
+}
+fn is_as_written(new: record.file.Container, written: std.time.Timestamp) -> bool needs { std.sys.Fs } { (new.is_newest_of(new.file()) ?? false) && (try std.sys.Fs.stat_fd(new.file())) is .Ok(now) && now.modified == written }
+/// Whether it is certain that the new name has reached the disk.
+fn rename_free(from: str, to: str) -> bool needs { publish.Outside } fails { NotUpgraded } {
+    let placed = sys.places.rename_new(from, to) catch { refused => if refused.is_taken() { fail .InTheWay { path: to.clone() } } else { fail of_system(refused.code) } }
+    placed.unconfirmed.is_none() || sys.places.is_name_on_disk(to)
+}
+
+/// Both names, one after the other. Each step fails when its name is there already, and when another file had the old name in that very moment it gets it back. Where the old file can't have its name again, `OnlyKept` says how it is called now.
+/// `written`: when the new file was written last before it was compared. Whether it is certain that the new file has the name on the disk as well: before that the old one may not go.
+fn give_names(claim: Claim, old: Old, new: record.file.Container, written: std.time.Timestamp, home: str, path: str, kept: str, is_stopped: () -> bool) -> bool needs { publish.Outside } fails { NotUpgraded } {
+    let (made, goes_in) = (sys.files.join(home, NEW), sys.files.join(home, GOES_IN))
+    // A scanner or a backup may forbid it for a moment, most likely of a file that was just written.
+    for _ in 0..PATIENCE {
+        if can_be_renamed(made) && can_be_renamed(path) { break }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let lock = names_of(path)?
+    let done = try exchange(claim, old, new, written, made, goes_in, path, kept, is_stopped)
+    lock.release()
+    match done {
+        .Ok(is_certain) => is_certain
+        .Err(why) => {
+            // While the old file has its second name the sign stays.
+            if !(why is .OnlyKept { .. }) { let _ = try sys.places.rename_new(goes_in, made) }
+            fail why.clone()
+        }
+    }
+}
+priv fn exchange(claim: Claim, old: Old, new: record.file.Container, written: std.time.Timestamp, made: str, goes_in: str, path: str, kept: str, is_stopped: () -> bool) -> bool needs { publish.Outside } fails { NotUpgraded } {
+    if is_stopped() { fail .Stopped }
+    let _ = rename_free(made, goes_in)?
+    if !sys.opened.is_at(new.file(), goes_in) || !is_as_written(new, written) || !claim.is_at(path) || !old.is_as_read(claim) { fail .Changed }
+    let _ = rename_free(path, kept)?
+    let given: Result<bool, NotUpgraded> = if claim.is_at(kept) && old.is_as_read(claim) { try rename_free(goes_in, path) } else { .Err(.Changed) }
+    if given is .Err(why) {
+        if (try sys.places.rename_new(kept, path)).is_err() { fail .OnlyKept { path: kept.clone() } }
+        fail why.clone()
+    }
+    // What has the name now is somebody else's, and stays there.
+    if !sys.opened.is_at(new.file(), path) { fail .OnlyKept { path: kept.clone() } }
+    given is .Ok(is_certain) && is_certain
+}
+
+/// Gives each recording of this folder its name back that was cut off between its two names: the old file has its second one, and the new one still stands in the folder of the same try right before the last step. It stays there. Nobody would find the
+/// recording otherwise. One that may have no name even now: somebody is at it, or its folder can't be read.
+pub fn give_back_names(folder: str) -> Option<str> needs { std.sys.Fs, sys.opened.Native, sys.places.Native } {
+    let nameless: Option<str> = .None
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        let .Some(left) = left_by(entry.name) else { continue }
+        let (path, kept) = (sys.files.join(folder, left.recording), sys.files.join(folder, left.kept))
+        if !record.settings.is_recording(path) || !is_free(path) || is_free(kept) { continue }
+        if left.has_sign {
+            let sign = try std.sys.Fs.lstat(sys.files.join(sys.files.join(folder, entry.name), GOES_IN))
+            if sign is .Ok(own) && !(own.kind is .File) || sign is .Err(error) && error.kind is .NotFound { continue }
+            // Where nobody can say whether it stands there, nobody can say either whether the recording was cut off.
+            if sign is .Err(_) { nameless = .Some(kept); continue }
+        }
+        if sys.opened.has_writer(kept) || (try sys.places.rename_new(kept, path)).is_err() { nameless = .Some(kept) }
+    }
+    nameless
+}
+/// Whether something of this name may be left of an upgrade that was cut off between two names.
+pub fn may_be_nameless(name: str) -> bool { left_by(name).is_some() }
+/// What such a name says: the recording's own name, the second one of the old file, and whether a sign has to stand in the folder.
+priv struct Left { recording: str, kept: str, has_sign: bool }
+priv fn left_by(name: str) -> Option<Left> {
+    if name.ends_with(OF_BEFORE) { return .Some(Left { recording: name[..name.len() - OF_BEFORE.len()].clone(), kept: name.clone(), has_sign: false }) }
+    for number in 1..TRIES + 1 {
+        for endings in [OF_NOVEMBER, OF_LATER] {
+            let end = numbered(endings.under_way, number)
+            if !name.ends_with(end) { continue }
+            let recording = name[..name.len() - end.len()].clone()
+            return .Some(Left { recording, kept: numbered("$recording${endings.kept}", number), has_sign: true })
+        }
+    }
+    .None
+}
+/// A recording of the same campaign that lies beside this one under such a name as an upgrade gives the old file. It could not be taken away then: the program was cut off right before that, somebody held it, or the disk was not certain. Nobody takes it away later, for
+/// then nobody has just compared both, and it may as well have been put there.
+pub fn old_beside(path: str) -> Option<str> needs { record.file.Reading, sys.files.Native } {
+    let names: Vec<str> = [numbered("$path${OF_LATER.kept}", number) for number in 1..TRIES + 1]
+    names.push("$path$OF_BEFORE")
+    for name in names {
+        if !((try std.sys.Fs.lstat(name)) is .Ok(own) && own.kind is .File) { continue }
+        if is_same_campaign(name, path) { return .Some(name.clone()) }
+    }
+    .None
+}
+priv fn is_same_campaign(one: str, other: str) -> bool needs { record.file.Reading, sys.files.Native } {
+    let (first, second) = (try record.settings.campaign_of(one), try record.settings.campaign_of(other))
+    if first is .Ok(.Some(a)) && second is .Ok(.Some(b)) { std.text.eq_ignore_ascii_case(a, b) } else { false }
+}
+
+/// Removes a file by the hand that made or read it, and never another one that has the name by now.
+fn remove_own(file: std.os.Fd, path: str) needs { std.sys.Fs, sys.places.Native } {
+    if !sys.opened.is_at(file, path) { return }
+    let held = try sys.places.HeldFile.open(path)
+    if move held is .Ok(own) { if sys.opened.is_at(file, path) { let _ = try own.delete(path) } else { own.close() } }
+}
+/// `is_written`: the new file has all hours, and its writer has let go of it. What this very run has made in its folder and nobody has taken away since, each by a hand on it: whatever else gets one of those names is not ours.
+linear struct Making { pieces: Vec<Made>, new: Option<std.os.Fd>, is_written: bool }
+linear struct Made { file: std.os.Fd, path: str }
+fn Making.nothing() -> Making { Making { pieces: [], new: .None, is_written: false } }
+fn Making.keep(mut making: Making, move piece: Made) needs { std.sys.Fs } {
+    // Those that a commit has are gone.
+    let at: u64 = 0
+    while at < making.pieces.len() {
+        if sys.opened.is_at(making.pieces[at].file, making.pieces[at].path) { at += 1; continue }
+        if move (try making.pieces.swap_remove(at)) is .Ok(gone) { let Made { file, .. } = move gone; std.sys.Fs.close_quiet(move file) }
+    }
+    making.pieces.push_linear(move piece)
+}
+/// The segment that is written now.
+fn Making.hold(mut making: Making, writing: record.journal.JournalWriter, folder: str) needs { publish.Outside } {
+    let again = sys.opened.read_again(writing.file())
+    if move again is .Some(file) { making.keep(Made { file: move file, path: sys.files.join(folder, writing.name().text()) }) }
+}
+fn Making.hold_new(mut making: Making, wrote: Wrote) needs { publish.Outside } {
+    if making.new.is_some() { return }
+    if std.mem.replace(mut making.new, wrote.again()) is .Some(before) { std.sys.Fs.close_quiet(move before) }
+}
+/// Takes its pieces away, and the new file at `new` where one is named.
+fn Making.take_away(mut making: Making, new: Option<str>) needs { publish.Outside } {
+    for piece in making.pieces { remove_own(piece.file, piece.path) }
+    if new is .Some(path) && making.new is .Some(file) { remove_own(file, path) }
+}
+/// One more hand on the new file.
+fn Making.again(making: Making) -> Option<std.os.Fd> needs { publish.Outside } { if making.new is .Some(file) { sys.opened.read_again(file) } else { .None } }
+fn Making.close(move making: Making) needs { std.sys.Fs } {
+    let Making { pieces, new, .. } = move making
+    for piece in move pieces { let Made { file, .. } = move piece; std.sys.Fs.close_quiet(move file) }
+    if move new is .Some(file) { std.sys.Fs.close_quiet(move file) }
+}

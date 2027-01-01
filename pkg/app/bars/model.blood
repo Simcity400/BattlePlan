@@ -141,7 +141,7 @@ fn Model.of(given: Given, search: str, is_unfolded: bool, still: Still) -> Model
     model.put_country(given)
     model.history = history_shown(shown.recording, shown.branch)
     model.is_history_shorter = reach_elsewhere(shown.recording.branches, shown.branch) is .Some(_)
-    let elsewhere = years_elsewhere(other_parts(state, shown.recording.path), shown.branch.extent)
+    let elsewhere = years_elsewhere(other_parts(state, shown.recording.path), state.course_extent() ?? shown.branch.extent)
     if !elsewhere.is_empty() { model.history = elsewhere; model.is_history_shorter = true }
     model.put_play(state)
     model
@@ -169,7 +169,13 @@ fn Model.put_play(mut model: Model, state: settings.app.App) {
         is_playing: if sample is .Some(now) { now.playing } else { false }, can_play: playback.can_play(), is_again: playback.replays_from() is .Some(_), is_on: sample is .Some(_), speed: playback.speed().label(), speed_name: state.speed_surface().speed_name()
         level: scale.level_of(chosen), hovers, missing: scale.missing(), said: scale.spoken(chosen)
     })
-    if playback.extent() is .Some(extent) { model.line.push(Line.of_history(role, shown.branch, extent)) }
+    if state.course() is .Some(course) {
+        model.line.push(Line.of_course(shown.branch, course.links, course.own, settings.library.course_gaps(course.links, course.own)))
+        let last = model.transport.len() - 1
+        if state.is_playing_over() { model.transport[last].is_playing = true }
+        model.transport[last].can_play = sample is .Some(_)
+        model.transport[last].is_again = sample is .Some(now) && !now.playing && course.own + 1 == course.links.len() && now.hour() >= course.links[course.own].last
+    } else if playback.extent() is .Some(extent) { model.line.push(Line.of_history(role, shown.branch, extent)) }
 }
 fn mods_label(count: u64) -> str { if count == 0 { "No Mods" } else if count == 1 { "1 Mod" } else { "$count Mods" } }
 /// The part of the app and the place in it.
@@ -190,7 +196,9 @@ fn place_names(state: settings.app.App) -> (str, str) {
 }
 fn Model.put_country(mut model: Model, given: Given) {
     let .Some(country) = given.country else {
-        model.country.push(CountryChip { title: CHOOSE_COUNTRY, note: "", flag: .None, said: "$ABOUT_COUNTRY: $CHOOSE_COUNTRY" })
+        // Whoever has a country is not asked to choose one while its name is read.
+        let title = if given.is_country_pending { LOADING_COUNTRY } else { CHOOSE_COUNTRY }
+        model.country.push(CountryChip { title: title.clone(), note: "", flag: .None, said: "$ABOUT_COUNTRY: $title" })
         return
     }
     // While it is looked up the flag of the one before would be a wrong one.

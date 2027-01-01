@@ -255,19 +255,22 @@ struct Fitting {
 }
 /// The picker can remove even a default. Explicitly mark an empty slot inactive
 /// so the equipment's original module cannot return while validating a change.
-fn Fitting.judged(fitting: Fitting, database: content.names.equipment.Database, change: Option<(str, Option<str>)>, mut known_: content.names.equipment.KnownAllowances) -> Vec<content.names.equipment.validity.ModuleProblem> fails { content.Refused } {
+/// Fails if the equipment or a module of it may have other rules in the campaign.
+fn Fitting.judged(fitting: Fitting, database: content.names.equipment.Database, withheld: content.layers.reach.Catalogue, change: Option<(str, Option<str>)>, mut known_: content.names.equipment.KnownAllowances) -> Vec<content.names.equipment.validity.ModuleProblem> fails { content.Refused } {
+    database.holds_by(withheld, database.equipment[fitting.equipment].name)?
     let assignments: Vec<content.names.equipment.validity.Assignment> = []
     for (slot, held) in fitting.slots {
         let module: Option<str> = if change is .Some(own) && own.0 == slot { own.1.clone() } else { held.clone() }
+        if module is .Some(name) { withheld.key(name)? }
         assignments.push(content.names.equipment.validity.Assignment {
             slot: std.bytes.of_str(slot), module: std.bytes.of_str(module ?? ""), active: module is .Some(_)
         })
     }
     database.validate_more(database.equipment[fitting.equipment], assignments, mut known_)?.problems
 }
-fn Fitting.problems(fitting: Fitting, database: content.names.equipment.Database, slot: str, module: Option<str>) -> Option<Vec<content.names.equipment.validity.ModuleProblem>> {
+fn Fitting.problems(fitting: Fitting, database: content.names.equipment.Database, withheld: content.layers.reach.Catalogue, slot: str, module: Option<str>) -> Option<Vec<content.names.equipment.validity.ModuleProblem>> {
     let known = content.names.equipment.KnownAllowances.nothing()
-    (try fitting.judged(database, .Some((slot.clone(), module.clone())), mut known)).ok()
+    (try fitting.judged(database, withheld, .Some((slot.clone(), module.clone())), mut known)).ok()
 }
 /// The corner indicator is for an installed module which lost its
 /// prerequisite. An empty required slot has its own tooltip.
@@ -282,14 +285,14 @@ fn Fitting.missing_dependency(fitting: Fitting, slot: str) -> bool {
 enum Validity { Breaks, Fixes }
 fn Validity.frame(own: Validity) -> i32 { if own == .Breaks { 1 } else { 2 } }
 /// Whether a module breaks a design that is well, or mends one that isn't.
-fn Fitting.validity(fitting: Fitting, database: content.names.equipment.Database, slot: str, module: str) -> Option<Validity> {
+fn Fitting.validity(fitting: Fitting, database: content.names.equipment.Database, withheld: content.layers.reach.Catalogue, slot: str, module: str) -> Option<Validity> {
     let before = fitting.now?.is_empty()
-    let after = fitting.problems(database, slot, .Some(module.clone()))?.is_empty()
+    let after = fitting.problems(database, withheld, slot, .Some(module.clone()))?.is_empty()
     if before == after { .None } else if before { .Some(.Breaks) } else { .Some(.Fixes) }
 }
-fn Fitting.is_fixed_by_any(fitting: Fitting, database: content.names.equipment.Database, slot: str, modules: [str]) -> bool {
+fn Fitting.is_fixed_by_any(fitting: Fitting, database: content.names.equipment.Database, withheld: content.layers.reach.Catalogue, slot: str, modules: [str]) -> bool {
     let is_broken = if fitting.now is .Some(own) { !own.is_empty() } else { false }
-    is_broken && std.slice.any(modules, { module => if fitting.problems(database, slot, .Some(module.clone())) is .Some(own) { own.is_empty() } else { false } })
+    is_broken && std.slice.any(modules, { module => if fitting.problems(database, withheld, slot, .Some(module.clone())) is .Some(own) { own.is_empty() } else { false } })
 }
 
 /// The archetype of the family that an equipment belongs to.

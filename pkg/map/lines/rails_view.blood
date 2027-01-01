@@ -192,13 +192,13 @@ fn RailsView.take_strips(mut view_: RailsView, strips: RailStrips, are_due: bool
     // Provinces whose railway is gone, or whose strips no longer fit (with at least one trailing break), give their place back first.
     let at: u64 = 0
     for run in strips.runs {
-        if run.vertices.is_empty() { continue }
+        if run.strips.is_empty() { continue }
         while at < view_.runs.len() && view_.runs[at].province < run.province {
             view_.give_back(at)
             at += 1
         }
         if at < view_.runs.len() && view_.runs[at].province == run.province {
-            if view_.runs[at].room.to_u64() <= run.vertices.len() { view_.give_back(at) }
+            if view_.runs[at].room.to_u64() <= run.count() { view_.give_back(at) }
             at += 1
         }
     }
@@ -210,9 +210,9 @@ fn RailsView.take_strips(mut view_: RailsView, strips: RailStrips, are_due: bool
     at = 0
     for number in 0..strips.runs.len() {
         let run: view HeldRun = strips.runs[number]
-        if run.vertices.is_empty() { continue }
+        if run.strips.is_empty() { continue }
         while at < view_.runs.len() && view_.runs[at].province < run.province { at += 1 }
-        let len = run.vertices.len().to_u32()
+        let len = run.count().to_u32()
         let own = PlacedRun { province: run.province, stamp: run.stamp, first: 0, len, room: 0 }
         let is_same = false
         let stays = false
@@ -258,7 +258,7 @@ priv fn RailsView.pay(mut view_: RailsView, strips: RailStrips, are_due: bool) {
     while view_.clear_paid == view_.to_clear.len() && view_.paid < view_.owed.len() {
         let own = view_.owed[view_.paid]
         let run = view_.runs[own.run.to_u64()]
-        if own.vertices { view_.stage_vertices(run, strips.runs[own.strip.to_u64()].vertices) }
+        if own.vertices { view_.stage_vertices(run, strips.runs[own.strip.to_u64()]) }
         if own.numbers { view_.stage_numbers(run) }
         view_.paid += 1
         if !are_due && (view_.staged.len() - before) * 4 >= PIECE_BYTES { break }
@@ -301,8 +301,8 @@ priv fn RailsView.stands_for(view_: RailsView, strips: RailStrips) -> bool {
     if view_.vertex_bytes == 0 { return false }
     let at: u64 = 0
     for run in strips.runs {
-        if run.vertices.is_empty() { continue }
-        if at == view_.runs.len() || view_.runs[at].province != run.province || view_.runs[at].stamp != run.stamp || view_.runs[at].len.to_u64() != run.vertices.len() { return false }
+        if run.strips.is_empty() { continue }
+        if at == view_.runs.len() || view_.runs[at].province != run.province || view_.runs[at].stamp != run.stamp || view_.runs[at].len.to_u64() != run.count() { return false }
         at += 1
     }
     at == view_.runs.len()
@@ -381,11 +381,11 @@ priv fn RailsView.stage(mut view_: RailsView, to_list: bool, at: u32, count: u32
 }
 
 /// The vertices of a province, padded with zeros across its room step so adjacent provinces coalesce into one GPU copy.
-priv fn RailsView.stage_vertices(mut view_: RailsView, run: PlacedRun, vertices: Vec<[f32; 6]>) {
+priv fn RailsView.stage_vertices(mut view_: RailsView, run: PlacedRun, held: HeldRun) {
     let filled = std.num.min(run.room, (run.len + ROOM_STEP) / ROOM_STEP * ROOM_STEP)
     let place = view_.stage(false, run.first * RUN_WORDS, filled * RUN_WORDS)
     let end = place + (filled * RUN_WORDS).to_u64()
-    for own in vertices {
+    held.each_vertex { own =>
         for at in 0u64..6 { view_.staged.room[place + at] = own[at].to_bits() }
         place += 6
     }

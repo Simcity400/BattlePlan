@@ -1,0 +1,324 @@
+/// The facts of mods with provinces of their own, kept while such a mod is there. A recording names a mod by its digest and holds none of its files, and without
+/// them nobody can say where a province lies: over the game's own the map would paint owners where they never were. Of such a mod everything is kept that says something,
+/// without its pictures, packed, once for each state of it that a recording was made with, and a campaign whose mod is gone is read from there. It is somebody else's
+/// work: it goes into no recording and nowhere else.
+namespace content.layers
+
+/// A copy that is still to be made: where it will lie, the layer, the files that are left, and what is packed of the others with their names behind it.
+struct KeptMod { path: str, layer: u64, hash: [u8; 32], left: Vec<Vec<u8>>, count: u64 = 0, packed: std.bytes.Bytes, names: std.bytes.Bytes }
+
+priv fn kept_mod_path(folder: str, hash: [u8; 32]) -> str {
+    let name = ""
+    for byte in hash { content.push_hex_byte(mut name, byte) }
+    joined(joined(folder, "kept-mods"), "$name.zip")
+}
+/// What was packed for a mod in one state: the digest of the whole file. It lies beside the file, bound to the mod's own digest, so that no other state's copy, none that was cut short and
+/// none that a drive has bent passes for it.
+priv fn seal_path(path: str) -> str { "$path.seal" }
+priv fn seal_of(path: str, hash: [u8; 32]) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    let .Some(bytes) = content.kept.read(seal_path(path), hash) else { return .None }
+    let read: Result<[u8; 32], std.Malformed> = try content.kept.kept_value(bytes)
+    (move read).ok()
+}
+/// A copy that is whole, and the stamp of the file that was looked at.
+struct SoundCopy { path: str, stamp: FileStamp }
+/// The copy of a mod in the state that a recording names. It is read as a whole before anybody reads from it, for the map doesn't wait until the files are compared. One that isn't what was
+/// packed is as none. Nothing is thrown away here: a drive may be silent for a moment, and without the mod nobody can pack it again. Fails if there is one and it can't be read just now.
+fn kept_mod_of(name_caches: [str], hash: [u8; 32]) -> Option<SoundCopy> needs { std.sys.Fs } fails { content.Refused } {
+    let silent = false
+    for folder in name_caches {
+        if folder.is_empty() { continue }
+        let path = kept_mod_path(folder, hash)
+        if !is_file(path) { continue }
+        let before = try stamp_of(path)
+        let read = try whole_file(path)
+        if before is .Ok(stamp) && read is .Ok(bytes) {
+            if seal_of(path, hash) is .Some(seal) && seal == std.hash.blake3(bytes) && (try stamp_of(path)) == .Ok(stamp) { return .Some(SoundCopy { path, stamp }) }
+        } else { silent = true }
+    }
+    if silent { fail content.Refused { why: "its kept copy can't be read just now" } }
+    .None
+}
+/// Where a mod's own files are read: as it is installed, by its place among the layers, or in its kept copy.
+@derive(Copy)
+priv enum ModFiles { Installed(view Layers, u64), Kept(view str, view Contents) }
+/// A file that the mod itself brings, whatever the case of its name. Nothing where it brings none.
+priv fn ModFiles.read(files: ModFiles, path: str) -> Option<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let lower = content.parser.lower(std.bytes.of_str(path))
+    match files {
+        .Installed(layers, at) => {
+            let own: view Inventory = layers.mount.layers[at].inventory
+            let .Some(member) = find_member(own, lower) else { return .None }
+            .Some(layers.read_copy(at, own.path(member))?)
+        }
+        .Kept(place, contents) => {
+            let .Some(record) = contents.records.find_index({ one => content.parser.lower(one.name) == lower }) else { return .None }
+            let opened = open_archive(place)?
+            let read = try archive_read(mut opened, contents.records[record], .None)
+            close_archive(move opened)
+            (move read)?
+        }
+    }
+}
+/// The two files that say where the provinces lie, as a mod's index of its map calls them: which colour belongs to which number, and the picture of the colours.
+@derive(Eq)
+priv struct PlaceNames { table: str, picture: str }
+priv fn ModFiles.names(files: ModFiles) -> Option<PlaceNames> needs { content.Reading } fails { content.Failure } {
+    let .Some(bytes) = files.read("map/default.map")? else { return .None }
+    let own = PlaceNames { table: "map/definition.csv", picture: "map/provinces.bmp" }
+    if (try content.script.terrain.parse_default_map(content.script.Vocabulary.none(), bytes)) is .Ok(chosen) {
+        if (try chosen.file("definitions")) is .Ok(name) { own.table = name }
+        if (try chosen.file("provinces")) is .Ok(name) { own.picture = name }
+    }
+    .Some(own)
+}
+/// What one of the two files says. What a province is called, its terrain and its coast don't count, for these are known or in doubt one by one.
+priv fn ModFiles.says(files: ModFiles, path: str, is_table: bool) -> Option<[u8; 32]> needs { content.Reading } fails { content.Failure } {
+    let .Some(bytes) = files.read(path)? else { return .None }
+    if !is_table { return .Some(std.hash.blake3(bytes)) }
+    let sum = std.hash.Blake3.new()
+    for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        let columns = line.trim().split(";")
+        if columns.len() >= 4 { push_field(mut sum, std.bytes.of_str(std.text.join(columns[..4].to_vec(), ";"))) }
+    }
+    .Some(sum.finish())
+}
+/// A mod that is another one than the recording's, by its place among the layers, and what was kept of it.
+priv struct OtherState { at: u64, place: str, contents: Contents }
+/// The files of a layer, `then` or as they are installed. One that is the recording's own is the same in both.
+priv fn files_of(layers: Layers, others: [OtherState], at: u64, then: bool) -> ModFiles from { layers, others } {
+    if then && others.find_index({ one => one.at == at }) is .Some(own) { return .Kept(others[own].place, others[own].contents) }
+    .Installed(layers, at)
+}
+/// Where the provinces lie, of all layers together: by what the two files say, for how they are called is the mods' own choice.
+priv struct Places { names: PlaceNames, table: Option<[u8; 32]>, picture: Option<[u8; 32]> }
+/// How the topmost index of the map calls them.
+priv fn names_of(layers: Layers, others: [OtherState], then: bool) -> PlaceNames needs { content.Reading } fails { content.Failure } {
+    let stack = layers.mount.recorded.at
+    for turn in 0..stack.len() { if files_of(layers, others, stack[stack.len() - 1 - turn], then).names()? is .Some(own) { return own } }
+    PlaceNames { table: "map/definition.csv", picture: "map/provinces.bmp" }
+}
+priv fn places_of(layers: Layers, others: [OtherState], then: bool) -> Places needs { content.Reading } fails { content.Failure } {
+    let stack = layers.mount.recorded.at
+    let names = names_of(layers, others, then)?
+    let (table, picture): (Option<[u8; 32]>, Option<[u8; 32]>) = (.None, .None)
+    for turn in 0..stack.len() {
+        let files = files_of(layers, others, stack[stack.len() - 1 - turn], then)
+        if table is .None { table = files.says(names.table, true)? }
+        if picture is .None { picture = files.says(names.picture, false)? }
+        if table is .Some(_) && picture is .Some(_) { break }
+    }
+    Places { names, table, picture }
+}
+/// Which of these mods have to be as they were for the provinces to lie where they lay. None if they lie there today.
+priv fn who_moved(layers: Layers, others: [OtherState]) -> Vec<u64> needs { content.Reading } fails { content.Failure } {
+    let (before, today) = (places_of(layers, others, true)?, places_of(layers, others, false)?)
+    let out: Vec<u64> = []
+    if before.table == today.table && before.picture == today.picture { return out }
+    for one in others {
+        let (own, now) = (files_of(layers, others, one.at, true), files_of(layers, others, one.at, false))
+        if own.names()? != now.names()? || own.says(before.names.table, true)? != now.says(before.names.table, true)? || own.says(before.names.picture, false)? != now.says(before.names.picture, false)? { out.push(one.at) }
+    }
+    out
+}
+priv fn SoundCopy.contents(copy: SoundCopy) -> Contents needs { content.Reading } fails { content.Failure } {
+    let opened = open_archive(copy.path)?
+    let read = try archive_contents(mut opened)
+    close_archive(move opened)
+    (move read)?
+}
+/// Whether an update of a mod of which nothing was kept may have moved provinces. `named`: the index of the map and the files that say where they lie, then and now. Only for the game's own names of them it is known what a mod had; of any other
+/// nobody knows whether it was there.
+priv fn Layer.may_have_moved(layer: Layer, named: [str]) -> bool {
+    let .Some(before) = layer.prior else { return true }
+    for path in named {
+        let lower = content.parser.lower(std.bytes.of_str(path))
+        if !is_graph(lower) || before.form < 5 { return true }
+        let is_there = find_member(layer.inventory, lower) is .Some(_)
+        if before.scripts.find_index({ file => content.parser.lower(file.path) == lower }) is .Some(at) { if before.scripts[at].changed is .Some(_) { return true } } else if is_there { return true }
+    }
+    false
+}
+/// The mods that are there in another state than the recording's and that put the provinces elsewhere now, if the recorded state of them was kept. Over provinces that lie elsewhere nothing of the campaign can be
+/// drawn, so what was kept counts for more than the mod of today, also without its pictures. Any other update changes nothing here. If one of which nothing was kept may have moved them as well, none is taken: half a
+/// map of then is no map of then.
+fn Mount.to_take_from_copies(mount: Mount) -> Vec<str> needs { content.Reading } {
+    if !mount.is_compared() { return [] }
+    let (others, unkept): (Vec<OtherState>, Vec<u64>) = ([], [])
+    for at in mount.recorded.at {
+        let layer: view Layer = mount.layers[at]
+        if layer.role != .Mod || layer.is_kept || layer.art_unmounted is .Some(_) || !layer.differs() { continue }
+        let .Some(own) = layer.recorded else { continue }
+        if (try kept_mod_of(mount.name_caches, own.hash)) is .Ok(.Some(copy)) && (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) } else { unkept.push(at) }
+    }
+    if others.is_empty() { return [] }
+    let layers = mount.layers().recorded_only()
+    if !unkept.is_empty() {
+        let (.Ok(before), .Ok(today)) = (try names_of(layers, others, true), try names_of(layers, others, false)) else { return [] }
+        let named = ["map/default.map", before.table, before.picture, today.table, today.picture]
+        if unkept.any({ at => mount.layers[at].may_have_moved(named) }) { return [] }
+    }
+    let .Ok(moved) = try who_moved(layers, others) else { return [] }
+    [mount.layers[at].id.clone() for at in moved]
+}
+/// Why provinces may lie elsewhere today than in the campaign, for the list of limitations. By the picture of the provinces, of which the index of each mod has the digest. That another file says something else of a province than then doesn't tell whether it is its colour or its terrain.
+/// None also while nobody has compared: whoever has drawn by then begins anew. Of what a mod said then that nobody noted down `Mount.unknown_provinces` tells.
+pub fn Layers.moved_provinces(layers: Layers) -> Option<str> needs { content.Reading } {
+    let mount: view Mount = layers.mount
+    let others = [at for at in mount.recorded.at if mount.layers[at].is_other_here()]
+    if !mount.is_compared() || others.is_empty() { return .None }
+    let table = std.bytes.of_str("map/definition.csv")
+    let picture = std.bytes.of_str("map/provinces.bmp")
+    let doubts = layers.name_doubts()
+    let is_moved = doubts.files.any({ one => one.path == picture && one.names is .Some(_) })
+    let is_open = doubts.missing is .Some(_) || doubts.files.any({ one => one.path == table || one.path == picture })
+    if !is_moved && !is_open { return .None }
+    // The highest that brings such a file or brought it, by the name that the stack gives it. Whoever moved them has another picture.
+    let own = mount.names_of_places()
+    let named: Vec<Vec<u8>> = [picture.to_vec()]
+    if own.len() == 2 { named.push(own[1].clone()) }
+    if !is_moved {
+        named.push(table.to_vec())
+        if own.len() == 2 { named.push(own[0].clone()) }
+    }
+    let who: Option<u64> = .None
+    for at in others { if mount.layers[at].touches(named) { who = .Some(at) } }
+    let .Some(at) = who else { return .Some(GAME_MAP_CHANGED) }
+    let layer: view Layer = mount.layers[at]
+    .Some(if is_moved && layer.role == .Mod { "The mod ${layer.name()} has changed its map since this campaign was recorded: some provinces may lie elsewhere." } else { layer.open_provinces() })
+}
+priv const GAME_MAP_CHANGED: str = "The game's own map has changed since the recording: provinces may lie elsewhere than in the campaign."
+priv fn Layer.open_provinces(layer: Layer) -> str { if layer.role == .Mod { "The mod ${layer.name()} has changed since the recording: nobody can say whether its provinces lie where they lay in the campaign." } else { GAME_MAP_CHANGED } }
+/// The same of what has changed and brings a map, where nobody noted down what it said then. Reads nothing, and is right also where another mount has compared.
+pub fn Mount.unknown_provinces(mount: Mount) -> Option<str> {
+    for one in mount.compared().changed {
+        for layer in mount.layers {
+            if layer.id != one.id || layer.is_kept || layer.prior is .Some(_) || layer.art_unmounted is .Some(_) { continue }
+            let own: view Inventory = layer.inventory
+            for file in 0..own.count() { if own.is_covered(file) && is_graph(own.lower(file)) { return .Some(layer.open_provinces()) } }
+        }
+    }
+    .None
+}
+/// Installed in another state than the recording's, and read as it is installed.
+priv fn Layer.is_other_here(layer: Layer) -> bool { layer.differs() && !layer.is_kept && layer.art_unmounted is .None }
+/// Whether one of these files is another one than then, or is gone or new, or nobody can say.
+priv fn Layer.touches(layer: Layer, named: [Vec<u8>]) -> bool {
+    named.any({ lower =>
+        let is_there = find_member(layer.inventory, lower) is .Some(_)
+        let .Some(before) = layer.prior else { return is_there }
+        if before.scripts.find_index({ file => content.parser.lower(file.path) == lower }) is .Some(at) { before.scripts[at].changed is .Some(_) } else { is_there }
+    })
+}
+/// What was seen of the installed mods that gave way goes on being watched, or nobody would notice that one of them is the recording's again.
+fn Mount.watch_instead(mut mount: Mount, gave_way: Vec<(str, LayerSource, Option<str>)>, seen: Vec<(str, Witness)>) {
+    for (id, source, descriptor) in gave_way { for layer in mut mount.layers { if layer.id == id && layer.is_kept { layer.gave_way = .Some((source.clone(), descriptor.clone())) } } }
+    mount.standing.held.with { mut held => for (path, witness) in seen { let _ = held.seen.note(path, witness.clone()) } }
+}
+fn Mount.names_of_places(mount: Mount) -> Vec<Vec<u8>> needs { content.Reading } {
+    let .Ok(own) = try names_of(mount.layers().recorded_only(), [], false) else { return [] }
+    [content.parser.lower(std.bytes.of_str(own.table)), content.parser.lower(std.bytes.of_str(own.picture))]
+}
+/// What is still to be kept of a layer: nothing of one that leaves the provinces as they are, nor of one that is another one than the recording's.
+/// `named`: what the index of the map calls the files that say where they lie (`Mount.names_of_places`).
+fn Layer.to_keep(layer: Layer, at: u64, folder: str, name_caches: [str], named: [Vec<u8>]) -> Option<KeptMod> needs { std.sys.Fs } {
+    if layer.role != .Mod || layer.is_kept || layer.differs() { return .None }
+    let hash = layer.name_hash()?
+    let own: view Inventory = layer.inventory
+    let (files, draws): (Vec<Vec<u8>>, bool) = ([], false)
+    for file in 0..own.count() {
+        if !own.is_covered(file) || own.member(file).beaten { continue }
+        let lower = own.lower(file)
+        draws = draws || is_graph(lower) || named.any({ name => name == lower })
+        if !is_art(lower) { files.push(own.path(file).to_vec()) }
+    }
+    // The directory of such an archive counts them with sixteen bits.
+    if !draws || files.len() >= 0xffff || !((try kept_mod_of(name_caches, hash)) is .Ok(.None)) { return .None }
+    .Some(KeptMod { path: kept_mod_path(folder, hash), layer: at, hash, left: files, packed: std.bytes.Bytes.new(), names: std.bytes.Bytes.new() })
+}
+/// Packs the next files. False once all are there. Fails if one can't be read: a copy with a gap would say that the mod had no such file.
+fn KeptMod.go_on(mut kept: KeptMod, layers: Layers, stop: Stop) -> bool needs { content.Reading } fails { content.Failure } {
+    let read: u64 = 0
+    while read < NAMES_AT_ONCE {
+        going_on(.Some(stop))?
+        let .Ok(path) = try kept.left.pop() else { return false }
+        let bytes = layers.read_copy(kept.layer, path)?
+        read += bytes.len()
+        kept.add(path, bytes)
+    }
+    true
+}
+priv fn KeptMod.add(mut kept: KeptMod, path: [u8], bytes: [u8]) {
+    let packer = codec.deflate.Packer.new()
+    packer.write(bytes)
+    let whole = packer.finish()
+    // Without the head and the sum that zlib puts around it.
+    let packed = whole[2..whole.len() - 4]
+    let from = kept.packed.len().to_u32()
+    let sizes = std.bytes.Bytes.new()
+    for number in [0u32, packed.len().to_u32(), bytes.len().to_u32()] { sizes.push_u32_le(number) }
+    let (shape, lengths) = (sizes.into_vec(), std.bytes.Bytes.new())
+    lengths.push_u16_le(path.len().to_u16())
+    lengths.push_u16_le(0)
+    let ends = lengths.into_vec()
+    kept.packed.push_u32_le(LOCAL)
+    for number in [20u16, 0, DEFLATED, 0, 0] { kept.packed.push_u16_le(number) }
+    for part in [shape.view_of(), ends.view_of(), path, packed] { kept.packed.push_bytes(part) }
+    kept.names.push_u32_le(CENTRAL)
+    for number in [20u16, 20, 0, DEFLATED, 0, 0] { kept.names.push_u16_le(number) }
+    for part in [shape.view_of(), ends.view_of()] { kept.names.push_bytes(part) }
+    for number in [0u16, 0, 0, 0, 0] { kept.names.push_u16_le(number) }
+    kept.names.push_u32_le(from)
+    kept.names.push_bytes(path)
+    kept.count += 1
+}
+priv const DEFLATED: u16 = 8
+/// The files were the same until the last one was packed: now it is written, in one go.
+fn KeptMod.finish(move kept: KeptMod) needs { std.sys.Fs } {
+    let KeptMod { path, hash, count, packed, names, .. } = move kept
+    let (from, long) = (packed.len().to_u32(), names.len().to_u32())
+    packed.push_bytes(names)
+    packed.push_u32_le(END)
+    for number in [0u16, 0, count.to_u16(), count.to_u16()] { packed.push_u16_le(number) }
+    packed.push_u32_le(long)
+    packed.push_u32_le(from)
+    packed.push_u16_le(0)
+    if (try std.sys.Fs.make_dir_all(folder_of(path))) is .Err(_) { return }
+    let whole = packed.into_vec()
+    let out = std.bytes.Bytes.from_vec(content.kept.begin(1 << 8))
+    content.kept.Keep.put(std.hash.blake3(whole), mut out)
+    if (try std.sys.Fs.write_atomic(path, whole)) is .Err(_) { return }
+    // Until its seal lies there nobody takes it.
+    let _ = try content.kept.write(seal_path(path), hash, out.into_vec())
+}
+
+/// How many mods are kept in our own folders, and how much room they take.
+@derive(Copy, Eq)
+pub struct KeptMods { pub count: u64 = 0, pub bytes: u64 = 0 }
+pub fn kept_mods(places: ResolveOptions) -> KeptMods needs { std.sys.Fs } {
+    let (names, out): (std.BTreeSet<str>, KeptMods) = (std.BTreeSet.new(), KeptMods {})
+    for path in kept_files(places) {
+        let .Ok(about) = try std.sys.Fs.stat(path) else { continue }
+        out.bytes += about.len
+        if names.insert(last_name(path).clone()) { out.count += 1 }
+    }
+    out
+}
+/// Lets go of all of them. Without its mod the map of a campaign that needs one doesn't open any more. What is left is told.
+pub fn forget_kept_mods(places: ResolveOptions) -> KeptMods needs { std.sys.Fs } {
+    for path in kept_files(places) {
+        let _ = try std.sys.Fs.remove(path)
+        let _ = try std.sys.Fs.remove(seal_path(path))
+    }
+    kept_mods(places)
+}
+priv fn kept_files(places: ResolveOptions) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for folder in [places.cache_dir.clone(), places.recorder_dir.clone()] {
+        if folder.is_empty() { continue }
+        let own = joined(folder, "kept-mods")
+        let .Ok(entries) = try std.sys.Fs.list(own) else { continue }
+        for entry in entries { if entry.name.ends_with(".zip") { out.push(joined(own, entry.name)) } }
+    }
+    out
+}

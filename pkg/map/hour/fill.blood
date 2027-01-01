@@ -124,6 +124,17 @@ priv fn PieceNear.has_within(near: PieceNear, hours: Option<i64>, first: i32, la
 /// What is held goes once it is half as far again from the hand as what is read, so that a hand that goes to and fro reads nothing twice.
 priv fn PieceNear.keeps(near: PieceNear, first: i32, last: i32) -> bool { if near.around is .Some(hours) { near.has_within(.Some(hours + hours / 2), first, last) } else { true } }
 fn FillPlan.near_now(plan: FillPlan) -> PieceNear { PieceNear { asked: plan.asked, direction: plan.direction, around: plan.around } }
+/// Whether a piece of it is due while time stands at `asked` and the memory is wanted up to the hour `until`: only what a piece also takes, which goes no farther than `around` (`PieceNear.has`). Else the same step would be due for ever.
+pub fn FillPlan.is_due_at_rest(plan: FillPlan, asked: record.file.RunHour, around: Option<i64>, until: i32) -> bool {
+    if plan.is_done() { return true }
+    if !plan.wants(asked, around) { return false }
+    let last = if plan.around_for(around) is .Some(hours) { std.num.min(until.to_i64(), asked.hour.to_i64() + hours).to_i32() } else { until }
+    plan.lacks_within(asked.hour, last)
+}
+/// Whether something is left that hours from the first up to the last of these need.
+fn FillPlan.lacks_within(plan: FillPlan, first: i32, last: i32) -> bool {
+    plan.left.any({ at => plan.sections[at.to_u64()].first <= last && first <= plan.sections[at.to_u64()].last }) || plan.looks.any({ own => own.first <= last && first <= own.last })
+}
 pub fn FillPlan.around_for(plan: FillPlan, around: Option<i64>) -> Option<i64> { if plan.is_whole_campaign { .None } else { around } }
 
 /// Hours of a run for which no look is held yet.
@@ -166,6 +177,8 @@ pub struct FillPiece {
     pub epochs: u64
     /// Whether reading paused mid-piece for want of memory.
     pub is_put_off: bool = false
+    /// Whether eras that nobody is near may lie open in it, for somebody ended it at rest: the next step packs them (`History.wants_open`).
+    is_littered: bool = false
 }
 
 /// New eras of a lane in a chapter, and how it stands with them.
@@ -583,12 +596,12 @@ priv fn PieceNear.wait_for(near: PieceNear, need: u64, is_seeded: bool, run: u32
 
 /// Reads the next piece. How large it is and with how many readers follows what the pieces before it took on this computer and this disk. When `stop` is
 /// raised it ends with the sections at hand. The plan is as before until `take_piece`. `opened`: what is taken in before this piece, whose hours stay open here too.
-pub fn FillPlan.next_piece(plan: FillPlan, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, opened: Option<view OpenNews> = .None) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_for(history, on, stop, plan.order.first, opened) }
+pub fn FillPlan.next_piece(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, opened: Option<view OpenNews> = .None) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_for(history, on, stop, plan.order.first, opened) }
 
 /// The same, and the columns of `first` come before all others from now on, whichever need names them. `rests`: nobody moves the hour, so a piece that brings nothing to the hours around it may be longer (`AT_REST`).
-pub fn FillPlan.next_piece_for(plan: FillPlan, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, first: Wanted, opened: Option<view OpenNews> = .None, rests: bool = false) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_if(history, on, stop, first, opened, rests, { _ => true }) }
+pub fn FillPlan.next_piece_for(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, first: Wanted, opened: Option<view OpenNews> = .None, rests: bool = false) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_if(history, on, stop, first, opened, rests, { _ => true }) }
 
-pub fn FillPlan.next_piece_near(plan: FillPlan, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, first: Wanted, near: PieceNear, opened: Option<view OpenNews> = .None, rests: bool = false) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_near_if(history, on, stop, first, near, opened, rests, { _ => true }) }
+pub fn FillPlan.next_piece_near(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, first: Wanted, near: PieceNear, opened: Option<view OpenNews> = .None, rests: bool = false) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_near_if(history, on, stop, first, near, opened, rests, { _ => true }) }
 
 priv fn FillPlan.sorted_left(plan: FillPlan, order: FillOrder, near: PieceNear) -> Vec<u32> {
     let keys: Vec<u64> = [plan.waits_near(order, at, near) for at in plan.left]
@@ -597,9 +610,9 @@ priv fn FillPlan.sorted_left(plan: FillPlan, order: FillOrder, near: PieceNear) 
 }
 
 /// The same, checking `fits` before each wave of sections or looks. When refused mid-piece, unread sections stay in `piece.left` and `piece.is_put_off` is raised.
-pub fn FillPlan.next_piece_if(plan: FillPlan, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, first: Wanted, opened: Option<view OpenNews>, rests: bool, fits: |u64| -> bool) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_near_if(history, on, stop, first, plan.near_now(), opened, rests, fits) }
+pub fn FillPlan.next_piece_if(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, first: Wanted, opened: Option<view OpenNews>, rests: bool, fits: |u64| -> bool) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_near_if(history, on, stop, first, plan.near_now(), opened, rests, fits) }
 
-pub fn FillPlan.next_piece_near_if(plan: FillPlan, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, first: Wanted, raw_near: PieceNear, opened: Option<view OpenNews>, rests: bool, fits: |u64| -> bool) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } {
+pub fn FillPlan.next_piece_near_if(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, first: Wanted, raw_near: PieceNear, opened: Option<view OpenNews>, rests: bool, fits: |u64| -> bool) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } {
     let near = PieceNear { around: plan.around_for(raw_near.around), ..raw_near }
     let turned: Option<FillOrder> = if plan.order.first == first { .None } else { .Some(plan.order_for(first)) }
     let order = plan.order_now(turned)
@@ -607,7 +620,7 @@ pub fn FillPlan.next_piece_near_if(plan: FillPlan, history: History, on: record.
     let left: Vec<u32> = if stands && turned is .None { plan.left.clone() } else { plan.sorted_left(order, near) }
     let piece = FillPiece { made_for: history.stamp, lanes: [], given_up: [], untold: [], unheld: [], left, looks: plan.looks.clone(), look_hours: plan.look_hours, asked: near.asked, direction: near.direction, around: near.around, order: .None, pace: plan.pace, epochs: 0 }
     if plan.is_done() { return piece }
-    let found: Vec<(Use, record.held.Era)> = if plan.looks_next_near(order, history, piece.left, near) is .Some(at) { plan.read_looks(history, on, at, near, mut piece, fits) } else { plan.read_sections(order, history, on, stop, rests, near, mut piece, fits) }
+    let found: Vec<(Use, record.held.Era)> = if plan.looks_next_near(order, history, piece.left, near) is .Some(at) { plan.read_looks(history, on, stop, rests, at, near, mut piece, fits) } else { plan.read_sections(order, history, on, stop, rests, near, mut piece, fits) }
     found.sort_by { a, b => a.0.chapter.cmp(b.0.chapter).then(a.0.lane.cmp(b.0.lane)) }
     // How many eras each lane of a chapter gets: most get one, there are tens of thousands of them, and a list that grows begins with room for four.
     let counts: Vec<u64> = []
@@ -634,10 +647,11 @@ pub fn FillPlan.next_piece_near_if(plan: FillPlan, history: History, on: record.
         let folder = record.held.Folder.open(history.packs_from, history.stretches_of) catch { _ => return }
         for own in mut part {
             let run = history.runs[history.chapters[own.chapter].run].run
-            for era in mut own.eras { pack_one(mut era, run, reach, mut folder) }
+            for era in mut own.eras { if !rests || !stop.is_asked() { pack_one(mut era, run, reach, mut folder) } }
         }
         folder.close()
     }
+    piece.is_littered = rests && stop.is_asked()
     if !piece.is_put_off {
         plan.leave_far(history, near, mut piece)
         piece.rests = plan.rest_in(piece, near)
@@ -758,7 +772,7 @@ fn wave_section_bytes(wanted: [record.held.Wanted], from: u64, to: u64) -> u64 {
     record.file.raw_bytes_of(extents)
 }
 
-priv fn FillPlan.read_sections(plan: FillPlan, order: FillOrder, history: History, on: record.file.Recording, stop: std.sync.Atomic<bool>, rests: bool, near: PieceNear, mut piece: FillPiece, fits: |u64| -> bool) -> Vec<(Use, record.held.Era)> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn FillPlan.read_sections(plan: FillPlan, order: FillOrder, history: History, on: record.file.Recording, stop: record.write.Stop, rests: bool, near: PieceNear, mut piece: FillPiece, fits: |u64| -> bool) -> Vec<(Use, record.held.Era)> needs { record.file.Reading, std.tasks.Tasks } {
     let (taken, raw): (Vec<u32>, u64) = ([], 0)
     let most = plan.bytes_for_near(order, piece.left, rests, near)
     while !piece.left.is_empty() {
@@ -833,7 +847,7 @@ priv fn FillPlan.read_sections(plan: FillPlan, order: FillOrder, history: Histor
                 .Ok(own) => for era in move own { if use_of(history, own_uses.view_of(), era) is .Some(use_) { out.push((use_, era)) } }
             }
         }
-        if stopped || stop.load(.Acquire) {
+        if stopped || stop.is_asked() {
             for i in wave_to..taken.len() { missed.push(taken[i]) }
             break
         }
@@ -895,8 +909,14 @@ priv fn FillPlan.part_of(plan: FillPlan, history: History, one: LookHours, near:
     (hour.to_i32(), std.num.min(last, hour + length).to_i32())
 }
 
-/// The looks of the next hours of a stretch. Those that lie in the recording come as a whole.
-priv fn FillPlan.read_looks(plan: FillPlan, history: History, on: record.file.Recording, chosen: u64, near: PieceNear, mut piece: FillPiece, fits: |u64| -> bool) -> Vec<(Use, record.held.Era)> needs { record.file.Reading, std.tasks.Tasks } {
+priv fn FillPlan.stop_for_looks(plan: FillPlan, stop: record.write.Stop, never: record.write.Stop, rests: bool) -> view record.write.Stop from { stop, never } {
+    if rests && plan.look_hours > LEAST_LOOK_HOURS { return stop }
+    never
+}
+
+/// The looks of the next hours of a stretch. Those that lie in the recording come as a whole. While nobody moves the hour whoever waits ends it (`stop`), and then the next one has half as many hours. The fewest are
+/// worked out in any case, so whoever is ended again and again comes to an end too. While time plays pictures ask for the end all the time, and need these looks.
+priv fn FillPlan.read_looks(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, rests: bool, chosen: u64, near: PieceNear, mut piece: FillPiece, fits: |u64| -> bool) -> Vec<(Use, record.held.Era)> needs { record.file.Reading, std.tasks.Tasks } {
     let out: Vec<(Use, record.held.Era)> = []
     let one = plan.looks[chosen]
     let run = one.run
@@ -912,11 +932,16 @@ priv fn FillPlan.read_looks(plan: FillPlan, history: History, on: record.file.Re
     let (low, high) = record.looks.reach(on, run, asked.0, asked.1)
     let (begins, ends) = (std.num.max(low, one.first), std.num.min(high, one.last))
     let unpacker = on.container.unpacker()
-    let read = try record.looks.of_hours_if(on, run, begins, ends, rules, record.write.Stop.new(), mut unpacker, .Some(plan.keys), fits)
+    let never = record.write.Stop.new()
+    let read = try record.looks.of_hours_if(on, run, begins, ends, rules, plan.stop_for_looks(stop, never, rests), mut unpacker, .Some(plan.keys), fits)
     unpacker.close()
     let told: Result<record.looks.Looks, record.write.NotWritten> = match move read {
         .Ok(.None) | .Err(.Held(.NoMemory)) => {
             piece.is_put_off = true
+            return out
+        }
+        .Err(.Stopped) => {
+            piece.look_hours = std.num.max(plan.look_hours / 2, LEAST_LOOK_HOURS)
             return out
         }
         .Ok(.Some(own)) => .Ok(own)
@@ -1080,7 +1105,8 @@ pub fn History.promote(mut history: History, mut plan: FillPlan) {
 /// no, and changes nothing, when the history is not the one that the piece was read for.
 pub fn History.take_piece(mut history: History, mut plan: FillPlan, move piece: FillPiece) -> bool {
     if history.filling is .None || piece.made_for != history.stamp { return false }
-    let FillPiece { lanes, given_up, untold, unheld, left, looks, look_hours, asked, direction, around, rests, leaves, order: turned, pace, .. } = move piece
+    let FillPiece { lanes, given_up, untold, unheld, left, looks, look_hours, asked, direction, around, rests, leaves, order: turned, pace, is_littered, .. } = move piece
+    history.is_littered = history.is_littered || is_littered
     if move turned is .Some(own) { plan.order = own }
     plan.left = left
     plan.looks = looks

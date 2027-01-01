@@ -10,7 +10,10 @@ fn App.earlier(app: App) -> Earlier {
 }
 fn App.settle(mut app: App, before: Earlier, mut effects: Vec<AppEffect>) {
     app.follow_settings(before, mut effects)
+    app.go_over(mut effects)
     app.follow_shown(before.shown, mut effects)
+    app.follow_course(mut effects)
+    app.play_on()
     app.follow_details(mut effects)
     app.follow_header(before.at, mut effects)
     app.follow_maps(mut effects)
@@ -90,7 +93,7 @@ priv fn App.follow_shown(mut app: App, before: Option<settings.details.Shown>, m
     let hours = axis ?? shown.branch.extent
     let sample = app.playback.sample()
     let cut_back = false
-    if before is .Some(held) && held.recording == shown.recording.id && held.branch == branch && sample is .Some(own) && own.branch == branch {
+    if before is .Some(held) && held.recording == shown.recording.id && held.origin == shown.recording.origin && held.branch == branch && sample is .Some(own) && own.branch == branch {
         // The same history with more hours, or from a file that was written anew: the clock keeps its place. A save is no jump, or it would take the click and the window that are open from the user.
         cut_back = app.playback.extent() is .Some(previous) && hours.last < previous.last && own.position >= hours.last.to_f64() && (own.position < previous.last.to_f64() || app.playback is .Scrubbing(_))
         if (try app.playback.step(.Extend { branch, extent: hours })).is_ok() {

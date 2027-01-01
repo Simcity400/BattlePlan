@@ -21,6 +21,8 @@ struct Newest {
     root: Vec<u8>
     /// How many revisions behind this one were finished and are damaged now.
     damaged_roots: u64
+    /// How long the file was in which it was looked for.
+    searched: u64
 }
 
 priv fn Footer.at(bytes: [u8], at: u64, end: u64) -> Footer {
@@ -62,7 +64,7 @@ const MORE_SEARCHES: u64 = 3
 
 fn newest_root(fd: std.os.Fd) -> Newest needs { std.sys.Fs } fails { Refused } { searched_again { => try { find_root(fd, size_of_file(fd)?)? } }? }
 
-/// Searches again when the file ended early: the recorder may cut it shorter during the search.
+/// Searches again when the file ended early: the recorder may cut it shorter during the search, or end a commit.
 @inline
 fn searched_again(search: () -> Result<Newest, Refused>) -> Newest fails { Refused } {
     let left = MORE_SEARCHES
@@ -82,7 +84,7 @@ fn find_root(fd: std.os.Fd, length: u64) -> Newest needs { std.sys.Fs } fails { 
     let tail = read_at(fd, length - FOOTER_BYTES, FOOTER_BYTES)?
     let footer = Footer.at(tail, 0, length)
     if has_magic(tail, 0) && footer.fits() {
-        if footer.root_of(fd)? is .Some(root) { return Newest { footer, root, damaged_roots: 0 } }
+        if footer.root_of(fd)? is .Some(root) { return Newest { footer, root, damaged_roots: 0, searched: length } }
     }
     scan_for_root(fd, length)?
 }
@@ -102,7 +104,10 @@ priv fn scan_for_root(fd: std.os.Fd, length: u64) -> Newest needs { std.sys.Fs }
             let marked = has_magic(window, at)
             let fits = footer.fits()
             if marked && fits {
-                if footer.root_of(fd)? is .Some(root) { return Newest { footer, root, damaged_roots } }
+                if footer.root_of(fd)? is .Some(root) {
+                    if damaged_roots == 0 { damaged_roots = roots_without_footer(fd, footer.end, length, Root.decode(root)?.revision)? }
+                    return Newest { footer, root, damaged_roots, searched: length }
+                }
                 damaged_roots += 1
             } else if (marked || fits) && names_a_whole_root(fd, start + at, footer)? {
                 damaged_roots += 1
@@ -111,8 +116,42 @@ priv fn scan_for_root(fd: std.os.Fd, length: u64) -> Newest needs { std.sys.Fs }
         if start == HEADER_BYTES { break }
         end = start + FOOTER_BYTES - 1
     }
-    if damaged_roots > 0 { fail damaged("every completed revision", "failed its integrity check") }
+    if damaged_roots > 0 || roots_without_footer(fd, HEADER_BYTES, length, 0)? > 0 { fail damaged("every completed revision", "failed its integrity check") }
     fail .NoRevision
+}
+
+/// How many whole roots of a revision after `newest` lie between two places of the file, each with a footer behind it that says nothing any more. Whatever was
+/// damaged of the footer, the hours are there. A commit that was not finished has no byte of its footer, which is written last and within one sector (`record.write.Writer.publish`): the file ends
+/// before it, or 40 zeros lie there.
+priv fn roots_without_footer(fd: std.os.Fd, from: u64, length: u64, newest: u64) -> u64 needs { std.sys.Fs } fails { Refused } {
+    let (at, found): (u64, u64) = (from, 0)
+    while at < length {
+        // A root is far shorter than a stretch, so one that begins in this stretch is read whole.
+        let bytes = read_at(fd, at, std.num.min(length - at, 2 * SCAN_WINDOW))?
+        let (i, next) = (0u64, std.num.min(SCAN_WINDOW, bytes.len()))
+        while i < next {
+            if bytes[i] == 1 && root_at(fd, bytes[i..], at + i, newest)? is .Some(long) {
+                found += 1
+                i += long + FOOTER_BYTES
+                next = std.num.max(next, i)
+            } else { i += 1 }
+        }
+        at += next
+    }
+    found
+}
+
+/// How long the root is that `bytes` begin with, if they do. Many a table's bytes can be read as one, but none of them names a section by its right check.
+priv fn root_at(fd: std.os.Fd, bytes: [u8], start: u64, newest: u64) -> Option<u64> needs { std.sys.Fs } fails { Refused } {
+    let .Ok((root, long)) = try Root.at_start(bytes) else { return .None }
+    let is_finished = long + FOOTER_BYTES <= bytes.len() && bytes[long..long + FOOTER_BYTES].any { byte => byte != 0 }
+    if !is_finished || root.revision <= newest { return .None }
+    let .Some(held) = root.shortest() else { return .None }
+    if held.offset < HEADER_BYTES || held.end() > start || check_of(read_at(fd, held.offset, held.stored.to_u64())?) != held.check { return .None }
+    // Somebody ended the commit since the search came by.
+    let footer = Footer.at(bytes, long, start + long + FOOTER_BYTES)
+    if has_magic(bytes, long) && footer.fits() && footer.digest == digest_of(bytes[..long]) { fail .CutShort }
+    .Some(long)
 }
 
 /// Whether a footer with one damaged field still names a root by the others.

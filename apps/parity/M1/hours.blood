@@ -390,7 +390,7 @@ priv fn movement(at: str, frames: Frames, own: HourContent, mut out: Out) {
 priv fn resources(at: str, run: u32, frames: Frames, own: HourContent, mut out: Out) {
     let lines: Vec<str> = []
     let frame: view record.derive.Frame = frames.asked
-    let read = try map.base.sight.ResourceWords.read(frames.words, run, own.types)
+    let read = try map.base.sight.ResourceWords.read(frames.words, run, own.types, content.layers.reach.Catalogue.default())
     if read is .Err(refused) { lines.push(told_of(refused)) }
     let .Ok(words) = read else {
         out.lines("$at resources", lines)

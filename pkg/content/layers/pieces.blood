@@ -66,13 +66,15 @@ struct DeferredLeaf { name: Vec<u8>, asked: Vec<Asked>, tail: Vec<u8> }
 pub fn Mount.walked(mount: Mount) -> view content.map.raster.WalkedOnce from { mount } { mount.pieces.walked }
 /// Whether what is made now waits for the words of the installed game's program (`keep_later`).
 pub fn Mount.is_deferred(mount: Mount) -> bool { mount.pieces.held.with { mut held => held.is_deferred } }
-fn Mount.wait_for_words(mount: Mount, move one: Deferred) {
+fn Mount.wait_for_words(mount: Mount, move one: Deferred) needs { sys.files.Native } {
+    if !mount.has_room_to_wait() { return }
     let own: Vec<Deferred> = [one]
     mount.pieces.held.with { mut held => for waiting in move std.mem.replace(mut own, []) { held.deferred.push(waiting) } }
 }
 /// Has a file written later. A whole piece that was to come to the same place, because somebody read the same twice, says the same. Of parts the new ones
 /// of both readers are written.
-fn Mount.wait(mount: Mount, move one: Waiting) {
+fn Mount.wait(mount: Mount, move one: Waiting) needs { sys.files.Native } {
+    if !mount.has_room_to_wait() { return }
     let own: Vec<Waiting> = [one]
     mount.pieces.held.with { mut held =>
         for other in held.waiting {
@@ -82,6 +84,17 @@ fn Mount.wait(mount: Mount, move one: Waiting) {
         held.waiting.retain { other => other.path != own[0].path }
         for waiting in move std.mem.replace(mut own, []) { held.waiting.push(waiting) }
     }
+}
+/// As much as the hours of the map leave (`map.view.ROOM_BESIDE`).
+priv const ROOM_LEFT: u64 = 200 << 20
+/// A first opening has some 100 MB waiting, for nobody but the next one. Where the system would not promise much more all of it is let go, and the next opening makes it anew: an allocation that is refused ends the program.
+fn Mount.has_room_to_wait(mount: Mount) -> bool needs { sys.files.Native } { mount.has_room(ROOM_LEFT) }
+/// The same before it is written: for that the installed files are mounted beside a recording's, and the words of the game's program are looked for.
+pub fn Mount.has_room_to_keep(mount: Mount) -> bool needs { sys.files.Native } { mount.has_room(2 * ROOM_LEFT) }
+priv fn Mount.has_room(mount: Mount, bytes: u64) -> bool needs { sys.files.Native } {
+    if sys.files.memory_fits(bytes) { return true }
+    let _ = mount.pieces.held.with { mut held => (std.mem.replace(mut held.waiting, []), std.mem.replace(mut held.deferred, [])) }
+    false
 }
 fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }), found: std.sync.Latch.new(1), walked: content.map.raster.WalkedOnce.new(), gives_way: std.sync.Atomic.new(false) } }
 /// For the same installation with its layers in another order: what is made of that is kept in the same folder, in files of its own.
@@ -95,6 +108,8 @@ fn Pieces.close(move pieces: Pieces) {
     walked.close()
 }
 
+/// Where readers keep what they make, or nothing where nobody keeps anything.
+pub fn Mount.kept_folder(mount: Mount) -> str { mount.pieces.held.with { mut held => held.folder.clone() } }
 /// From now on readers may keep in `folder` what they make of this mount. `program` is the app's own version: what another one kept is made anew. Whoever has
 /// several readers begins with `Mount.find_words` beside them: the first that asks for the words of the installed game's program waits for these.
 pub fn Mount.keep_in(mount: Mount, folder: str, program: str) {
@@ -386,8 +401,10 @@ fn Layers.place_for(layers: Layers, name: str, form: str, by_shape: bool) -> Opt
     let (folder, program) = layers.mount.pieces.held.with { mut held => (held.folder.clone(), held.program.clone()) }
     if folder == "" || program == "" || layers.sees == .Base { return .None }
     let (key, stack) = (std.hash.Blake3.new(), std.hash.Blake3.new())
-    push_field(mut key, "content piece 6")
+    push_field(mut key, "content piece 7")
     push_field(mut key, program)
+    // What was made for drawing lies beside what was made as a fact, and neither is ever taken for the other.
+    let name = if layers.draws() { "$name-drawn" } else { name.clone() }
     push_field(mut key, name)
     push_field(mut key, form)
     push_field(mut key, if layers.strict { "strict" } else { "" })
@@ -430,13 +447,14 @@ priv fn Mount.write_waiting(mount: Mount, clear_made: bool) -> Vec<str> needs { 
         held.live_stamps = Map.new()
         held.folder_same = Map.new()
     }
+    let _ = mount.has_room_to_keep()
     mount.settle_deferred()
     let waiting: Vec<Waiting> = mount.pieces.held.with { mut held =>
         if clear_made { held.made = [] }
         std.mem.replace(mut held.waiting, [])
     }
     mount.rest()
-    if waiting.is_empty() || (try mount.admit_for_keeping()) is .Err(_) || mount.is_unsound() { return [] }
+    if waiting.is_empty() || mount.has_taken_over() || (try mount.admit_for_keeping()) is .Err(_) || mount.is_unsound() { return [] }
     if mount.recording is .Some(own) { waiting = as_installed(mount, own, move waiting) }
     if waiting.is_empty() { return [] }
     let folder = mount.pieces.held.with { mut held => held.folder.clone() }

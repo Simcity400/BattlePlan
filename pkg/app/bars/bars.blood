@@ -563,7 +563,7 @@ fn Bars.take_hour(mut bars: Bars, state: settings.app.App) needs { sys.maths.C64
     let hours = bars.model.line[0].hours
     let sample = state.sample()
     let position = (if sample is .Some(own) { own.position } else { hours.first }).clamp(hours.first, hours.last)
-    let hand = (if sample is .Some(own) { hand_of(own, state.hand()) } else { hours.first }).clamp(hours.first, hours.last)
+    let hand = (state.reach() ?? (if sample is .Some(own) { hand_of(own, state.hand()) } else { hours.first })).clamp(hours.first, hours.last)
     let is_fetching = hand.floor() != position.floor()
     bars.fetches_from = if !is_fetching { .None } else { .Some(bars.fetches_from ?? bars.now_at) }
     bars.now = Playhead { position, drawn: bars.motion.drawn(hand).clamp(hours.first, hours.last), fetches: if bars.fetches_from is .Some(from) && bars.now_at - from >= SAYS_AFTER { .Some(hand) } else { .None }, is_on: sample is .Some(_) && hours.last > hours.first, is_playing: if sample is .Some(own) { own.playing } else { false }, dim: bars.motion.edit.value() }

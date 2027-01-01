@@ -57,8 +57,8 @@ pub fn PageBar.of(bar: ui.controls.Bar, way: ui.controls.Way, look: ui.controls.
 /// `Empty`: a page without widgets, whose button adds one.
 pub enum Plate { Nothing, Welcome, Elsewhere(settings.map.MapSurface), Status { box: ui.controls.Status, retry: Option<Wish> }, Empty }
 pub const OPENING: str = "Opening The Campaign"
+pub const PREPARING: str = "Preparing This Recording"
 pub const LOADING_MAP: str = "Loading Map"
-pub const MAP_NOT_FOLLOWING: str = "Map Not Following Playback"
 pub const COULD_NOT_OPEN_MAP: str = "Map Couldn\u{2019}t Open"
 pub const SET_UP_MAP: str = "Set up map"
 pub const IN_POPOUT: str = "In The Pop-Out Window"
@@ -69,13 +69,14 @@ pub fn plate_of(given: Given) -> Plate {
     let state = given.app
     let page = state.page()
     if !(page is .Map | .Analytics) { return .Nothing }
-    if state.starting().is_some() { return map_plate(state, .Page) }
+    if state.starting().is_some() { return map_plate(state, .Page, .None) }
     let campaigns = state.campaigns()
     let is_opening = false
     if campaigns.shown_role() is .Some(role) && campaigns.slot(role) is .Some(slot) {
         match slot.state() {
             .Opening { .. } => {
                 // Its row in the library shows how far the file is.
+                if given.upgrades.any({ own => own.role == role && own.is_preparing }) { return .Status { box: ui.controls.Status { tone: .Busy, title: PREPARING }, retry: .None } }
                 if given.upgrades.any({ own => own.role == role }) { return .Nothing }
                 is_opening = true
             }
@@ -96,18 +97,24 @@ pub fn plate_of(given: Given) -> Plate {
     match state.map().state() {
         .Failed { why } => map_failed(state, why)
         .Creating { .. } => opening()
-        _ => if is_opening { opening() } else if is_open { .Nothing } else { .Welcome }
+        _ => if is_opening { opening() } else if is_open { map_or_unrecorded(given.unrecorded) } else { .Welcome }
     }
 }
 fn opening() -> Plate { .Status { box: ui.controls.Status { tone: .Busy, title: OPENING }, retry: .None } }
+/// The map, or why its campaign has none for the clock: in the words of a widget, and of a film.
+priv fn map_or_unrecorded(unrecorded: Option<settings.campaigns.Unrecorded>) -> Plate {
+    let .Some(own) = unrecorded else { return .Nothing }
+    let (title, hours) = match own { .Outside(hours) => (value.body.OUTSIDE_MESSAGE, hours), .Gap(gap) => (value.missing.NOT_RECORDED, gap) }
+    .Status { box: ui.controls.Status { tone: .Quiet, title: title.clone(), reason: .Some(value.body.Span { first: hours.first, last: hours.last }.words()), says_reason: true }, retry: .None }
+}
 /// The one for the map alone: its own window, or a widget that has it.
-pub fn map_plate(app: settings.app.App, surface: settings.map.MapSurface) -> Plate {
+pub fn map_plate(app: settings.app.App, surface: settings.map.MapSurface, unrecorded: Option<settings.campaigns.Unrecorded>) -> Plate {
     match app.map_shows(surface) {
         .Plate { at } => .Elsewhere(at)
         .Nothing => opening()
         .Live => match app.map().state() {
             .Failed { why } => map_failed(app, why)
-            .Ready { .. } => .Nothing
+            .Ready { .. } => map_or_unrecorded(unrecorded)
             _ => opening()
         }
     }
@@ -175,6 +182,10 @@ pub const ABOUT_EXPORT: str = "Video Export"
 pub const ABOUT_COUNTRY: str = "Header Country"
 pub const ABOUT_STYLES: str = "dev styles"
 pub const ABOUT_SESSION: str = "dev session"
+/// The beginning of one that a recording of November 2026 was written anew and where the old file is; behind it that name.
+pub const ABOUT_ORIGINAL: str = "original of November 2026"
+/// The same of an update's old file that is still there.
+pub const ABOUT_OLD: str = "old file of an update"
 /// The beginning of one about a recording whose scan came to nothing, and its title; behind it the number of its role.
 pub const ABOUT_CHECK: str = "Recording Check Failed"
 /// The beginning of one about a file that was saved, and the end of one about a task.
@@ -208,6 +219,8 @@ fn fact_title(what: str) -> str {
     for own in FACTS { if own.0 == what { return own.1.clone() } }
     if what.starts_with(ABOUT_UNCONFIRMED) { return "Save Unconfirmed" }
     if what.starts_with(ABOUT_CHECK) { return ABOUT_CHECK.clone() }
+    if what.starts_with(ABOUT_ORIGINAL) { return "Original Recording Kept" }
+    if what.starts_with(ABOUT_OLD) { return "Older File Next To This Recording" }
     if what.ends_with(ABOUT_JOB) { "Task Failed" } else { "Notice" }
 }
 

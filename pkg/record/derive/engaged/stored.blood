@@ -134,7 +134,7 @@ priv fn RowOf.note(row: RowOf, battle: u64, hour: i32, number: i32, mut marks: M
 }
 
 /// The hours, and of each track the battles with their changes, every number as the way from the one before.
-fn RunMarks.bytes(marks: RunMarks) -> std.bytes.Bytes {
+pub fn RunMarks.bytes(marks: RunMarks) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     record.codec.push_zigzag(mut out, marks.first.to_i64())
     record.codec.push_zigzag(mut out, marks.last.to_i64())
@@ -172,10 +172,12 @@ priv const WHAT: str = "the marks of a run's battles"
 priv fn wrong(detail: str) -> record.file.Refused { record.file.damaged(WHAT, detail) }
 
 /// The marks from such bytes, for exactly the hours of `run`. Everything that a lookup rests on is looked at here.
-pub fn RunMarks.of_bytes(bytes: [u8], run: record.file.RunDirectory) -> RunMarks fails { record.file.Refused } {
+pub fn RunMarks.of_bytes(bytes: [u8], run: record.file.RunDirectory) -> RunMarks fails { record.file.Refused } { RunMarks.of_hours(bytes, run.run, run.first, run.through)? }
+/// The same for some hours of a run.
+pub fn RunMarks.of_hours(bytes: [u8], run: u32, first: i32, last: i32) -> RunMarks fails { record.file.Refused } {
     let c = record.file.Cursor.over(bytes)
-    if c.zigzag()? != run.first.to_i64() || c.zigzag()? != run.through.to_i64() { fail wrong("are of other hours") }
-    let marks = RunMarks { run: run.run, first: run.first, last: run.through, tracks: [], players: [], borrowed: [] }
+    if c.zigzag()? != first.to_i64() || c.zigzag()? != last.to_i64() { fail wrong("are of other hours") }
+    let marks = RunMarks { run, first, last, tracks: [], players: [], borrowed: [] }
     for number in 0..TRACKS {
         let track = MarkTrack { battles: [], first: [], hours: [], numbers: [] }
         let row: RowOf = if number < 4 { .Side(number) } else { .Icon(number) }
@@ -188,9 +190,9 @@ pub fn RunMarks.of_bytes(bytes: [u8], run: record.file.RunDirectory) -> RunMarks
             track.first.push(track.hours.len().to_u32())
             let count = c.count()?
             if count == 0 { fail wrong("name a battle without a change") }
-            let hour = run.first
+            let hour = first
             for change in 0..count {
-                hour = hour_on(hour, c.varint()?, change == 0, run.through)?
+                hour = hour_on(hour, c.varint()?, change == 0, last)?
                 let value = c.zigzag()?
                 if value != GONE.to_i64() && row.checked(value) is .None { fail wrong("hold a number that is no mark") }
                 track.hours.push(hour)
@@ -201,12 +203,12 @@ pub fn RunMarks.of_bytes(bytes: [u8], run: record.file.RunDirectory) -> RunMarks
         marks.tracks.push(track)
     }
     for at in 0..c.count()? {
-        let hour = hour_on(run.first, c.varint()?, true, run.through)?
+        let hour = hour_on(first, c.varint()?, true, last)?
         if at > 0 && hour <= marks.players[at - 1].0 { fail wrong("go back in their hours") }
         marks.players.push((hour, c.count32()?))
     }
     for at in 0..c.count()? {
-        let hour = hour_on(run.first, c.varint()?, true, run.through)?
+        let hour = hour_on(first, c.varint()?, true, last)?
         if at > 0 && hour <= marks.borrowed[at - 1].0 { fail wrong("go back in their hours") }
         marks.borrowed.push((hour, c.flag()?))
     }

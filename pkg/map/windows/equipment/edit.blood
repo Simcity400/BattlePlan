@@ -47,6 +47,8 @@ pub struct Edit {
     pub tried_team: Option<u64>
     /// The slot under the pointer, whose part of the drawing lights up.
     pub pointed: Option<str>
+    /// The pointer rests on a button beside a level: the upgrade and the level that a click would give.
+    pub tried_level: Option<(str, u8)>
     pub menu: Option<Menu>
     pub comparison: Option<Comparison>
     /// The empty name is the model that the game would take by itself.
@@ -76,7 +78,7 @@ pub fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
 }
 
 /// The names that the Rust app writes, in its order.
-priv const NAMES: [str; 18] = ["f", "p", "l", "r", "o", "h", "menu", "model", "picture", "team", "niche", "version", "automatic", "ship_group", "compare", "tried_team", "copy", "pointed"]
+priv const NAMES: [str; 19] = ["f", "p", "l", "r", "o", "h", "menu", "model", "picture", "team", "niche", "version", "automatic", "ship_group", "compare", "tried_team", "copy", "pointed", "tried_level"]
 priv fn edit_of(bytes: [u8]) -> Edit fails { game.json.Unread } {
     let r = game.json.Reader.new()
     let edit = Edit.default()
@@ -100,7 +102,8 @@ priv fn edit_of(bytes: [u8]) -> Edit fails { game.json.Unread } {
             14 => { edit.comparison = if r.null(bytes)? { .None } else { .Some(comparison_of(mut r, bytes)?) } }
             15 => { edit.tried_team = if r.null(bytes)? { .None } else { .Some(r.whole(bytes, "u64", std.u64.MAX)?) } }
             16 => { edit.copy_number = r.whole(bytes, "u64", std.u64.MAX)? }
-            _ => { edit.pointed = if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) } }
+            17 => { edit.pointed = if r.null(bytes)? { .None } else { .Some(r.text(bytes)?) } }
+            _ => { edit.tried_level = if r.null(bytes)? { .None } else { tried_level_of(mut r, bytes)? } }
         }
     }
     form.close(mut r)
@@ -125,6 +128,11 @@ priv fn levels_of(mut r: game.json.Reader, bytes: [u8]) -> std.BTreeMap<str, u8>
         let level = r.whole(bytes, "u8", 255)?
         out.insert(upgrade, level.to_u8())
     }
+    out
+}
+priv fn tried_level_of(mut r: game.json.Reader, bytes: [u8]) -> Option<(str, u8)> fails { game.json.Unread } {
+    let out: Option<(str, u8)> = .None
+    levels_of(mut r, bytes)?.for_each { upgrade, level => out = .Some((upgrade.clone(), level)) }
     out
 }
 priv fn pick_of(mut r: game.json.Reader, bytes: [u8]) -> Pick fails { game.json.Unread } {
@@ -247,6 +255,7 @@ pub fn Edit.text(edit: Edit) -> str {
     if edit.tried_team is .Some(own) { put_plain(mut out, "tried_team", "$own") }
     if edit.copy_number != 0 { put_plain(mut out, "copy", "${edit.copy_number}") }
     if edit.pointed is .Some(own) { put_plain(mut out, "pointed", quoted(own)) }
+    if edit.tried_level is .Some(own) { put_plain(mut out, "tried_level", "{${quoted(own.0)}:${own.1}}") }
     out.push("}")
     out
 }
@@ -309,6 +318,8 @@ fn Edit.choosing_role(edit: Edit, mask: u64, recorded: u64) -> Edit { Edit { rol
 fn Edit.level(edit: Edit, upgrade: str, recorded: Option<u8>) -> Option<u8> {
     if edit.levels.get_cloned(upgrade) is .Some(own) { .Some(own) } else { recorded }
 }
+/// Whether a level is another one than that of the variant that was opened, which behind a save is the saved one.
+fn Edit.moves_level(paid: Edit, upgrade: str, recorded: Option<u8>, level: u8) -> bool { paid.level(upgrade, recorded) != .Some(level) }
 /// The recorded level is no change.
 fn Edit.leveled(edit: Edit, upgrade: str, level: u8, recorded: Option<u8>) -> Edit {
     let out = Edit { pick: .None, ..edit.clone() }
@@ -323,7 +334,7 @@ fn Edit.browsing(edit: Edit, category: Option<str>) -> Edit { Edit { pick: if ed
 fn Edit.closed(edit: Edit) -> Edit { Edit { pick: .None, ..edit.clone() } }
 fn Edit.with_menu(edit: Edit, menu: Option<Menu>) -> Edit { Edit { menu, ..edit.clone() } }
 /// The design with its changes and nothing open.
-fn Edit.without_menus(edit: Edit) -> Edit { Edit { menu: .None, pick: .None, is_role_list_open: false, tried: .None, tried_team: .None, pointed: .None, ..edit.clone() } }
+fn Edit.without_menus(edit: Edit) -> Edit { Edit { menu: .None, pick: .None, is_role_list_open: false, tried: .None, tried_team: .None, pointed: .None, tried_level: .None, ..edit.clone() } }
 pub fn Edit.design_text(edit: Edit) -> str { Edit { comparison: .None, ..edit.without_menus() }.text() }
 
 /// The recorded module is no change.

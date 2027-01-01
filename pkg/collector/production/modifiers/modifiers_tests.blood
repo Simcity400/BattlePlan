@@ -130,6 +130,61 @@ test "a country's power follows its lines between daily readings without walking
     }
 }
 
+/// The same hour behind a look, with what the hooks have told of since the last one.
+priv fn heard_hour(mut modifiers: Modifiers, image: engine.memory.Image, hour: i32) -> collector.projection.Told<record.tables.domains.economy.CountryProductionModifiersRow> needs { Playing } {
+    modifiers.asks_heard(collector.timing.Marking.look())
+    play(mut modifiers, image, hour, false)
+}
+priv fn compared_of(mut modifiers: Modifiers) -> u64 {
+    let all: Vec<u64> = [0]
+    modifiers.each_picture() { mut picture => all[0] += picture.cost().compared }
+    all[0]
+}
+priv fn unheard_of(mut modifiers: Modifiers) -> Vec<u64> {
+    let all: Vec<u64> = []
+    modifiers.each_picture() { mut picture => for key in picture.unheard() { all.push(key) } }
+    all
+}
+test "a tree is compared when a hook names its country, and one after the other besides" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let watches = [std.arena.Ordinal.index(collector.timing.Marks.ModifierTrees).to_u32(), std.arena.Ordinal.index(collector.timing.Marks.DynamicModifiers).to_u32()]
+        for watch in watches { assert collector.timing.Marking.open(watch, 64) != 0 }
+        let ground = made(COUNT)
+        let (kept, reader) = (Modifiers.new(), Reader.new())
+        assert reader.hears(heard_hour(mut kept, ground.image(), 8)) == COUNT
+        for hour in 9i32..12 { assert reader.hears(heard_hour(mut kept, ground.image(), hour)) == 0 && walked_of(mut kept) == 0 && compared_of(mut kept) <= collector.production.SHARES }
+        // A country gets another law.
+        ground.amount(value_of(node_of(5, 0)), 77)
+        collector.observe.changes.leaders.MODIFIER_TREES.touch_also(collector.production.country_at(5))
+        let told = heard_hour(mut kept, ground.image(), 12)
+        assert told is .Changed { rows, .. } && rows.len() == 1 && rows[0].country == 5 && rows[0].trees[0].nodes.any({ node => node.value == 77 })
+        assert reader.hears(told) == 1 && unheard_of(mut kept).is_empty()
+        // Power alone is told without a look at any tree that nobody named.
+        ground.amount(status_of(9) + POWER, 67979)
+        assert reader.hears(heard_hour(mut kept, ground.image(), 13)) == 1 && walked_of(mut kept) == 0
+        // A modifier of another one runs out by its days.
+        ground.amount(value_of(node_of(6, 0)), 0)
+        collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS.touch_also(collector.production.country_at(6))
+        assert reader.hears(heard_hour(mut kept, ground.image(), 14)) == 1 && unheard_of(mut kept).is_empty()
+        // Whoever can't say who it was has all of them compared.
+        collector.observe.changes.leaders.MODIFIER_TREES.touch_every()
+        assert reader.hears(heard_hour(mut kept, ground.image(), 15)) == 0 && compared_of(mut kept) == COUNT
+        // A change that no hook tells of is found in its turn, is told right then, and from then on all are compared.
+        ground.amount(value_of(node_of(7, 0)), 78)
+        let hour: i32 = 16
+        while unheard_of(mut kept).is_empty() {
+            let _ = reader.hears(heard_hour(mut kept, ground.image(), hour))
+            hour += 1
+            assert hour.to_u64() <= 16 + collector.raw.SLOWLY
+        }
+        assert unheard_of(mut kept) == [root_at(7)]
+        let fresh = Reader.new()
+        let _ = fresh.hears(play(mut Modifiers.new(), ground.image(), hour, false))
+        assert reader.countries == fresh.countries
+        for watch in watches { collector.timing.Marking.close(watch) }
+    }
+}
+
 test "what is told hour after hour is what a unit tells that has kept nothing, whatever happens to the countries and their trees" {
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         let ground = made(COUNT)

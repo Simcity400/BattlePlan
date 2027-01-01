@@ -69,7 +69,7 @@ priv fn read_hour(bench: Bench, case: Case, tables: Vec<record.tables.Table>, ow
             own.with_roles({ roles => read.now.learn_roles(roles, layers) })
         }
         "designer" => {
-            let (is_scripted, is_comparing) = map.windows.equipment.hour_needs(case.seen)?
+            let (is_scripted, is_comparing, _) = map.windows.equipment.hour_needs(case.seen)?
             read.now.bring(bench.on, bench.kept, record.derive.gathered(map.windows.equipment.reads_of(case.seen)?), .AllTables, at)
             if is_scripted { own.with_roles({ roles => read.now.learn_roles(roles, layers) }) }
             if is_comparing { read.shields = [map.windows.host.flags_at(read.shown().tables.frame, case.hour)] }
@@ -249,8 +249,10 @@ priv fn read_lacking(bench: Bench, mut own: campaign.content.Content, files: Gam
 priv fn hour_key(case: Case) -> str {
     let more: str = match case.kind {
         "designer" => match (try map.windows.equipment.hour_needs(case.seen)) {
-            .Ok((_, true)) => "comparison"
-            .Ok((true, false)) => "scripts"
+            .Ok((_, true, _)) => "comparison"
+            .Ok((true, _, true)) => "scripts and use"
+            .Ok((true, _, _)) => "scripts"
+            .Ok((_, _, true)) => "use"
             _ => ""
         }
         "division" => if map.windows.division.asks_scripts(case.seen) { "scripts" } else { "" }

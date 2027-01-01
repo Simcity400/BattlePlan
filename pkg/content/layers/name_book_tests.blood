@@ -122,6 +122,37 @@ test "an index of form 4 still says which names a changed file gave" {
     }
 }
 
+test "an index from before the weather was in it says of an updated and of a gone mod's weather that nobody knows" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        for (form, is_gone) in [(NAMES_FORM, true), (6u8, true), (NAMES_FORM, false), (6u8, false)] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-form-6")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            put("$root/steamapps/common/Game/$WEATHER", "settings = { }")?
+            // Another file of its own in the same folder. Its weather is gone after the update.
+            put("$root/steamapps/workshop/content/394360/111/$WEATHER", "settings = { mine = 1 }")?
+            put("$root/steamapps/workshop/content/394360/111/common/combat_tactics.txt", "phases = { }")?
+            let (identity, packed) = remembered_in(root)?
+            for own in identity.mods {
+                let (path, _) = index_path("$root/cache", own.hash, .Scripts, "", NAMES_FORM)
+                let (older, key) = index_path("$root/cache", own.hash, .Scripts, "", form)
+                std.sys.Fs.remove(path)?
+                let rows: Vec<IndexedNames> = [IndexedNames { path: b"common/combat_tactics.txt".to_vec(), digest: (1, 2), definitions: Definitions.default() }]
+                if form == NAMES_FORM && !is_gone { rows.push(IndexedNames { path: std.bytes.of_str(WEATHER).to_vec(), digest: (3, 4), definitions: Definitions { keys: ["settings"], marks: [1] } }) }
+                NameBook.write(older, key, rows)?
+            }
+            if is_gone {
+                std.sys.Fs.remove("$root/player/mod/mine.mod")?
+                std.sys.Fs.remove_tree("$root/steamapps/workshop/content/394360/111")?
+            } else { std.sys.Fs.remove("$root/steamapps/workshop/content/394360/111/$WEATHER")? }
+            let mount = mounted_again(root, identity, packed)?
+            defer { let _ = mount.close() }
+            assert mount.layers().name_doubts().differs([WEATHER]).is_some() == (form == 6 || !is_gone)
+        }
+    }
+}
+
 /// More files than are asked about one by one.
 priv fn many_ideas(root: str) needs { std.sys.Fs } fails { std.sys.IoError } { for at in 0..ASKED_BY_FOLDER * 2 { put("$root/steamapps/common/Game/common/ideas/idea_$at.txt", "ideas = { idea_$at = 1 }")? } }
 test "of many files that a kept piece rests on each one that was written since is noticed, through whatever name" {

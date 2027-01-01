@@ -14,6 +14,16 @@ pub struct Lent {
     pub finder: Option<view Finder> = .None
     /// Nothing: whoever needs the game's definitions reads them when they are needed.
     pub foreseen: Option<view Foreseen> = .None
+    pub renews: Renewing = .Now { stop: .None }
+}
+
+/// When a recording of November is written anew before hours go into it (`upgrade`). A large one takes minutes.
+@derive(Copy)
+pub enum Renewing {
+    /// As soon as hours are to go into it. Once the stop is asked the recording is as it was, and the hours stay in their journal.
+    Now { stop: Option<view record.write.Stop> }
+    /// Somebody waits for the end: the campaign waits whole, as it does behind hours of the session before.
+    Later
 }
 
 /// One for a recorder, for all its campaigns. `work` runs on a task of its own until `end`:
@@ -95,8 +105,6 @@ priv fn laid_out(path: str, of: record.file.RevisionPlace, begun: record.write.B
 
 priv fn Beside.goes_on(beside: Beside, pace: record.session.Pace, number: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
     // From the game's last hour on nothing is put in any more, and whoever waits for this one is wanted elsewhere.
-    if !beside.wants(number) || pace.manner() == .Foreground { return false }
-    if !beside.is_awaited(number) { let _ = pace.step_unless(.Beside, { => beside.is_awaited(number) }) }
     beside.wants(number) && pace.manner() != .Foreground
 }
 

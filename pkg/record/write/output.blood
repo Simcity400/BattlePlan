@@ -88,6 +88,10 @@ priv fn Output.wait(mut output: Output) needs { std.sys.Fs } fails { NotWritten 
     if done is .Err(error) { output.fail_with(error)? }
     output.was_cut = false
 }
+/// Whether `container` is still the newest state of the file.
+fn Output.is_newest(output: Output, container: record.file.Container) -> bool needs { std.sys.Fs } fails { NotWritten } {
+    container.is_newest_of(output.fd) catch { why => fail .Held(why) }
+}
 fn Output.cut(mut output: Output, length: u64) needs { std.sys.Fs } fails { NotWritten } {
     output.usable()?
     // What waits lies behind the cut: writing it first would only keep somebody waiting.

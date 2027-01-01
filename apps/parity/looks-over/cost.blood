@@ -53,7 +53,7 @@ fn cost(path: str, columns: str, share: u64) -> std.bytes.Bytes needs { record.f
         if extent.codec == .ZstdOn { based += 1 }
         if jobs[job].len() > 1 { shared += 1 }
         if places[jobs[job][0].to_u64()].parts[0].section.slot is .Some(_) {
-            let weights = record.file.slot_weights(room.view_of()[..extent.raw.to_u64()]) catch { refused => fail Failed { message: refused.text() } }
+            let weights = record.file.slot_weights(room.view_of()[..extent.raw.to_u64()], on.container.coding_at(0)) catch { refused => fail Failed { message: refused.text() } }
             let is_pack = room[0] == 15
             let (sum, own, end): (u64, u64, u64) = (0, 0, 0)
             for slot in 0..weights.len() {

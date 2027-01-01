@@ -1,5 +1,5 @@
 FAMILY(air_base_carry_changes, "air_base_carry_changes", OPTIONAL)
-MARKS(air_bases, air_base_carry_changes, USES(raid_changes), USES(ship_model_changes), USES(building_changes))
+MARKS(air_bases, air_base_carry_changes, USES(ship_model_changes), USES(building_changes))
 HOOK(create_air_container, air_base_carry_changes, NO_MARKS, WRITES, BEFORE, 0xca8ca0, u64, 2, (u64, u64))
 NOTE(create_air_container, TAKES(0, 0x8, 8))
 HOOK(remove_air_access, air_base_carry_changes, NO_MARKS, WRITES, BEFORE, 0xcc00c0, u64, 2, (u64, u64))

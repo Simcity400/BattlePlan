@@ -123,19 +123,31 @@ fn RowsOfTable.turn_to(mut rows: RowsOfTable, run: u32, blocks: Vec<record.file.
 fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } { rows.follow_with(on, record.hour.Kept.nothing(), runs) }
 /// The same for whoever has unpacked the sections with the keys: many tables have theirs in one.
 fn RowsOfTable.follow_with(rows: RowsOfTable, on: record.file.Recording, kept: record.hour.Kept, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
-    let news = RowsNews.nothing()
-    let added: Map<record.file.Key, u32> = Map.new()
-    for run in runs {
+    let read = KeysRead.nothing()
+    rows.go_on(on, kept, runs, mut read, { => false })
+    let KeysRead { news, .. } = move read
+    news
+}
+
+/// How far the keys of a table are read, run by run.
+struct KeysRead { news: RowsNews, priv added: Map<record.file.Key, u32>, next: u64 }
+fn KeysRead.nothing() -> KeysRead { KeysRead { news: RowsNews.nothing(), added: Map.new(), next: 0 } }
+
+/// Reads on from where `read` stands, until all of `runs` are read or it `leaves`.
+fn RowsOfTable.go_on(rows: RowsOfTable, on: record.file.Recording, kept: record.hour.Kept, runs: [record.file.Run], mut read: KeysRead, leaves: () -> bool) needs { record.file.Reading, std.tasks.Tasks } {
+    while read.next < runs.len() {
+        if leaves() { return }
+        let run: view record.file.Run = runs[read.next]
+        read.next += 1
         let .Some(held) = run.directory.table(rows.table) else { continue }
         let before = rows.runs.find_index({ one => one.run == run.directory.run })
         if before is .Some(at) && rows.runs[at].refused is .None && rows.runs[at].blocks == held.key_blocks {
-            news.runs.push(.Reused(at))
+            read.news.runs.push(.Reused(at))
             continue
         }
-        let read = try on.keys_of(kept, held)
-        news.add(rows, run.directory.run, held.key_blocks.clone(), move read.map_err({ move refused => refused.text() }), mut added)
+        let keys = try on.keys_of(kept, held)
+        read.news.add(rows, run.directory.run, held.key_blocks.clone(), move keys.map_err({ move refused => refused.text() }), mut read.added)
     }
-    news
 }
 
 /// Numbers the rows of the next run. A key that some run of `rows` had keeps its number, `added` has those that are new.

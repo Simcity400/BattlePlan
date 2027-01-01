@@ -91,7 +91,7 @@ pub fn UnitSupplyInputs.capture(pointer: u64, mut origins: Vec<UnitSupplyInputsO
 }
 
 /// The supply of many units, one answer for each.
-pub fn UnitSupplyInputs.capture_units(pointers: [u64], mut units: Vec<UnitSupplyCapture>, mut origins: Vec<UnitSupplyInputsOrigin>) needs { engine.memory.Game } {
+pub fn UnitSupplyInputs.capture_units(pointers: [u64], mut units: Vec<UnitSupplyCapture>, mut origins: Vec<UnitSupplyInputsOrigin>) needs { engine.memory.Memory } {
     let rows = engine.memory.gather(pointers.to_vec(), SUPPLY)
     let lists = [origins_header(rows, i) for i in 0..rows.len()]
     for list in lists { if list is .Ok(header) { engine.memory.Memory.hint(header.list.data, std.num.min(header.list.count.to_u64(), HINTED) * UnitSupplyInputsOrigin.STRIDE) } }

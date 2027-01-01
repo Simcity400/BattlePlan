@@ -110,6 +110,7 @@ fn token_word(frame: record.derive.Frame, token: u32) -> str fails { content.Ref
 /// The kind of building behind a token, by its spelling. `absent` is what is told where the files have none.
 fn building_of(given: RowsGiven, token: u32, absent: str) -> view content.names.buildings.BuildingType from { given } fails { content.Refused } {
     let word = token_word(given.frame, token)?
+    given.world.basis().building_rules.key(word)?
     let .Some(types) = there_in(given.world.basis().names.buildings) else { fail refused("the recorded building types are not read") }
     let found = types.by_token(word) catch { content.Failure { why, .. } => fail refused(why) }
     let .Some(kind) = found else { fail refused(absent) }

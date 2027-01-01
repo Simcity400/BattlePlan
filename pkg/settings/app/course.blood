@@ -1,0 +1,239 @@
+/// One line over a campaign that lies in several recordings: each hour is shown from the file that has it. The clock knows only the shown file. Whoever goes beyond its share, by a click, a step, a drag or
+/// by playing on, comes into the next file.
+namespace settings.app
+
+/// `own`: which of the links is shown. `edition`: that of the library it was made from. `alone`: somebody came to hours of this file that a later one has otherwise, and looks at it by itself.
+@derive(Eq)
+pub struct Course { path: settings.paths.Path, branch: u64, extent: game.time.Extent, edition: u64, pub links: Vec<settings.library.Link>, pub own: u64, alone: bool }
+
+/// That of the shown campaign. None for a campaign in one file, and while campaigns are compared.
+pub fn App.course(app: App) -> Option<view Course> from { app } { if app.course is .Some(course) && !course.alone && course.links.len() > 1 && app.compared_roles().is_empty() { .Some(course) } else { .None } }
+/// All hours of the line, over the files as well.
+pub fn App.course_extent(app: App) -> Option<game.time.Extent> {
+    let course = app.course()?
+    .Some(game.time.Extent { first: course.links[0].first, last: course.links[course.links.len() - 1].last })
+}
+/// Where the finger is that has drawn the time beyond the shown file.
+pub fn App.reach(app: App) -> Option<f64> { app.reach }
+fn App.follow_course(mut app: App, mut effects: Vec<AppEffect>) {
+    let toward = std.mem.replace(mut app.toward, .None)
+    let .Some(shown) = app.campaigns.shown() else {
+        app.course = .None
+        app.reach = .None
+        return
+    }
+    let path = shown.recording.path.clone()
+    let (branch, extent, edition) = (shown.branch.id, shown.branch.extent, app.library.edition())
+    let is_same = app.course is .Some(held) && held.branch == branch && held.path == path
+    if is_same && app.course is .Some(held) && held.extent == extent && held.edition == edition {
+        // He may have come back from a comparison, or was sent to an hour of this file that the next one has otherwise.
+        if !held.alone && app.playback.sample() is .Some(sample) && sample.hour() > held.links[held.own].last {
+            app.course = .Some(Course { alone: true, ..held.clone() })
+            app.changes += 1
+        }
+        return
+    }
+    if is_same && app.course is .Some(held) { toward = held.end() }
+    let (links, own) = app.library.shelf().course_through(path, branch, shown.branch.main, extent, toward)
+    let was_alone = is_same && app.course is .Some(held) && held.alone
+    // Also when the list has found the other files only now, and he stands at such an hour already.
+    let is_beyond = app.playback.sample() is .Some(sample) && sample.hour() > links[own].last
+    let next = Course { path, branch, extent, edition, links, own, alone: was_alone || is_beyond }
+    if !is_same {
+        app.reach = .None
+        app.passes = .None
+    }
+    app.course = .Some(next)
+    app.changes += 1
+    app.close_far(mut effects)
+}
+/// The file that the line ends with, where that is another one.
+priv fn Course.end(course: Course) -> Option<settings.library.Link> { if course.own + 1 < course.links.len() { .Some(course.links[course.links.len() - 1].clone()) } else { .None } }
+/// Only the files beside the shown one stay open: who plays through a campaign in many has not all of them in memory at its end.
+priv fn App.close_far(mut app: App, mut effects: Vec<AppEffect>) {
+    for role in app.other_files() {
+        let is_near = if app.course is .Some(course) && app.campaigns.slot(role) is .Some(slot) { near(course, slot) } else { true }
+        if is_near || app.crossed is .Some(way) && way.to == role { continue }
+        if (try app.campaigns.step(role, .Close)) is .Ok(found) { take(mut effects, campaign_effects(role, found)) }
+    }
+}
+priv fn near(course: Course, slot: settings.campaigns.Slot) -> bool {
+    for at in 0..course.links.len() { if slot.holds(course.links[at].path) && at + 1 >= course.own && at <= course.own + 1 { return true } }
+    false
+}
+/// On the way into another file, which is being opened while the one before still stands there. It belongs to the very history that it began from (`path`, `branch`) and to the line that this one stood in, by
+/// the file that it ends with.
+@derive(Eq)
+struct Crossed { launch: Launch, path: settings.paths.Path, branch: u64, end: settings.library.Link, to: settings.campaigns.Role, plays: bool }
+priv fn App.is_on_way(app: App, way: Crossed) -> bool {
+    app.campaigns.shown() is .Some(shown) && shown.recording.path == way.path && shown.branch.id == way.branch && app.course() is .Some(course) && course.links[course.links.len() - 1].path == way.end.path
+}
+/// Whether time is only held up because the next file is still being opened, or because it has just one hour.
+pub fn App.is_playing_over(app: App) -> bool { app.passes is .Some(_) || app.crossed is .Some(way) && way.plays }
+/// Goes over once the other file is open. Where it can't be opened he stays where he is, the time stands, and one notice says why. Who has gone elsewhere meanwhile is not fetched back. Before the clock follows
+/// what is shown.
+fn App.go_over(mut app: App, mut effects: Vec<AppEffect>) {
+    let .Some(way) = app.crossed.clone() else { return }
+    let (is_there, is_open) = if app.campaigns.slot(way.to) is .Some(slot) { (!slot.is_empty(), slot.open_now() is .Some(_)) } else { (false, false) }
+    let failed: Option<str> = if app.campaigns.slot(way.to) is .Some(slot) && slot.state() is .Failed { why, .. } { .Some(why.clone()) } else { .None }
+    let is_on_way = app.is_on_way(way)
+    if is_on_way && is_there && !is_open && failed is .None { return }
+    app.crossed = .None
+    app.reach = .None
+    if !is_on_way { return }
+    if failed is .Some(why) {
+        if (try app.campaigns.step(way.to, .Close)) is .Ok(found) { take(mut effects, campaign_effects(way.to, found)) }
+        let _ = app.notices.raise(settings.machine.Notice.fact("course", "The campaign goes on in another recording, which can\u{2019}t be opened: $why"))
+        return
+    }
+    if !is_open { return }
+    app.toward = .Some(way.end.clone())
+    let gone = try app.route(AppEvent.Launch(way.launch.clone()))
+    if gone.is_ok() && way.plays { app.plays_on = .Some(way.to) }
+    add(mut effects, move gone)
+}
+/// Goes on playing in the file that has been come into. One that has a single hour can't be played: it stands for as long as an hour takes, and then the next one comes.
+fn App.play_on(mut app: App) {
+    let .Some(role) = app.plays_on else { return }
+    app.plays_on = .None
+    if app.campaigns.shown_role() != .Some(role) || (try app.playback.step(.Play)).is_ok() { return }
+    if app.playback.sample() is .Some(sample) && app.course() is .Some(course) && course.own + 1 < course.links.len() && sample.hour() >= course.links[course.own].last { app.passes = .Some(1.0 / std.num.max(sample.hours_per_second, 1.0)) }
+}
+/// The hour of such a file goes by. The way on, once it is over.
+fn App.pass_hour(mut app: App, seconds: f64) -> Option<Crossing> {
+    let left = app.passes? - seconds
+    app.passes = if left > 0.0 { .Some(left) } else { .None }
+    let course = app.course()?
+    let next = course.own + 1
+    if left > 0.0 || next >= course.links.len() { return .None }
+    .Some(Crossing { at: next, hour: course.links[next].first, plays: true })
+}
+/// The open campaigns that are only other files of the shown one: they are no campaigns of their own for whoever looks at a list.
+pub fn App.other_files(app: App) -> Vec<settings.campaigns.Role> {
+    let .Some(course) = app.course() else { return [] }
+    let found: Vec<settings.campaigns.Role> = []
+    for role in app.campaigns.roles() {
+        if app.campaigns.shown_role() == .Some(role) { continue }
+        if app.campaigns.slot(role) is .Some(slot) && course.links.any({ link => slot.holds(link.path) }) { found.push(role) }
+    }
+    found
+}
+/// So many seconds before time plays into the next file it is opened, so that nothing has to be waited for there.
+priv const AHEAD_SECONDS: f64 = 8.0
+/// Whether the next file would be opened ahead now, if there is room (`tell_room`).
+pub fn App.wants_ahead(app: App) -> bool { app.next_ahead() is .Some(path) && app.campaigns.holding(path) is .None }
+/// Whether the computer has memory for one more recording. Else it is opened when the time has come there, and the last one stands for a moment.
+pub fn App.tell_room(mut app: App, has_room: bool) { app.has_room = has_room }
+priv fn App.next_ahead(app: App) -> Option<settings.paths.Path> {
+    let next: Option<settings.paths.Path> = if app.playback.sample() is .Some(sample) && sample.playing && app.course() is .Some(course) && course.own + 1 < course.links.len() && course.links[course.own].last.to_f64() - sample.position < AHEAD_SECONDS * sample.hours_per_second {
+        .Some(course.links[course.own + 1].path.clone())
+    } else { .None }
+    next
+}
+fn App.open_ahead(mut app: App) -> Vec<AppEffect> {
+    let .Some(path) = app.next_ahead() else { return [] }
+    if !app.has_room || app.campaigns.holding(path) is .Some(_) || (try app.may_open(path)).is_err() { return [] }
+    let (role, loaded) = app.campaigns.load(path)
+    if loaded is .Ok(found) { campaign_effects(role, found) } else { [] }
+}
+
+/// Where an event of the clock leads that leaves the shown file.
+@derive(Copy, Eq)
+struct Crossing { at: u64, hour: i32, plays: bool }
+priv fn App.crossing(app: App, event: settings.play.PlaybackEvent) -> Option<Crossing> {
+    let course = app.course()?
+    let own = course.own
+    let sample = app.playback.sample()?
+    let end = course.links.len() - 1
+    let (first, last) = (course.links[0].first, course.links[end].last)
+    match event {
+        .Seek(hour) => crossing_to(course.links, own, std.num.clamp(hour, first, last))
+        .Step(step) => {
+            let by: i32 = match step { .HourBack => -1, .HourOn => 1, .DayBack => -24, .DayOn => 24 }
+            let hour = std.num.clamp(sample.hour().saturating_add(by), first, last)
+            // Onwards into hours that nobody recorded between the two: the next file begins behind them, and the one before would stand still.
+            if by > 0 && own < end && hour > course.links[own].last && hour < course.links[own + 1].first { return .Some(Crossing { at: own + 1, hour: course.links[own + 1].first, plays: false }) }
+            crossing_to(course.links, own, hour)
+        }
+        .ScrubEnd => if app.reach is .Some(at) { crossing_to(course.links, own, std.num.clamp(at.floor().to_i32(), first, last)) } else { .None }
+        .Play | .Toggle => {
+            if sample.playing || sample.hour() < course.links[own].last { return .None }
+            if own < end { .Some(Crossing { at: own + 1, hour: course.links[own + 1].first, plays: true }) } else { .Some(Crossing { at: 0, hour: first, plays: true }) }
+        }
+        _ => .None
+    }
+}
+/// An hour that nobody recorded between two files is shown from the one before it, at its last hour.
+priv fn crossing_to(links: [settings.library.Link], own: u64, hour: i32) -> Option<Crossing> {
+    let at = settings.library.link_at(links, hour)?
+    if at == own && hour <= links[own].last { return .None }
+    .Some(Crossing { at, hour: std.num.min(hour, links[at].last), plays: false })
+}
+/// The clock moves, and where that leads out of the shown file the next one is opened at that hour.
+fn App.move_along(mut app: App, event: settings.play.PlaybackEvent) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    if app.is_playing_over() && event is .Pause | .Toggle {
+        app.crossed = .None
+        app.passes = .None
+        app.reach = .None
+        return []
+    }
+    if !(event is .Speed(_)) {
+        app.crossed = .None
+        app.passes = .None
+    }
+    let crossing = app.crossing(event)
+    if event is .ScrubBegin(position) | .ScrubMove(position) {
+        let own: Option<(f64, f64)> = if app.course() is .Some(course) { .Some((course.links[course.own].first.to_f64(), course.links[course.own].last.to_f64())) } else { .None }
+        let .Some((first, last)) = own else { app.move_clock(event)?; return [] }
+        let (held, reaches) = (position.clamp(first, last), position < first || position >= last + 1.0)
+        let was_reaching = app.reach.is_some()
+        app.reach = if reaches { .Some(position) } else { .None }
+        let within: settings.play.PlaybackEvent = if event is .ScrubBegin(_) { settings.play.PlaybackEvent.ScrubBegin(held) } else { settings.play.PlaybackEvent.ScrubMove(held) }
+        let moved = try app.move_clock(within)
+        if moved is .Err(why) && !(why is .Unchanged && (reaches || was_reaching)) { app.reach = .None; fail why.clone() }
+        return []
+    }
+    let .Some(to) = crossing else {
+        app.move_clock(event)?
+        app.reach = .None
+        return []
+    }
+    if event is .ScrubEnd { app.move_clock(event)? }
+    app.reach = .None
+    app.cross(to)?
+}
+/// Playing has come to the end of the shown file.
+fn App.goes_over(app: App, was_playing: bool) -> Option<Crossing> {
+    if !was_playing { return .None }
+    let course = app.course()?
+    let next = course.own + 1
+    let sample = app.playback.sample()?
+    if next >= course.links.len() || sample.position < course.links[course.own].last.to_f64() + (if sample.playing { 1.0 } else { 0.0 }) { return .None }
+    .Some(Crossing { at: next, hour: course.links[next].first, plays: true })
+}
+fn App.cross(mut app: App, to: Crossing) -> Vec<AppEffect> fails { settings.machine.Undone } {
+    let launch: Option<Launch> = if app.course() is .Some(course) {
+        let link: view settings.library.Link = course.links[to.at]
+        .Some(Launch { branch: link.branch, hour: .Some(to.hour), main_branch: link.branch.is_none(), ..Launch.of(link.path) })
+    } else { .None }
+    let .Some(own) = launch else { fail .NotNow }
+    let (path, branch) = if app.campaigns.shown() is .Some(shown) { (shown.recording.path.clone(), shown.branch.id) } else { fail .NotNow }
+    let end: settings.library.Link = if app.course() is .Some(course) { course.links[course.links.len() - 1].clone() } else { fail .NotNow }
+    // The time stands at the last hour of this file meanwhile, also where it has played one further.
+    let last: Option<i32> = if app.course() is .Some(course) && app.playback.sample() is .Some(sample) && (sample.playing || sample.hour() > course.links[course.own].last) { .Some(std.num.min(sample.hour(), course.links[course.own].last)) } else { .None }
+    if last is .Some(hour) { let _ = try app.playback.step(.Seek(hour)) }
+    app.may_open(own.recording)?
+    let effects: Vec<AppEffect> = []
+    // One that couldn't be opened before is tried once more, for he has come back to it.
+    if app.campaigns.holding(own.recording) is .Some(role) && app.campaigns.slot(role) is .Some(slot) && slot.state() is .Failed { .. } { if (try app.campaigns.step(role, .Close)) is .Ok(found) { take(mut effects, campaign_effects(role, found)) } }
+    let role = app.campaigns.holding(own.recording)
+    if role is .None {
+        let (opened, loaded) = app.campaigns.load(own.recording)
+        role = .Some(opened)
+        take(mut effects, campaign_effects(opened, loaded?))
+    }
+    let .Some(into) = role else { return effects }
+    app.reach = .Some(to.hour.to_f64())
+    app.crossed = .Some(Crossed { launch: own, path, branch, end, to: into, plays: to.plays })
+    effects
+}

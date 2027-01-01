@@ -88,6 +88,18 @@ fn Changes.write(mut changes: Changes, slot: u32, column: u64) {
     changes.written[column].push(slot)
 }
 
+/// The same for many slots that rise: those at `positions` among `changed`.
+fn Changes.write_all(mut changes: Changes, changed: [u32], positions: [u32], column: u64) {
+    if positions.is_empty() { return }
+    changes.write(changed[positions[0].to_u64()], column)
+    if changes.loose.get(column) || changes.written[column][changes.written[column].len() - 1] != changed[positions[0].to_u64()] {
+        for position in positions[1..] { changes.write(changed[position.to_u64()], column) }
+        return
+    }
+    changes.written[column].reserve(positions.len() - 1)
+    for position in positions[1..] { changes.written[column].push(changed[position.to_u64()]) }
+}
+
 /// Brings the lists in order.
 fn Changes.settle(mut changes: Changes) {
     changes.columns.sort_unstable()

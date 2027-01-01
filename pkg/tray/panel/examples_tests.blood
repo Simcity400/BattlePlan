@@ -18,7 +18,7 @@ priv layer Far: tray.state.Recorder {
     fn choose(_which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault { cause: .Missing, details: .Some(folder.clone()) } }
     fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
     fn waiting() -> Vec<tray.state.Waited> { [] }
-    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { .None }
+    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> tray.state.Finished fails { tray.state.Fault } { tray.state.Finished {} }
     fn open(_what: tray.state.Opens) fails { tray.state.Fault } {}
     fn launch(_wish: tray.state.Launch) fails { tray.state.Fault } {}
     fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { fail tray.state.Fault { cause: .Unknown } }

@@ -7,6 +7,7 @@ pub fn View.compare_land(mut view_: View, world: map.world.World, only_mended: b
     let key = if view_.key.half is .Rest && view_.first_key is .Some(first) { first.ground } else { view_.key.ground }
     let targets: view Targets = view_.targets[0]
     if only_mended && (key.land != .Mended || key.land_pieces == 0) { return .None }
+    if key.land is .LookedUp | .Rested { return .None }
     if key.land == .Drawn && !view_.passes.ground.is_empty() { return .Some(("drawn ${view_.passes.ground[0].land_moved(view_.constants)}", 0)) }
     if key.land == .Drawn || view_.passes.ground.is_empty() || world.parts.ground.is_empty() { return .None }
     let (kept, scene) = (targets.picture(.KeptLand), targets.picture(.Scene))
@@ -32,5 +33,36 @@ pub fn View.compare_land(mut view_: View, world: map.world.World, only_mended: b
         if ours[y * row..(y + 1) * row] == whole[y * row..(y + 1) * row] { continue }
         for x in 0..kept.size.width.to_u64() { if ours[y * row + x * 8..y * row + x * 8 + 8] != whole[y * row + x * 8..y * row + x * 8 + 8] { others += 1 } }
     }
-    .Some((match key.land { .Renewed => "renewed", .Kept => "kept", .Mended => "mended ${key.land_pieces}", .Drawn => "drawn" }, others))
+    .Some((match key.land { .Renewed => "renewed", .Kept => "kept", .Mended => "mended ${key.land_pieces}", .Drawn => "drawn", .LookedUp => "looked up", .Rested => "rested" }, others))
+}
+
+/// The land of the last picture where it was looked up by its place, and the same land shaded in place with the same numbers, each under the water: first both as the light of the scene, four halves a texel, then both as the finish makes a picture for the screen of them, four bytes a texel. Nothing where it was drawn otherwise. For measures; the scene is free once its picture was sent.
+pub fn View.land_both_ways(mut view_: View, world: map.world.World, mut card: wgpu.Card) -> Option<[Vec<u8>; 4]> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let key = if view_.key.half is .Rest && view_.first_key is .Some(first) { first.ground } else { view_.key.ground }
+    if !(key.land is .LookedUp | .Rested) { return .None }
+    let targets: view Targets = view_.targets[0]
+    let scene = targets.picture(.Scene)
+    let out: [Vec<u8>; 4] = [[], [], [], []]
+    let size = wgpu.Extent { width: scene.size.width, height: scene.size.height }
+    let still = card.new_texture(wgpu.TextureAsk { label: "land shown", size, format: .Bgra8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC })?
+    defer still.release()
+    let onto = card.new_view(still, wgpu.ViewAsk { format: .Bgra8Unorm })?
+    defer onto.release()
+    for at in 0..2u64 {
+        let encoder = card.encoder()
+        let pass = targets.scene_pass("land both ways", .Clear, mut encoder)
+        for copy in 0u32..key.copies {
+            if at == 0 && key.land == .Rested { view_.passes.ground[0].draw_rested(world.parts.ground[0], view_.constants, copy, mut pass) } else if at == 0 { view_.passes.ground[0].draw_coloured(world.parts.ground[0], view_.constants, copy, mut pass) } else { view_.passes.ground[0].draw_land(world.parts.ground[0], view_.constants, copy, mut pass) }
+            if key.water { view_.passes.ground[0].draw_water(world.parts.ground[0], view_.constants, copy, mut pass) }
+        }
+        pass.end()
+        targets.resolve(mut encoder)
+        let finish = encoder.render("land shown", [wgpu.ColorAttachment { view: onto, load: .Clear }], .None)
+        view_.paint(world, mut finish, [0, 0], [0, 0, size.width, size.height], [size.width, size.height])
+        finish.end()
+        let _ = card.send_one(encoder.finish()?)?
+        out[at] = card.read_texture(scene.texture, scene.format, scene.size.width, scene.size.height)?
+        out[at + 2] = card.read_texture(still, .Bgra8Unorm, size.width, size.height)?
+    }
+    .Some(out)
 }

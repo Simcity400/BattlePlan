@@ -36,12 +36,14 @@ priv fn LiveMap.follow_counters(mut own: LiveMap, given: map.view.MapGiven, sour
 priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, extent: [i32; 2], flags: Vec<(u64, map.gui.sprites.CountryFlags)>) -> bool needs { MapTurning } {
     let sprites = given.world.sprites() catch { _ => return false }
     if own.over[0].painters.is_empty() { return false }
+    own.check_at_pointer(given.world.parts.version)
     let basis = given.world.basis()
     let shown_flags: Option<view map.gui.sprites.CountryFlags> = if flags.is_empty() { .None } else { .Some(flags[0].1) }
     let flag_stamp: u64 = if flags.is_empty() { 0 } else { flags[0].0 }
     let art = sprites.window_art(shown_flags, .Some([now.size[0].to_i32(), now.size[1].to_i32()]))
     own.over[0].stack.compact = !fits_screen(now.size)
     own.over[0].settle()
+    own.type_and_edit(now.seconds.to_f32())
     if own.limits.asks_first {
         // The game asks before a wing leaves its army; here nobody can order anything, so either answer only closes the question.
         own.limits.asks_first = false
@@ -59,7 +61,7 @@ priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: m
     let picture = map.windows.land_combat.host.WindowPicture {
         given: map.gui.files.Given.of(given.world.interface(), basis.texts, art), extent: [extent[0].to_f32(), extent[1].to_f32()], time: now.seconds.to_f32(), art_stamp: sprites.art.version, flag_stamp
     }
-    own.show_window(source, now)
+    own.show_window()
     let presses = own.map_presses(under)
     let notches: Vec<i32> = []
     let pointer_at: Option<[f32; 2]> = if own.ear.at is .Some(at) { .Some(own.to_interface(at)) } else { .None }
@@ -89,9 +91,11 @@ priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: m
     }
     own.take_interface_sounds()
     own.click_through(given, source, now, controls_acts(own.over[0].controls), under, told.is_ping)
+    if own.show_filled(picture) { is_other = true }
+    own.look_under_pointer(given, source, now)
+    own.lay_ahead(picture)
     if was_open != own.over[0].open_windows() { is_other = true }
     own.press_keys(given, now)
-    own.type_and_edit(now)
     is_other || !under.is_empty()
 }
 /// The keys that the user himself has given to the slots of the bar.
@@ -255,19 +259,68 @@ fn towns_of(slot: map.view.HourSlot) -> map.windows.controls.SearchTowns from { 
     if out.labels.is_empty() { .Loading } else { .Laid(out.labels[0]) }
 }
 
-/// Shows the hour of the open window that is the nearest to the one on the screen.
-fn LiveMap.show_window(mut own: LiveMap, source: map.view.Source, now: MapNow) {
-    // Behind an hour that can't be shown the ground stands still, and the window with it.
-    let hour = now.sample.hour()
-    if own.hour_refused is .Some(_) && own.view_[0].slot.shown is .Some(shown) { hour = shown.hour }
-    let moment = try map.hour.Moment.of(source.line, hour)
-    own.limits.on_screen = if moment is .Ok(at) { .Some(map.windows.land_combat.host.OnScreen { at: at.at, seek: now.sample.generation }) } else { .None }
+fn LiveMap.offer_window(mut own: LiveMap, move made: map.windows.land_combat.host.WindowHour) {
+    if !(own.shown is .Some(shown) && shown.viewer == .Some(made.viewer)) { return }
+    if !made.timed_out && !made.designs.is_empty() { own.designs = made.designs.clone(); return }
+    let slot = window_of(made.ask.selection)
+    own.over[0].windows[slot].offer(move made)
+}
+/// The hand may be many hours in front of the layers.
+fn LiveMap.show_window(mut own: LiveMap) {
+    own.limits.on_screen = if own.shown is .Some(shown) && shown.viewer is .Some(_) {
+        .Some(map.windows.land_combat.host.OnScreen { at: shown.at, seek: shown.seek, viewer: shown.viewer })
+    } else { .None }
+    let nato = own.choices.counter_settings().nato
     for window in mut own.over[0].windows {
         if !window.is_open() { continue }
         window.set_modifiers(own.ear.mods.shift, own.ear.mods.ctrl)
-        let _ = window.show(own.limits.on_screen)
+        window.follow_choices(own.choices.options.country, own.choices.options.fog, nato)
+        if window.show(own.limits.on_screen) is .Closed { window.let_go() }
     }
     own.over[0].settle()
+}
+/// The controls have already handled this turn's clicks against the previous picture.
+/// Lay the new hour out with its own flags, without sending a second press.
+fn LiveMap.exchange_windows(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, extent: [i32; 2], changed: bool) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let names = std.mem.replace(mut own.view_[0].slot.prepared.names, [])
+    let ready = std.mem.replace(mut own.view_[0].slot.prepared.windows, [])
+    if !changed && names.is_empty() && ready.is_empty() { return false }
+    if !own.has_interface(now) || own.over[0].painters.is_empty() { return false }
+    let windows = !(now.at is .Film(_)) && own.over[0].any_open()
+    if own.over[0].controls.is_open(.Find) {
+        for (seek, index) in move names {
+            if own.shown is .Some(shown) && shown.seek == seek { own.offer_names(move index) }
+        }
+    } else if !windows { return false }
+    let .Ok(sprites) = try given.world.sprites() else { return false }
+    if windows {
+        let nato = own.choices.counter_settings().nato
+        for made in move ready {
+            let .Some(shown) = own.shown else { continue }
+            if shown.at != made.at || shown.seek != made.seek { continue }
+            let slot = window_of(made.ask.selection)
+            if own.over[0].windows[slot].ask(own.choices.options.country, own.choices.options.fog, nato) is .Some(ask) && ask == made.ask {
+                own.offer_window(move made)
+            }
+        }
+        own.show_window()
+    }
+    own.follow_counters(given, source)
+    let flags = std.mem.replace(mut own.flags, [])
+    let shown_flags: Option<view map.gui.sprites.CountryFlags> = if flags.is_empty() { .None } else { .Some(flags[0].1) }
+    let flag_stamp: u64 = if flags.is_empty() { 0 } else { flags[0].0 }
+    let art = sprites.window_art(shown_flags, .Some([now.size[0].to_i32(), now.size[1].to_i32()]))
+    let picture = map.windows.land_combat.host.WindowPicture {
+        given: map.gui.files.Given.of(given.world.interface(), given.world.basis().texts, art), extent: [extent[0].to_f32(), extent[1].to_f32()], time: now.seconds.to_f32(), art_stamp: sprites.art.version, flag_stamp, advance: false
+    }
+    let different = own.over[0].controls.refresh_names(given.world, towns_of(own.view_[0].slot), picture, mut own.over[0].walk)
+    if windows {
+        for slot in own.over[0].window_order() {
+            if own.over[0].windows[slot].present(picture, mut own.over[0].walk) { different = true }
+        }
+    }
+    own.flags = move flags
+    different
 }
 fn LiveMap.present_window(mut own: LiveMap, picture: map.windows.land_combat.host.WindowPicture, input: map.gui.files.PointerInput, under: [map.input.heard.UnderChange]) -> bool needs { sys.maths.C, sys.maths.C64 } {
     own.over[0].has_windows = true
@@ -510,8 +563,7 @@ fn LiveMap.press_shortcut(mut own: LiveMap, given: map.view.MapGiven, now: MapNo
         own.press_control(given, now, pressed, false)
     }
 }
-fn LiveMap.type_and_edit(mut own: LiveMap, now: MapNow) {
-    let time = now.seconds.to_f32()
+fn LiveMap.type_and_edit(mut own: LiveMap, time: f32) {
     let edits = std.mem.replace(mut own.ear.edits, [])
     for edit in edits { match edit { .Text(text) => own.over[0].controls.type_text(text, time), .Key(key) => own.over[0].controls.edit(key, time) } }
 }
@@ -545,6 +597,7 @@ fn LiveMap.hold_click(mut own: LiveMap, move what: map.input.clicks.ClickWhat, m
     }
     let by = own.click_by(question.shown.viewer, mods.shift, mods.ctrl)
     let ask = map.input.clicks.ClickAsk { what: move what, by: move by, selected: own.selected.clone() }
+    if place is .None && own.answer_ahead(ask, question) { return }
     own.clicked = .Some(HeldClick { ask: move ask, place, question })
 }
 fn LiveMap.click_by(own: LiveMap, viewer: Option<u32>, shift: bool, ctrl: bool) -> map.input.clicks.ClickBy {
@@ -645,6 +698,7 @@ fn LiveMap.begin_map_click(mut own: LiveMap, hit: Option<map.input.clicks.MapHit
         _ => return false
     }
     own.over[0].open_window(selection, .Some(point))
+    own.fill_opened(selection)
     true
 }
 fn LiveMap.click_raid(mut own: LiveMap, raid: map.raids.RaidHit, point: [f32; 2], mods: window.input.Mods) {
@@ -684,7 +738,10 @@ fn LiveMap.take_click(mut own: LiveMap, move told: map.input.clicks.ClickTold) {
     own.selected.chosen.air.version = std.num.max(own.selected.chosen.air.version, air) + 1
     own.selected.chosen.fleets.version = std.num.max(own.selected.chosen.fleets.version, fleets) + 1
     match window {
-        .Open(selection) => if own.over[0].windows[window_of(selection)].selection != .Some(selection) { own.over[0].open_window(selection, own.limits.opener) }
+        .Open(selection) => if own.over[0].windows[window_of(selection)].selection != .Some(selection) {
+            own.over[0].open_window(selection, own.limits.opener)
+            own.fill_opened(selection)
+        }
         .Close => if own.over[0].windows[MAIN_WINDOW].selection is .Some(.State(_)) | .Some(.NavalRegion(_)) { own.over[0].windows[MAIN_WINDOW].close() }
         .Keep | .Refused(_) => {}
     }

@@ -102,7 +102,7 @@ priv fn Choice.hover(choice: Choice, texts: content.texts.localisation.Localisat
 priv struct Shown { at: u64, name: str, cost: str, sprite: Option<str>, act: Option<map.windows.host.Act>, hover: Option<map.windows.host.Hover>, is_group: bool, is_special: bool, is_dropped: bool }
 
 /// Writes the choice over the window. `back`: the state without it.
-fn write_choice(mut form: map.windows.host.Form, edit: Edit, editing: Editing, layout: record.tables.base.TemplateLayout, open: Option<Picker>, change: Contribution, current: str, back: str) needs { sys.maths.C, sys.maths.C64 } {
+fn write_choice(mut form: map.windows.host.Form, edit: Edit, editing: Editing, layout: record.tables.base.TemplateLayout, open: Option<Picker>, change: Contribution, back: str) needs { sys.maths.C, sys.maths.C64 } {
     let given = editing.given
     form.press(PICKER_BACK, map.windows.host.Press { act: .Show(back.clone()) })
     form.cover(PICKER)
@@ -127,7 +127,8 @@ fn write_choice(mut form: map.windows.host.Form, edit: Edit, editing: Editing, l
     }
     for own in shown { form.say("$PICKER:${own.at}", "Option", .Ok(own.name.clone())) }
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$PICKER:${own.at}", of: .Window(if own.is_group { CATEGORY_ENTRY } else { SUBUNIT_ENTRY }), place: page.slot(own.at) } for own in shown]
-    form.rows(given.given, PICKER_GRID, asks) { at, mut row => shown[at].write(mut row, given, current) }
+    let tried = (Edit { tried: true, ..edit.clone() }).text()
+    form.rows(given.given, PICKER_GRID, asks) { at, mut row => shown[at].write(mut row, given, tried) }
 }
 priv fn Shown.write(own: Shown, mut row: map.windows.host.Form, given: DivisionGiven, current: str) {
     row.text(given.given, "name", own.name)

@@ -29,6 +29,8 @@ pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: 
     /// The country of all but the first player, if not his. And the number in the first one's name, from which the others' go on.
     pub others_in: Option<u32> = .None
     pub named_from: u32 = 0
+    /// The players use the names of their accounts, which the collector never records.
+    pub is_unnamed: bool = false
     /// So many countries a mod has put before all others: their numbers and slots are higher by that, and their tags are the same.
     pub shifted: u32 = 0
     /// A civil war: the country that comes next has the same tag. And whether it is that one that the player has.
@@ -69,7 +71,7 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     let players: Vec<record.tables.domains.world.PlayerRow> = []
     for id in 0..stretch.players {
         let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.from_u32(id))?
-        player.name = std.bytes.of_str("player ${stretch.named_from + id}")
+        if !stretch.is_unnamed { player.name = std.bytes.of_str("player ${stretch.named_from + id}") }
         if stretch.country is .Some(country) && !stretch.looks_on { player.country = stretch.shifted + (if stretch.other_side { 1 } else { 0 }) + (if id == 0 { country } else { stretch.others_in ?? country }) }
         players.push(player)
     }
@@ -163,18 +165,24 @@ pub fn count_asked_alike(path: str) -> u64 needs { publish.Outside } fails { pub
     defer unpacker.close()
     let on = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail publish.Failed { why: why.text() } }
     defer on.close()
+    ask_alike(on, mut unpacker) catch { why => fail publish.Failed { why: why.text() } }
+}
+priv fn ask_alike(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> u64 needs { publish.Outside } fails { record.file.Refused } {
     let (told, asked) = (record.hour.recorded_links(on), record.hour.recorded_links(on))
-    let count = record.hour.ask_again(on, mut asked, mut unpacker) catch { why => fail publish.Failed { why: why.text() } }
+    let count = record.hour.ask_again(on, mut asked, mut unpacker)?
     for at in 0..told.len() { assert asked[at].parent == told[at].parent && asked[at].candidates == told[at].candidates }
     count
 }
 
 /// How many hours of the recording at `path` hold the provinces as the game had them. Fails a test when one doesn't.
 pub fn count_right_hours(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {
-    // Every recording that a test makes is asked, so that the reader's question and the writer's stay one.
-    let alike = try count_asked_alike(path)
-    assert alike.is_ok()
-    count_with_keys(path, 39)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_newest(path, mut unpacker)?
+    defer recording.close()
+    // Every recording that a test makes is asked, so that the reader's question and the writer's stay one. One that is still being written may be laid out anew meanwhile: its reader is told to open it again.
+    let _ = ask_alike(recording, mut unpacker)?
+    count_right_in(recording, 39)?
 }
 
 pub fn count_with_keys(path: str, last: u32) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {

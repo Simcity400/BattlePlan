@@ -1,0 +1,261 @@
+/// Land near the ground while the camera stands. There the fog of war drifts in every picture, a pause too, so the land as a whole is never the same; but what lies under fog and shadow is. It is kept by the pixels of the picture, in two layers: the ground in full light, and what the sun gives to it, of
+/// which a shadow takes its part away. That is the shader's own sum, taken apart where the shadow comes in, and what follows on it, the fog of war and the night, is the shader's own text once more. The layers have its full precision, so a pixel is rounded where it always was and nowhere else.
+namespace map.ground
+
+/// The land is shaded into them once nothing has changed for so many pictures. While something does in every few, as when time plays fast, it is drawn as ever.
+priv const IS_QUIET: u32 = 8
+/// When a camera that looked its land up by its place stops, it goes on with that for so many pictures, and each shades one strip of the land at rest: so none is dearer than one that draws all land. Then the one fades out over the other.
+priv const STRIPS: u32 = 8
+/// If the ground changes all the while and they don't come to an end, the land is drawn as ever from here on.
+priv const GIVES_UP: u32 = 24
+/// So many pictures behind the last use the layers go.
+priv const NEEDS_NONE: u32 = 300
+priv const PIXEL_FORMAT: wgpu.TextureFormat = .Rgba32Float
+
+const LOOKED_UP_LAND: [Shown; 16] = [
+    .Paint(.Atlas), .Own(0), .Paint(.Colormap), .Paint(.Snow), .Paint(.AtlasNormal), .Paint(.Kinds), .Stripes, .SnowMud
+    .Paint(.CityLights), .Paint(.MudNormal), .Nothing, .Own(1), .Shadow, .Paint(.MudDiffuse), .First, .Second
+]
+const RESTED_LAND: [Shown; 16] = [
+    .Own(0), .Nothing, .Nothing, .Nothing, .Own(1), .Nothing, .Nothing, .Nothing
+    .Nothing, .Nothing, .Nothing, .Nothing, .Shadow, .Nothing, .Nothing, .Nothing
+]
+
+priv const MAIN: str = "float4 main( VS_OUTPUT_TERRAIN Input ) : PDX_COLOR"
+priv const MAIN_APART: str = "void main( VS_OUTPUT_TERRAIN Input, out float4 bpGround : SV_TARGET0, out float4 bpSun : SV_TARGET1 )"
+priv const SHADE: str = "float fShadowTerm = max(GetShadowScaled( SHADOW_WEIGHT_TERRAIN, Input.vScreenCoord, ShadowMap ), 0.1f );"
+/// The last line that asks for nothing but the ground. Behind it come night, fog and what ends the picture.
+priv const MIXES: str = "vOut = lerp( vOut, diffuse.rgb, BORDER_LIGHT_REMOVAL_FACTOR * ( 1 - vBloomAlpha ) );"
+priv const APART: str = "bpGround = float4( vOut, vBloomAlpha );\nbpSun = float4( ( diffuseLight * lightingProperties._Diffuse * HdrRange + specularLight ) * ( 1.0f - BORDER_LIGHT_REMOVAL_FACTOR * ( 1 - vBloomAlpha ) ), 1.0f );\n}\n"
+priv const AT_PIXEL: str = "float2 bpAt = ( floor( Input.vScreenCoord.xy / Input.vScreenCoord.w * bpScene.xy ) + 0.5f ) * bpScene.zw;\n"
+priv const TOGETHER: str = "float4 bpGround = tex2Dlod( TerrainDiffuse, float4( bpAt, 0.0f, 0.0f ) );\nfloat vBloomAlpha = bpGround.a;\n"
+priv const SHADES: str = "\nfloat3 vOut = bpGround.rgb - tex2Dlod( TerrainNormal, float4( bpAt, 0.0f, 0.0f ) ).rgb * ( 1.0f - fShadowTerm );\n"
+/// The same two while the camera moves lie where the simple shader has pictures that it never looks at, for it may have to look at all others too. The second is read at one texel: it only counts in a shadow.
+priv const TOGETHER_BY_PLACE: str = "float4 bpGround = tex2Dlod( HeightNormal, float4( bpAt, 0.0f, 0.0f ) );\nfloat vBloomAlpha = bpGround.a;\n"
+priv const SHADES_BY_PLACE: str = "\nfloat3 vOut = bpGround.rgb - tex2Dlod( LightDataMap, float4( frac( bpAt ), 0.0f, 0.0f ) ).rgb * ( 1.0f - fShadowTerm );\n"
+/// Of a slope that is seen almost from its edge a pixel holds much ground, and the shader takes a much coarser version of its pictures there than from above. Such pixels are shaded in place. Four that a card shades together go the same way, for the version is found by all four.
+priv const SEES_EDGE: str = "float2 bpWide = abs( ddx( bpTexel ) ) + abs( ddy( bpTexel ) );\nfloat bpMost = max( bpWide.x, bpWide.y );\nbpMost += abs( ddx( bpMost ) );\nbpMost += abs( ddy( bpMost ) );\n"
+/// The switches of people who write shaders ask for what is no longer there.
+priv const TELLS: str = "DebugReturn(vOut, lightingProperties, fShadowTerm);"
+/// How large the scene is, and one through that.
+const SCENE_BLOCK: (u32, str) = (3, "float4 bpScene;")
+
+/// The land's pixel stage that keeps the two apart, and the one that puts them together. None for a text that is made otherwise.
+fn apart(text: str) -> Option<str> {
+    let (shade, mixes) = ((try text.find(SHADE)).ok()?, (try text.find(MIXES)).ok()?)
+    if !std.text.contains(text, MAIN) || shade > mixes { return .None }
+    .Some("${std.text.replace(std.text.replace(text[..mixes].clone(), MAIN, MAIN_APART), SHADE, "float fShadowTerm = 1.0f;")}$MIXES\n$APART")
+}
+fn together(text: str) -> Option<str> { together_at(text, AT_PIXEL) }
+/// `finds`: where a pixel finds the two.
+fn together_at(text: str, finds: str) -> Option<str> {
+    if apart(text) is .None { return .None }
+    let mixes = (try text.find(MIXES)).ok()?
+    .Some("$MAIN\n{\n$finds$TOGETHER$SHADE$SHADES${std.text.replace(text[mixes + MIXES.len()..].clone(), TELLS, "")}")
+}
+
+/// All strips at once.
+const WHOLE: u32 = STRIPS + 1
+
+/// The land's pixel stage for a camera that moves: it puts the two together, but for pixels that hold more texels than `bpSides.x`.
+fn together_by_place(text: str, finds: str) -> Option<str> {
+    if apart(text) is .None { return .None }
+    let (mixes, start) = ((try text.find(MIXES)).ok()?, (try text.find(MAIN)).ok()?)
+    let tail = std.text.replace(text[mixes + MIXES.len()..].clone(), TELLS, "")
+    let end = game.text.trim_end(tail).len()
+    if end == 0 || tail[end - 1..end] != "}" { return .None }
+    let body = text[start + MAIN.len()..].clone()
+    let opens = (try body.find("{")).ok()?
+    .Some("$MAIN\n{\n$finds${SEES_EDGE}if ( bpMost < bpSides.x )\n{\n$TOGETHER_BY_PLACE$SHADE$SHADES_BY_PLACE${tail[..end - 1]}}\n${body[opens + 1..]}")
+}
+
+pub struct RestedLand {
+    into: LandShown
+    out: LandShown
+    layers: Vec<map.base.CardPicture> = []
+    /// A picture so large the card had no room for.
+    refused: Option<[u32; 2]> = .None
+    idle: u32 = 0
+    camera: Option<(map.base.Camera, [u32; 2])> = .None
+    /// For how many pictures nothing has changed.
+    quiet: u32 = 0
+    /// The land lies there.
+    is_there: bool = false
+    /// The strip that this picture shades first, counted from one, or `WHOLE`: all of it. Nothing for none.
+    shades: u32 = 0
+    /// How many strips lie there.
+    strips: u32 = 0
+    /// The camera has stopped on land that it looked up, and still sees that.
+    is_led: bool = false
+    /// For how many pictures it hasn't seen that alone any more.
+    gone: u32 = GOES_OVER_IN
+    /// The numbers that it was made with, and those of now.
+    held: Vec<u32> = []
+    now: Vec<u32> = []
+}
+
+/// It fails for a shader that is put together otherwise than the game's own.
+fn open_rested(ground: Ground, relief: map.world.Relief, opening: Opening) -> RestedLand needs { map.world.Loading } fails { shade.ShaderFault } {
+    // An edge between two squares has more than one colour in a pixel then.
+    if opening.quality.samples != 1 { fail shade.ShaderFault { why: "a pixel has several samples" } }
+    let into = made_land(relief, opening.making(), ground.land, .Apart)?
+    match move (try made_land(relief, opening.making(), ground.land, .Together)) {
+        .Ok(out) => RestedLand { into: into.shown, out: out.shown }
+        .Err(fault) => {
+            into.shown.tied.release()
+            fail fault.clone()
+        }
+    }
+}
+
+fn RestedLand.release(mut own: RestedLand) needs { wgpu.Gpu } {
+    own.into.tied.release()
+    own.into.laid.release()
+    own.out.tied.release()
+    own.out.laid.release()
+    own.drop_layers()
+}
+priv fn RestedLand.drop_layers(mut own: RestedLand) needs { wgpu.Gpu } {
+    own.out.tied.untie()
+    for layer in own.layers { layer.release() }
+    own.layers.clear()
+    own.lose()
+}
+/// The ground is another one now, or was never sent to the card.
+fn RestedLand.lose(mut own: RestedLand) {
+    own.quiet = 0
+    own.is_there = false
+    own.shades = 0
+    own.strips = 0
+}
+
+/// Finds whether the camera stands where fog or shadow lies on the land, and whether the land has to be shaded for that. `by_place`: whether the camera has stopped on land that it looked up and that is all there, and for how many pictures it has stood. Whether commands that were finished ahead no longer fit.
+fn RestedLand.prepare(mut own: RestedLand, given: GroundGiven, by_place: Option<(bool, u32)>, pauses: bool, squares: u64, card: wgpu.Card, mut constants: map.base.Constants) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (seen, first, before) = (given.seen, constants.frame(0), (own.is_there, own.shades, own.is_led))
+    let stands = own.camera == .Some((seen.camera, seen.size))
+    own.camera = .Some((seen.camera, seen.size))
+    own.shades = 0
+    if pauses || !stands || seen.camera.is_free() || seen.shadows is .None && constants.number(first, map.base.FOG_FADE) == 0.0f32 {
+        own.lose()
+        own.is_led = false
+        own.gone = GOES_OVER_IN
+        own.idle = std.num.min(own.idle + 1, NEEDS_NONE)
+        if own.idle == NEEDS_NONE && !own.layers.is_empty() {
+            own.drop_layers()
+            return true
+        }
+        return before != (false, 0, false)
+    }
+    own.idle = 0
+    put_colour_reads(own.into, constants, mut own.now)
+    own.now.push(squares.to_u32())
+    own.now.push(given.scene[0])
+    own.now.push(given.scene[1])
+    if own.now != own.held {
+        own.lose()
+        std.mem.swap(mut own.now, mut own.held)
+    }
+    own.quiet = std.num.min(own.quiet + 1, IS_QUIET)
+    let changed = false
+    let (is_whole, stood) = by_place ?? (false, GIVES_UP)
+    let was_led = own.is_led
+    if stood == 1 { own.gone = 0 }
+    own.is_led = is_whole && stood < GIVES_UP && !own.is_there && own.gone == 0
+    if !own.is_there && (own.is_led || own.quiet == IS_QUIET) {
+        changed = own.fit_layers(given.scene, card)?
+        if own.layers.is_empty() { own.is_led = false } else if own.is_led {
+            own.strips += 1
+            own.shades = own.strips
+            own.is_there = own.strips == STRIPS
+        } else {
+            own.shades = WHOLE
+            own.is_there = true
+        }
+    }
+    if own.is_there || !own.is_led { own.is_led = false }
+    if !own.is_led { own.gone = std.num.min(own.gone + 1, GOES_OVER_IN + 1) }
+    if was_led != own.is_led { changed = true }
+    if own.is_there {
+        let block = constants.add_floats([given.scene[0].to_f32(), given.scene[1].to_f32(), 1.0f32 / given.scene[0].to_f32(), 1.0f32 / given.scene[1].to_f32()])
+        if own.out.own_block != block { changed = true }
+        own.out.own_block = block
+    }
+    changed || before != (own.is_there, own.shades, own.is_led)
+}
+
+/// Layers as large as the scene, or none where the card has no room for them.
+priv fn RestedLand.fit_layers(mut own: RestedLand, scene: [u32; 2], card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let size = wgpu.Extent { width: scene[0], height: scene[1] }
+    if own.layers.len() == 2 && own.layers[0].size == size { return false }
+    let had_some = !own.layers.is_empty()
+    own.drop_layers()
+    // Those of a smaller window are gone too: they would not fit the scene.
+    if own.refused == .Some(scene) { return had_some }
+    for label in ["land at rest", "land at rest, of the sun"] {
+        match move (try new_pixels(card, size, label)) {
+            .Ok(layer) => own.layers.push(layer)
+            .Err(fault) => {
+                if fault.lost { fail fault.clone() }
+                own.drop_layers()
+                own.refused = .Some(scene)
+                return true
+            }
+        }
+    }
+    true
+}
+priv fn new_pixels(card: wgpu.Card, size: wgpu.Extent, label: str) -> map.base.CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format: PIXEL_FORMAT, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING })?
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: PIXEL_FORMAT })?
+    map.base.CardPicture { texture, view_, size, mips: 1, format: PIXEL_FORMAT }
+}
+
+/// Ties what it reads. Land that was made of other pictures is lost, but for the shadows, which it doesn't look at.
+fn RestedLand.bind(mut own: RestedLand, land: Land, relief: map.world.Relief, pictures: ViewPictures, constants: wgpu.Buffer, no_cube: wgpu.TextureView, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if own.layers.is_empty() { return false }
+    let changed = own.into.tied.bind_constants(card, constants, .Some(own.into.laid.by_rows(land)))?
+    if own.into.tied.bind_pictures(card, 0, views_of(LIT_LAND, relief, ViewPictures { shadow: relief.picture(.Nothing).view_, ..pictures }, no_own(relief)), no_cube)? {
+        changed = true
+        if own.shades == 0 || own.shades > 1 && own.shades < WHOLE { own.lose() }
+    }
+    let layers = no_own(relief)
+    for at in 0..own.layers.len() { layers.pictures[at] = own.layers[at].view_ }
+    if own.out.bind(land, constants, views_of(RESTED_LAND, relief, pictures, layers), no_cube, card)? { changed = true }
+    changed
+}
+
+// ---- What a view does with it.
+
+/// Whether the land of this picture lies there by its pixels, and which strip of it is shaded first.
+pub fn GroundView.has_rested(view_: GroundView) -> (bool, u32) { if view_.rested.is_empty() { (false, 0) } else { (view_.rested[0].is_there, view_.rested[0].shades) } }
+/// Whether the camera has stopped and still sees the land that it looked up.
+pub fn GroundView.is_led(view_: GroundView) -> bool { view_.rested.any({ own => own.is_led }) }
+/// This picture has all of its land from elsewhere, as where nothing moves, not even the fog: so nobody shades what was to be shaded for it, and a camera that has just stopped sees that land from here on. Ask it before `has_rested` and `lies_over`.
+pub fn GroundView.needs_no_rest(mut view_: GroundView) {
+    for own in mut view_.rested {
+        own.lose()
+        if own.is_led { own.gone = 1 }
+        own.is_led = false
+    }
+}
+/// Shades that, before anything of the picture is drawn. `depth`: that of the scene, which is free until then.
+pub fn GroundView.shade_rested(view_: GroundView, ground: Ground, constants: map.base.Constants, strip: u32, depth: wgpu.TextureView, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    for own in view_.rested {
+        if own.layers.is_empty() { continue }
+        let load: wgpu.LoadOp = if strip == 1 || strip == WHOLE { .Clear } else { .Load }
+        let pass = encoder.render("land at rest", [wgpu.ColorAttachment { view: own.layers[0].view_, load }, wgpu.ColorAttachment { view: own.layers[1].view_, load }], .Some(wgpu.DepthAttachment { view: depth, depth: .Some(wgpu.DepthOps { load: .Clear }), stencil: .Some(wgpu.StencilOps { load: .Clear }) }))
+        if strip != WHOLE {
+            let size = own.layers[0].size
+            let (from, to) = (size.height * (strip - 1) / STRIPS, size.height * strip / STRIPS)
+            pass.set_scissor(0, from, size.width, to - from)
+        }
+        own.into.draw(ground, constants, .None, mut pass)
+        pass.end()
+    }
+}
+/// Draws the land of a copy as `draw_land` does, from there.
+pub fn GroundView.draw_rested(view_: GroundView, ground: Ground, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    for own in view_.rested { own.out.draw(ground, constants, .Some(copy), mut pass) }
+    if view_.hides { for shown in view_.hidden { shown.draw(ground, constants, .Some(copy), mut pass) } }
+}

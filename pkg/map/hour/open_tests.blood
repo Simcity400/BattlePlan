@@ -194,7 +194,25 @@ test "behind the first picture the rows are the history's, with the numbers that
         }
         assert known > 1
         // The epochs come beside the picture, and with them the same hour has the same rows and cells out of memory.
-        assert history.take_ahead(history.look_ahead(on, moment.at, 1, HOURS_BESIDE[0])) && !history.seed.columns.is_empty()
+        // Whoever is ended again and again comes to the same as in one go, for the first ones and for those behind them.
+        for hours in [HOURS_BESIDE[0], HOURS_BESIDE[1]] {
+            let (whole, begun, ended) = (history.look_ahead(on, moment.at, 1, hours), AheadBegun.nothing(), 0u64)
+            let ahead = history.look_ahead_if(on, moment.at, 1, hours, mut begun, { _ => false })
+            while ahead.is_put_off {
+                assert !begun.is_nothing() && ended < 10_000
+                ended += 1
+                let asks: u64 = 0
+                ahead = history.look_ahead_if(on, moment.at, 1, hours, mut begun) { _ =>
+                    asks += 1
+                    asks <= 4
+                }
+            }
+            // Where the first ones reach that far already nothing is left to read.
+            assert (ended > 0 || hours != HOURS_BESIDE[0] && whole.columns.is_empty()) && begun.is_nothing() && ahead.seed.len() == whole.seed.len() && ahead.columns.len() == whole.columns.len()
+            for at in 0..whole.columns.len() { assert ahead.columns[at].column == whole.columns[at].column && ahead.columns[at].first == whole.columns[at].first && ahead.columns[at].eras.len() == whole.columns[at].eras.len() }
+            for own in 0..whole.seed.len() { for at in 0..whole.seed[own].columns.len() { assert ahead.seed[own].columns[at].eras.len() == whole.seed[own].columns[at].eras.len() } }
+            assert history.take_ahead(ahead) && !history.seed.columns.is_empty()
+        }
         let again = HourColumns.of(history, wanted)
         again.begin(moment)
         history.at(chosen, mut again)
@@ -307,13 +325,12 @@ test "what is new near the hand is packed when the hand has left it" {
         assert history.take(history.follow(on))
         let plan = history.plan_fill(on, [Need { wanted: wanted.clone(), share: FAR_SHARE }], here, 1)
         assert history.begin_fill(mut plan) && !plan.is_done()
-        let stop = std.sync.Atomic.new(false)
+        let stop = record.write.Stop.new()
         let first_piece = plan.next_piece(history, on, stop)
         plan.turn_to(there, -1)
         assert history.take_piece(mut plan, move first_piece) && plan.asked == there && plan.direction == -1
         plan.turn_to(here, 1)
         while !plan.is_done() { assert history.take_piece(mut plan, plan.next_piece(history, on, stop)) }
-        let _ = std.sync.Atomic.into_inner(move stop)
         let (packed, open): (u64, u64) = (0, 0)
         for chapter in history.chapters { for lane in chapter.lanes { for era in lane { if era.is_packed() { packed += 1 } else if era.is_open() { open += 1 } } } }
         assert packed > 0 && open > 0

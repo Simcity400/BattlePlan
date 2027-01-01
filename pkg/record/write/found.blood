@@ -390,7 +390,9 @@ fn Writer.directories(writer: Writer, mut unpacker: record.file.Unpacker) -> Vec
     for run in writer.finished {
         let .Some(extent) = run.directory else { fail .Misused { why: "run ${run.run} has no directory" } }
         let raw = writer.read(extent, mut unpacker)?
-        all.push(record.file.RunDirectory.decode(raw, .Compact) catch { why => fail .Held(why) })
+        let directory = record.file.RunDirectory.decode(raw, writer.coding_at(extent.offset)) catch { why => fail .Held(why) }
+        directory.finished = true
+        all.push(move directory)
     }
     all
 }

@@ -98,9 +98,9 @@ layer Remote(data: Option<str>, variables: std.sys.EnvMap): tray.state.Recorder 
         game.json.from_value<tray.state.Recordings>(list) catch { refused => fail unread(refused.text()) }
     }
     fn waiting() -> Vec<tray.state.Waited> { [] }
-    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } {
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> tray.state.Finished fails { tray.state.Fault } {
         let answer = ask_there("panel finish", [("campaign", game.json.of_text(campaign)), ("discard", game.json.of_bool(discard)), ("session", game.json.of_text(session))], false)?
-        game.json.text_at(answer, "byTag")
+        tray.state.Finished { by_tag: game.json.text_at(answer, "byTag"), original: game.json.text_at(answer, "original") }
     }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(variables.clone()) } { open_here(what, data)? } }
     fn launch(wish: tray.state.Launch) fails { tray.state.Fault } {

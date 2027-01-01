@@ -169,9 +169,10 @@ priv fn Impact.permissions(mut impact: Impact, editing: Editing, mut designer: f
     impact.changed_types(editing, "EQUIPMENT_TYPE_NOW_ALLOWED", old, new)
     impact.changed_types(editing, "EQUIPMENT_TYPE_NOW_FORBIDDEN", new, old)
 }
-priv fn Impact.changed_header(mut impact: Impact, texts: content.texts.localisation.Localisation) {
+/// The headings of the lists begin with an empty line of their own.
+fn Impact.changed_header(mut impact: Impact, texts: content.texts.localisation.Localisation) {
     let heading = map.windows.equipment.text_or_key(texts, "ALLOWED_EQUIPMENT_CHANGED_FOR_TYPE")
-    impact.lines.push(game.text.trim(heading).to_owned())
+    impact.lines.push(game.text.trim_end(heading).to_owned())
 }
 priv fn Impact.changed_types(mut impact: Impact, editing: Editing, heading: str, kinds: Vec<u32>, except: Vec<u32>) {
     let texts: view content.texts.localisation.Localisation = editing.given.given.texts
@@ -181,7 +182,7 @@ priv fn Impact.changed_types(mut impact: Impact, editing: Editing, heading: str,
         let .Some(key) = editing.key_of(kind) else { impact.gaps.push("Missing equipment type $kind."); continue }
         if first {
             let label = map.windows.equipment.text_or_key(texts, heading)
-            impact.lines.push(game.text.trim(label).to_owned())
+            impact.lines.push(game.text.trim_end(label).to_owned())
             first = false
         }
         let label = map.windows.equipment.text_or_key(texts, key)

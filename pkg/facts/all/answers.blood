@@ -12,7 +12,7 @@ pub struct Earlier { pub at: record.file.RunHour, pub entry: Option<u64> }
 /// that asks had no time left (`answers_among`). `of_part`: a part of a finding told it (`PartHeld`), identified by line and part number.
 pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, kept: AnswerKept, of_part: Option<(u64, u64)> = .None, pub is_new: bool = false, pub is_waiting: bool = false }
 /// What a dataset keeps for itself from question to question, to work out anew only what has changed. One that does so is a case here, in a box.
-pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>), AirSides(Box<facts.air.SidesKept>) }
+pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>), AirSides(Box<facts.air.SidesKept>), IdeaNames(Box<facts.politics.IdeaNamesKept>) }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
 fn Given.answers(given: Given, ask: Ask, found: [Found]) -> bool {
     given.answer.version > 0 && given.dataset == ask.dataset && given.which == ask.which && given.lists == ask.lists && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour) && given.of_part == answering_part(found, ask)
@@ -386,8 +386,16 @@ priv struct HourDue { place: u64, at: record.file.RunHour, wanted: Vec<facts.kit
 fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier is .Some(own) { own.at == at } else { false } }
 /// Out of the whole findings, or as long as they are not there out of the part that tells of those whom the question is about.
 priv fn answer_of(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>, mut kept: AnswerKept) -> facts.kit.Answer needs { std.tasks.Tasks, facts.kit.Content } {
-    if part_of_ask(found, ask) is .Some(part) && part.entry(ask.dataset, ask.at.run) is .Some(entry) { return answer(tables, desk, fields, part.found, part.entries, of_line, Ask { entry: .Some(entry), ..ask.clone() }, earlier, mut kept) }
-    answer(tables, desk, fields, found, entries, of_line, ask, earlier, mut kept)
+    if part_of_ask(found, ask) is .Some(part) && part.entry(ask.dataset, ask.at.run) is .Some(entry) {
+        return says_lacking(answer(tables, desk, fields, part.found, part.entries, of_line, Ask { entry: .Some(entry), ..ask.clone() }, earlier, mut kept), part.entries[entry].years)
+    }
+    let own = answer(tables, desk, fields, found, entries, of_line, ask, earlier, mut kept)
+    if ask.entry is .Some(place) { says_lacking(move own, entries[place].years) } else { own }
+}
+/// A total that lacks years says so beside the table, unless that has something of its own to say.
+priv fn says_lacking(move answer: facts.kit.Answer, years: YearsLacking) -> facts.kit.Answer {
+    if years.said() is .Some(why) && answer.missing is .None && answer.population.refused is .None { answer.population.refused = .Some(value.Reason.of(why)) }
+    answer
 }
 priv fn answering_part(found: [Found], ask: Ask) -> Option<(u64, u64)> {
     let part = part_of_ask(found, ask)?
@@ -565,7 +573,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let .Some(own) = spending_of(found, ask.at.run) else { return not_ready(ask) }
             facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
         }
-        .Politics(own) => politics_answer(tables, desk, found, entries[place], ask, own)
+        .Politics(own) => politics_answer(tables, desk, found, entries[place], ask, own, mut kept)
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
         .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
         // A log is asked for its pages (`pages`).
