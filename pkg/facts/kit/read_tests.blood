@@ -336,6 +336,10 @@ test "a table that went from hour to hour names every row that is another one th
         // Hour by hour, over the end of an epoch, in jumps both ways and through hours in which the table is missing.
         let hours: Vec<i32> = [hour for hour in 3_992..4_006i32]
         for hour in [4_100i32, 3_990, 6_500, 6_600, 6_998, 7_004, 7_020, 6_990, 1_250, 1_251, 1_249, 4_001] { hours.push(hour) }
+        // In steps of half a day, two days and a week, as a page that plays fast takes them, over the end of an epoch too.
+        for step in 0..40i32 { hours.push(3_700 + step * 13) }
+        for step in 0..20i32 { hours.push(6_300 + step * 50) }
+        for step in 0..12i32 { hours.push(3_200 + step * 168) }
         // In short steps from one stretch that is read together into the next, over all hours in which something of the table changes.
         for step in 0..160i32 { hours.push(3_600 + step * 5) }
         for step in 0..140i32 { hours.push(6_400 + step * 5) }
@@ -353,7 +357,7 @@ test "a table that went from hour to hour names every row that is another one th
                 if !tables.ahead.is_empty() { collected = true }
                 let table = tables.at(Table { id: STOCK.table, name: "", columns: "" })
                 if !table.complete() { last = .None; continue }
-                if last is .Some(before) && (hour - before).abs() > NEAR.to_i32() {
+                if last is .Some(before) && (hour - before).abs() > NEAR.to_i32() && (hour - before).abs() <= KNOWN_AHEAD {
                     far += 1
                     if [ROWS_ONLY, STOCK.column, STOCK_NAME.column].all({ column => table.rows_since(column, before) is .Some(_) }) { told += 1 }
                 }
@@ -373,7 +377,7 @@ test "a table that went from hour to hour names every row that is another one th
                 seen.push((hour, stock, names))
             }
             assert known > 0 && collected == !is_held
-            assert far > 5 && (is_held || told == far)
+            assert far > 30 && (is_held || told == far)
         }
     }
 }

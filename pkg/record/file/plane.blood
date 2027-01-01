@@ -97,6 +97,28 @@ fn Plane.go_on(mut plane: Plane, hour: i32) fails { Refused } {
     next.known = plane.known
     plane = next
 }
+/// The same in place, for whoever has the plane to himself: nothing but the cells that change is touched. Returns their rows, each once.
+pub fn Plane.take_on(mut plane: Plane, hour: i32) -> Vec<u32> fails { Refused } {
+    let done = plane.coming_hours.find_index({ own => own > hour }) ?? plane.coming_hours.len()
+    if hour < plane.until { return [] }
+    let rows = plane.coming_rows[..done].to_vec()
+    let texts = std.mem.replace(mut plane.coming_texts, [])
+    for at in 0..done {
+        let (state, number) = (plane.coming_states[at], plane.coming_numbers[at])
+        let span = if state == .Value && plane.kind == .Bytes { Span.of(number) } else { Span { from: 0, length: 0 } }
+        plane.since = plane.coming_hours[at]
+        plane.set(rows[at].to_u64(), state, number, texts[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()])?
+    }
+    plane.until = if done < plane.coming_hours.len() { plane.coming_hours[done] } else { plane.known }
+    plane.coming_hours = plane.coming_hours[done..].to_vec()
+    plane.coming_rows = plane.coming_rows[done..].to_vec()
+    plane.coming_states = plane.coming_states[done..].to_vec()
+    plane.coming_numbers = plane.coming_numbers[done..].to_vec()
+    plane.coming_texts = texts
+    rows.sort()
+    rows.dedup()
+    rows
+}
 /// The bytes that what comes takes.
 pub fn Plane.coming_bytes(plane: Plane) -> u64 { plane.coming_hours.len() * 17 + plane.coming_texts.len() }
 /// Takes in what a reader heard who looked ahead. All of it, or none where something may be missing. `ends`: the first hour of which the epoch, or the part behind those that were read, says something else.
@@ -126,16 +148,48 @@ pub fn Plane.unrecorded(kind: ColumnKind, rows: u64) -> Plane {
     plane
 }
 
-/// The rows whose cell says something else here than in another plane of the same column, in their order. One pass over both, and a look at the bytes only where both have some.
+/// The rows whose cell says something else here than in another plane of the same column, in their order. Nearly all are the same, so blocks of them are held against each other first, and the rows of those that differ one by one.
 pub fn Plane.rows_unlike(plane: Plane, other: Plane) -> Vec<u32> {
     let rows: Vec<u32> = []
-    for row in std.num.min(plane.base, other.base)..std.num.max(plane.len(), other.len()) {
-        let (own, its) = (plane.state(row), other.state(row))
-        let is_same = own == its && match own {
-            .Absent | .Unrecorded => true
-            _ => if plane.kind == .Bytes && own == .Value { plane.bytes(row) == other.bytes(row) } else { plane.numbers[row - plane.base] == other.numbers[row - other.base] }
+    let (from, until) = (std.num.max(plane.base, other.base), std.num.min(plane.len(), other.len()))
+    let has_same_bytes = plane.kind != .Bytes || plane.heap == other.heap
+    let row = std.num.min(plane.base, other.base)
+    let end = std.num.max(plane.len(), other.len())
+    while row < end {
+        let next = std.num.min(row + BLOCK, end)
+        if has_same_bytes && row >= from && next <= until {
+            let (own, its) = (row - plane.base, row - other.base)
+            if plane.states.view_of()[own..own + next - row] == other.states.view_of()[its..its + next - row] && plane.numbers.view_of()[own..own + next - row] == other.numbers.view_of()[its..its + next - row] { row = next; continue }
         }
-        if !is_same { rows.push(row.to_u32()) }
+        for one in row..next { if !plane.says_as(other, one) { rows.push(one.to_u32()) } }
+        row = next
+    }
+    rows
+}
+priv const BLOCK: u64 = 256
+priv fn Plane.says_as(plane: Plane, other: Plane, row: u64) -> bool {
+    let own = plane.state(row)
+    if own != other.state(row) { return false }
+    match own {
+        .Absent | .Unrecorded => true
+        _ => if plane.kind == .Bytes && own == .Value { plane.bytes(row) == other.bytes(row) } else { plane.numbers[row - plane.base] == other.numbers[row - other.base] }
+    }
+}
+/// The rows that have a value here and not there, or the other way round.
+pub fn Plane.rows_that_moved(plane: Plane, other: Plane) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    let (from, until) = (std.num.max(plane.base, other.base), std.num.min(plane.len(), other.len()))
+    let row = std.num.min(plane.base, other.base)
+    let end = std.num.max(plane.len(), other.len())
+    while row < end {
+        let next = std.num.min(row + BLOCK, end)
+        if row < from || next > until || plane.states.view_of()[row - plane.base..next - plane.base] != other.states.view_of()[row - other.base..next - other.base] {
+            for one in row..next {
+                let (was, is_there) = (other.state(one) == .Value, plane.state(one) == .Value)
+                if was != is_there { rows.push(one.to_u32()) }
+            }
+        }
+        row = next
     }
     rows
 }

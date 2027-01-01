@@ -166,7 +166,7 @@ priv fn leg_of(on: record.file.Recording, kept: record.hour.Kept, wanted: facts.
     }
     let first = start.at.hour
     let cells = facts.kit.TableAt.nothing(wanted.table, .Unavailable)
-    let _ = facts.kit.table_of(on, kept, wanted, move start, mut cells)?
+    let _ = facts.kit.table_of(on, kept, wanted, move start, mut cells, false)?
     cells.show_only(wanted.fields)
     .Some(Leg { first, last: through, cells, changes })
 }
