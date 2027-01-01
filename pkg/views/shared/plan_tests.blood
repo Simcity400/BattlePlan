@@ -113,6 +113,21 @@ test "an hourly lane keeps the number for the hour that just closed" {
     assert memory.lanes[0].book.open[0].1 == widget.lanes.Tile.Level(.Known(value.number.Fixed.integer(5)))
 }
 
+test "a chart keeps nothing of the years before a save once other recordings tell them, or while they could not be read whole" {
+    let (options, lines) = (holding_options([]), facts.kit.Lines.nothing(12))
+    let plot = Plot.of(options, LinesLook { of: .Countries }, standing_work())?
+    lines.version = 1
+    let drawn = chart_basis(0, options, plot, 0, lines)
+    lines.version = 2
+    assert chart_basis(0, options, plot, 0, lines) == drawn
+    lines.before_mark = 7
+    let other = chart_basis(0, options, plot, 0, lines)
+    lines.lost = true
+    let torn = chart_basis(0, options, plot, 0, lines)
+    lines.version = 3
+    assert other != drawn && torn != other && chart_basis(0, options, plot, 0, lines) != torn
+}
+
 test "a log counts recorded rows across gaps and says when it is reading earlier hours" {
     let at = record.file.RunHour { run: 0, hour: 100 }
     let full = facts.kit.Page { answer: facts.kit.Answer.new(at, []), rows: [], total: 12, bounded: false, gaps: [], reasons: [], light: .Lit }

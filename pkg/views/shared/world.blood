@@ -277,15 +277,9 @@ struct Tenancy {
 }
 /// `seed`: the slot of its first stay, which gives its line a place and a colour. `is_offered`: whether the tag alone means it.
 struct LineCountry { id: str, tag: str, seed: u32, is_offered: bool, key: str, who: Who }
-/// Tells other tenures from these.
-priv fn mark_of(tenures: facts.shared.Tenures) -> u64 {
-    let mark: u64 = 14_695_981_039_346_656_037
-    for tenure in tenures.list() { for part in [tenure.slot, tenure.first.to_u32(), tenure.last.to_u32()] { mark = (mark ^ part.to_u64()).wrapping_mul(1_099_511_628_211) } }
-    mark
-}
-fn Tenancy.is_right(tenancy: Tenancy, tenures: facts.shared.Tenures, hour: i32) -> bool { tenancy.held.holds(hour) && tenancy.mark == mark_of(tenures) }
+fn Tenancy.is_right(tenancy: Tenancy, tenures: facts.shared.Tenures, hour: i32) -> bool { tenancy.held.holds(hour) && tenancy.mark == tenures.mark() }
 fn Tenancy.of(tenures: facts.shared.Tenures, hour: i32) -> Tenancy needs { facts.kit.Content } {
-    let own = Tenancy { hour, held: record.hour.Held.EVER, mark: mark_of(tenures), refused: .None, stays: [], owners: [], by_slot: [], countries: [], ids: Map.new() }
+    let own = Tenancy { hour, held: record.hour.Held.EVER, mark: tenures.mark(), refused: .None, stays: [], owners: [], by_slot: [], countries: [], ids: Map.new() }
     if tenures.refused() is .Some(why) { own.refused = .Some(why.to_owned()); return own }
     let (stays, held) = tenures.stays(hour, false)
     own.held = held

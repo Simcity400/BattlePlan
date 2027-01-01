@@ -19,7 +19,7 @@ same version, by its file and name: raise the version, and every recording gets 
 rests on is found by the names in its source, from the drawings that say `is_plain` and from the lines that stand in columns on; a finding
 has a version of its own and is no part of it. Records and spaces make no difference.
 
-Whether a table was not recorded is asked of the session now and no longer of the file, which is the same in every recording of one format. All 134 logs of uk8 (65,766,394 bytes) matched byte for byte.
+The hours before a save can be drawn from an earlier recording now; what a file stores is drawn from its own as before. All 134 logs of uk8 (65,766,394 bytes) matched byte for byte.
 VERIFIED identifies the complete declaration lists in that order. An edit to either list goes through the usual check.
 --against BASE: validate all finding versions in `.` and run `--steps` against the merge-base with BASE when BASE has `steps.blood`. A shallow clone holds no merge-base; there it is BASE itself.
 """
@@ -176,8 +176,8 @@ def drawn_by(files):
 
 
 VERIFIED = (
-    "a1c0886a82e9631722215d5510fc7c89c6b82e98d008b27e43377ccb7ff8a184",
     "01d64ec1100318ba63616cf9f446b27f78dcd11854c684773c3699745664cb03",
+    "aa078cd7918d2bcc8b67f2c05f7cc9acfae28ca1d477241670613912384a6d29",
 )
 
 

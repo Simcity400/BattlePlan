@@ -44,13 +44,28 @@ pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: fac
 fn Campaign.answer_over_time(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let held: view record.hour.Line = campaign.lines[line]
     let brought: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.lines]
-    facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), held, questions.lines, brought, hour, mut out)?
+    // Who has nobody beside the frames, as an export, has the hours before a save drawn here.
+    let lacked: Option<facts.all.LackedBefore> = if out.drawn.is_beside { .None } else { out.hours_lacked(questions.lines, held, hour) }
+    if lacked is .Some(own) { campaign.draw_over_saves(own.from, own.datasets, line, hour, questions.lines, brought, mut out)? } else {
+        facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), held, questions.lines, brought, hour, mut out)?
+    }
     out.begin_searches()
     if !questions.pages.is_empty() { facts.all.pages(campaign.recording, campaign.kept, campaign.found, held, campaign.histories.loads(held), questions.pages, hour, mut out)? }
     out.end_searches()
     out.pages.truncate(questions.pages.len())
     let entered: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.spans]
     facts.all.spans(campaign.histories_over, campaign.found, campaign.entries, held, questions.spans, entered, hour, mut out)
+}
+/// The charts with the recordings before opened beside them. One that can't be read leaves its hours dark.
+priv fn Campaign.draw_over_saves(campaign: Campaign, from: i32, datasets: [facts.all.Dataset], line: u64, hour: i32, questions: [facts.all.LinesQuestion], brought: [Vec<Option<u64>>], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let held = lines_before(campaign.before, campaign.recording, from, datasets, record.write.Stop.new()) catch { Unmade.Stopped => LinesBefore.nothing(), Unmade.At(_) => LinesBefore.nothing() }
+    defer held.close()
+    campaign.draw_with(held, line, hour, questions, brought, mut out)?
+}
+priv fn Campaign.draw_with(campaign: Campaign, held: LinesBefore, line: u64, hour: i32, questions: [facts.all.LinesQuestion], brought: [Vec<Option<u64>>], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let theirs = held.brought_for(questions)
+    let before = [held.campaigns[at].as_before(held.through[at], held.slots[at], theirs[at]) for at in 0..held.campaigns.len()]
+    facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, campaign.of_line(line), campaign.lines[line], questions, brought, hour, mut out, before, held.is_unsure)?
 }
 /// The rows. One whose hour no run answers for gets an answer that says nothing but that, so every other keeps its place.
 fn Campaign.answer_rows(campaign: Campaign, line: u64, hour: i32, questions: [facts.all.Question], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {

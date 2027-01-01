@@ -63,3 +63,29 @@ test "Points.note_read merges loss, permanent damage and latest unread message" 
     out.note_read(false, .Some("column unreadable"), true)
     assert out.lost && out.is_damaged && out.unread == .Some("column unreadable")
 }
+
+priv fn first_part(slot: u32) -> u64 { (slot.to_u64() << 32) | 1 }
+test "a country that stands in another slot of an earlier recording has one line over both, and who is gone has none" {
+    for asked in [Option<Vec<u32>>.None, .Some([7])] {
+        let slots: Map<u32, u32> = Map.new()
+        slots.insert(3, 7)
+        slots.insert(5, 3)
+        let chosen: Option<[u32]> = if asked is .Some(own) { .Some(own.view_of()) } else { .None }
+        let points = Points.new(0, 63, .Some(0))
+        assert points.drawn_before(slots, chosen, false) == (if asked is .Some(_) { [3u32].to_vec() } else { [3u32, 5].to_vec() })
+        for (slot, value) in [(3u32, 10i64), (4, 20), (5, 30)] { points.put(first_part(slot), .Value(value)) }
+        points.hour = 32
+        points.drawn_here(chosen)
+        points.start_over()
+        for (slot, value) in [(3u32, 30i64), (7, 11)] { points.put(first_part(slot), .Value(value)) }
+        points.end_hour()
+        let lines = Lines.nothing(63)
+        lines.frame = Frame { first: 0, last: 63, shift: 0 }
+        lines.steps = 64
+        lines.take_blocks(move points, 0)
+        assert lines.stepped() == (if asked is .Some(_) { [first_part(7)].to_vec() } else { [first_part(3), first_part(7)].to_vec() })
+        let seen: Vec<(u64, i64)> = []
+        lines.each_step(first_part(7), { step, sum, _ => if step == 0 || step == 31 || step == 32 || step == 63 { seen.push((step, sum.extent().1)) } })
+        assert seen == [(0u64, 10i64), (31, 10), (32, 11), (63, 11)]
+    }
+}

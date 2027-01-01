@@ -108,6 +108,10 @@ pub struct Line {
     /// The recorder's marks for the hours that this history actually shows.
     pub doubts: Vec<record.records.Doubt> = []
     pub live: bool
+    /// The first hour that another recording has of this history, where this one goes on from it.
+    pub before: Option<i32> = .None
+    /// Stands for the recordings that have those hours: another number where others take their place.
+    pub before_mark: u64 = 0
 }
 
 /// Which run answers for an hour, or why none does.

@@ -144,7 +144,7 @@ pub fn chart_of(on: Ground, options: Options, look: ChartLook, lines: LinesLook,
         .Some(own) => own
         .None => ChartMemory.nothing()
     }
-    memory.go_to(work.lines(ask_at)?, plot, chart_basis(on, options, plot, ask_at), (work.tenancy[0].mark, work.tenancy[0].hour))
+    memory.go_to(work.lines(ask_at)?, plot, chart_basis(on.at.run, options, plot, ask_at, work.lines(ask_at)?), (work.tenancy[0].mark, work.tenancy[0].hour))
     let looks = PartLooks { parts: memory.parts.clone(), looks: [] }
     if !looks.parts.is_empty() { let columns = work.line_columns(ask_at); looks.looks = part_looks(on, options, plot.parts[0].names, columns, looks.parts, mut work)? }
     if !plot.parts.is_empty() { if plot.parts[0].names is .Rows { ask, .. } { plot.print_parts(looks.parts, ask, work) } }
@@ -162,9 +162,11 @@ pub fn chart_of(on: Ground, options: Options, look: ChartLook, lines: LinesLook,
     widget.chart.TimeChart.of(move draft, history) catch { why => fail not_built(why.why) }
 }
 /// Another one for other options, another run, another question or other lines: what is kept of a chart is right for these only.
-priv fn chart_basis(on: Ground, options: Options, plot: Plot, ask_at: u64) -> draw.marks.Stamp {
+fn chart_basis(run: u32, options: Options, plot: Plot, ask_at: u64, lines: facts.kit.Lines) -> draw.marks.Stamp {
     let into = draw.marks.Digest.new()
-    draw.marks.Keyed.feed((options.stamp().bits, on.at.run, ask_at), mut into)
+    draw.marks.Keyed.feed((options.stamp().bits, run, ask_at), mut into)
+    // Other recordings tell the hours before a save otherwise, and of lines that could not be read whole nothing is kept.
+    draw.marks.Keyed.feed((lines.before_mark, if lines.lost { lines.version } else { 0 }), mut into)
     // A view may choose them out of an answer.
     for id in plot.chosen { into.text(id) }
     into.stamp()

@@ -79,7 +79,7 @@ struct Field {
     left_out: Vec<u64> = []
     /// Whether somebody takes the charts that others draw while the page is still being made (`PlayJob.run_in_parts`).
     sends_charts: bool = false
-    /// How often somebody was known to take a slot when the widgets asked last: charts and logs of a country go by every slot that it ever had.
+    /// Who was known to take which slot when the widgets asked last (`Tenures.mark`): charts and logs of a country go by every slot that it ever had.
     tenures: u64 = 0
     /// While the campaign plays (playing.blood). `minds`: the halves of its widgets that think, with `stands` and `given`, what they stand on. `away`: the number of the job with which all of this field but these
     /// lines is on its way; `late`: what came for it meanwhile. `sent`, `jumps`, `takes`: where the clock stood when it left, how often a hand had set it (`Moment.jumps`), and how many seconds the last job was away. `asked_hour`: that of the last turn, `laid`: the
@@ -631,10 +631,11 @@ priv fn own_hour(time: settings.pages.TimeMode, extent: game.time.Extent) -> Opt
 priv fn ask(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobody: views.shared.World, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let is_other = false
     let count: u64 = 0
-    let tenures = campaign.of_line(track.line).tenures.list().len()
+    let tenures = campaign.of_line(track.line).tenures.mark(true)
     if tenures != field.tenures {
         field.tenures = tenures
-        for tile in mut tiles { if tile.role == .Some(track.role) { tile.is_ask_due = true } }
+        // Also where the answer stays the same: whose a line is, is told by them.
+        for tile in mut tiles { if tile.role == .Some(track.role) { tile.is_ask_due = true; tile.make_again() } }
     }
     for tile in mut tiles {
         if tile.role != .Some(track.role) || tile.is_hidden || !tile.is_asking { continue }
@@ -682,12 +683,15 @@ priv fn ask(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobo
         if tile.exact.hour() is .Some(hour) && tile.view is .Some(at) && lent(tile.options) is .Some(options) {
             // The hour under the pointer, read apart from the steps in which the chart is drawn.
             let room = views.shared.Room { across: tile.room.across, zoom: .Some((hour, hour)) }
-            let own = asked_of(track.kinds, at, options.unranked(), views.shared.Known { hour, world: nobody, tenures: campaign.of_line(track.line).tenures, room }, tile.led)
-            asks.push(campaign.open.WidgetAsk { key: tile.exact_key(), time: .Pin(hour), questions: own.questions })
+            let from = standing_hour(hour, track.extent)
+            let own = asked_of(track.kinds, at, options.unranked(), views.shared.Known { hour: from, world: nobody, tenures: campaign.of_line(track.line).tenures, room }, tile.led)
+            asks.push(campaign.open.WidgetAsk { key: tile.exact_key(), time: .Pin(from), questions: own.questions })
         }
     }
     field.board.ask(asks)
 }
+/// The hour from which a pointed one is read. One before a save lies in an earlier recording, where nobody stands: the line is asked for it from the first hour here.
+priv fn standing_hour(pointed: i32, extent: game.time.Extent) -> i32 { std.num.max(pointed, extent.first) }
 /// Whether any of the questions names an hour of its own. If its widget goes with the page, that hour was counted from the page's.
 priv fn names_an_hour(questions: facts.all.Questions) -> bool { questions.rows.any({ own => own.hour is .Some(_) }) || questions.lines.any({ own => own.hour is .Some(_) }) || questions.pages.any({ own => own.hour is .Some(_) }) }
 /// Settles whether it has a question for the campaign: not while something else stands in its place, or while something has to be chosen first.
@@ -1013,7 +1017,7 @@ priv fn Tile.take_exact(mut tile: Tile, at: u64, board: campaign.open.Board, mut
     let read: Result<widget.chart.TimeChart, value.Reason> = .Err(value.Reason.of(UNREASONED))
     match shown.body {
         .Picture => {
-            let stand = stand_at(mut stands, track, campaign, .Pointed, hour)?
+            let stand = stand_at(mut stands, track, campaign, .Pointed, standing_hour(hour, track.extent))?
             let .Some(there) = stands[stand].at else { tile.exact = .Given(hour); return }
             let .Some(places) = board.place(tile.exact_key()) else { return }
             let .Some(own) = lent(tile.options) else { return }

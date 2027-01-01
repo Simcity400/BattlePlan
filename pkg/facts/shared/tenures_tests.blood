@@ -77,6 +77,13 @@ test "a country that follows another under the same tag is another holder" {
 
 priv fn span(country: u32, first: i32, last: i32) -> TenureSpan { TenureSpan { slot: 5, tag: 0, first, last, country } }
 priv fn stood(spans: Vec<TenureSpan>) -> Tenures { Tenures.over([TenureStretch { first: 1, last: 60, rows: TenureRows { spans: spans.clone(), tags: [std.bytes.of_str("GER")] } }]) }
+test "tenures that only go on are the same while a recording grows, and others once somebody takes a slot" {
+    let grown = [stood([span(1, 1, 20)]), stood([span(1, 1, 21)]), stood([span(1, 1, 20), TenureSpan { slot: 6, ..span(2, 21, 21) }]), stood([span(1, 1, 20), TenureSpan { slot: 6, ..span(2, 21, 30) }])]
+    let marks: Vec<u64> = [own.mark(true) for own in grown]
+    assert marks[0] == marks[1] && marks[1] != marks[2] && marks[2] == marks[3]
+    assert grown[0].mark() != grown[1].mark()
+}
+
 test "hours in which nobody knows who holds what change no holder" {
     assert stood([span(1, 1, 10), span(1, 20, 60)]).slot_unchanged(5, 5, 40)
     assert !stood([span(1, 1, 10), span(2, 20, 60)]).slot_unchanged(5, 5, 40)

@@ -47,12 +47,13 @@ pub fn Campaign.go_along(mut campaign: Campaign, mut companion: Campaign) {
     let is_other = companion.state != campaign.state
     if is_other {
         companion.lines = campaign.lines.clone()
+        companion.before = campaign.before.clone()
         companion.histories = campaign.histories.clone()
         companion.choices = campaign.choices.clone()
         companion.renewals = campaign.renewals.clone()
         companion.orders_anew_from = campaign.orders_anew_from.clone()
     }
-    if is_other || companion.has_tenures != campaign.has_tenures || companion.of_lines.len() != campaign.of_lines.len() {
+    if is_other || companion.has_tenures != campaign.has_tenures || companion.lines_landed != campaign.lines_landed || companion.of_lines.len() != campaign.of_lines.len() {
         companion.of_lines = []
         for own in campaign.of_lines { companion.of_lines.push(facts.all.LineFacts { tenures: own.tenures.clone(), ..nothing_of_a_line() }) }
     }

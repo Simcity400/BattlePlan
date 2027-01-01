@@ -90,6 +90,8 @@ pub struct Lines {
     /// By shift and then by their place.
     blocks: Vec<Block>
     began: i32
+    /// Which recordings tell the hours before this one (`record.hour.Line.before_mark`).
+    pub before_mark: u64 = 0
 }
 pub fn Lines.nothing(hour: i32) -> Lines {
     Lines { hour, frame: Frame { first: 0, last: 0, shift: 0 }, held: no_hour(hour), version: 0, missing: .None, steps: 0, edge: 0, open: [], lights: [], open_for: no_hour(hour), lost: false, unread: .None, is_damaged: false, asked: 0, reasons: [], blocks: [], began: 0 }
@@ -194,6 +196,7 @@ fn Lines.only(lines: Lines, frame: Frame, takes: u64 -> bool) -> Lines {
     own.edge = lines.edge
     own.steps = lines.steps
     own.began = lines.began
+    own.before_mark = lines.before_mark
     own.lights = lines.lights.clone()
     own.open_for = lines.open_for
     own.unread = lines.unread.clone()

@@ -18,6 +18,8 @@ pub struct LinesJob {
     state: DrawnFor, pub revision: record.file.RevisionPlace, pub shows_hidden: Option<bool> = .None
     line: record.hour.Line, of_line: facts.all.LineFacts, found: Vec<facts.all.Found>, entries: Vec<facts.all.Entry>
     dues: Vec<facts.all.LinesDue>, brought: Vec<Vec<Option<u64>>>, given: Vec<facts.all.GivenLines>, half: Vec<facts.all.HalfDrawn> = []
+    /// The recordings that the one drawn from goes on from.
+    before: YearsBefore = YearsBefore {}
 }
 /// The state of the campaign that charts are drawn for: that of all, and that of the recording alone.
 /// `is_ahead`: nobody waits for them (`Board.lines_ahead`).
@@ -79,7 +81,7 @@ pub fn Board.lines_ahead(mut board: Board, campaign: Campaign) -> Option<LinesJo
 priv fn job_of(campaign: Campaign, at: u64, move dues: Vec<facts.all.LinesDue>, had: facts.all.Answers, is_ahead: bool, mut away: Away) -> LinesJob {
     let line: view record.hour.Line = campaign.lines[at]
     let by_orders = dues.any({ own => own.question.dataset.goes_by_orders() })
-    let job = LinesJob { state: DrawnFor { state: campaign.state, recorded: campaign.recorded, renewed: campaign.renewed, is_ahead }, revision: campaign.recording.container.revision(), line: line.to_owned(), of_line: if by_orders { campaign.of_line(at).to_owned() } else { nothing_of_a_line() }, found: [], entries: [], dues: [], brought: [], given: [] }
+    let job = LinesJob { state: DrawnFor { state: campaign.state, recorded: campaign.recorded, renewed: campaign.renewed, is_ahead }, revision: campaign.recording.container.revision(), before: campaign.before.clone(), line: line.to_owned(), of_line: if by_orders { campaign.of_line(at).to_owned() } else { nothing_of_a_line() }, found: [], entries: [], dues: [], brought: [], given: [] }
     let datasets: Vec<facts.all.Dataset> = [own.question.dataset for own in dues]
     let findings = findings_of(datasets)
     for own in campaign.found { job.found.push(own.only(findings)) }
@@ -104,7 +106,9 @@ pub fn LinesJob.count(job: LinesJob) -> u64 { job.dues.len() }
 /// longer of the job, and pieces of the others stay with it, so one that was stopped can be drawn on later and nothing is drawn twice.
 pub fn LinesJob.draw(mut job: LinesJob, on: record.file.Recording, stop: record.write.Stop, told: std.sync.Channel<facts.all.DrawnChart>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
     let count = job.dues.len()
-    let done = facts.all.draw_lines(on, job.found, job.entries, job.of_line, job.line, job.dues, job.brought, job.given.clone(), mut job.half, stop, told, job.state.is_ahead) catch { why => fail not_made(.At(NotOpened.Run { run: job.line.stretches[0].run, why })) }
+    let held = job.opened_before(on, stop)?
+    defer held.close()
+    let done = job.draw_from(on, held, stop, told)?
     if done.len() == count { job.dues = []; job.brought = []; job.given = []; job.half = []; return }
     job.dues = [job.dues[at].clone() for at in 0..count if !done.contains(at)]
     job.brought = [job.brought[at].clone() for at in 0..count if !done.contains(at)]
@@ -117,6 +121,24 @@ pub fn LinesJob.draw(mut job: LinesJob, on: record.file.Recording, stop: record.
     }
     job.half = move left
     fail NotMade.Stopped
+}
+/// The same with the recordings before at hand. The answer is that of `facts.all.draw_lines`.
+priv fn LinesJob.draw_from(mut job: LinesJob, on: record.file.Recording, held: LinesBefore, stop: record.write.Stop, told: std.sync.Channel<facts.all.DrawnChart>) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    let questions: Vec<facts.all.LinesQuestion> = [due.question.clone() for due in job.dues]
+    let brought = held.brought_for(questions)
+    let before = [held.campaigns[at].as_before(held.through[at], held.slots[at], brought[at]) for at in 0..held.campaigns.len()]
+    let done = facts.all.draw_lines(on, job.found, job.entries, job.of_line, job.line, job.dues, job.brought, job.given.clone(), mut job.half, stop, told, job.state.is_ahead, before, held.is_unsure) catch { why => fail not_made(.At(NotOpened.Run { run: job.line.stretches[0].run, why })) }
+    done
+}
+/// The recordings before, where one of the charts lacks hours of theirs.
+priv fn LinesJob.opened_before(job: LinesJob, on: record.file.Recording, stop: record.write.Stop) -> LinesBefore needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } {
+    let .Some(lacked) = job.lacked_before() else { return LinesBefore.nothing() }
+    lines_before(job.before, on, lacked.from, lacked.datasets, stop) catch { _ => fail NotMade.Stopped }
+}
+fn LinesJob.lacked_before(job: LinesJob) -> Option<facts.all.LackedBefore> {
+    let all = facts.all.LackedBefore {}
+    for at in 0..job.dues.len() { if facts.all.lacks_before(job.given[at], job.dues[at], job.line) is .Some(first) { all.note(first, job.dues[at].question) } }
+    all.found()
 }
 /// How many pieces of it are drawn that no chart was told of yet. For reports.
 pub fn LinesJob.left_behind(job: LinesJob) -> u64 {

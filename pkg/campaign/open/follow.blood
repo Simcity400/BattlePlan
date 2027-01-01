@@ -172,6 +172,8 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
     campaign.renewed = known.renewed
     campaign.before = known.before.clone()
     campaign.years = known.years
+    // Its histories are new ones, which don't know yet that they begin in another recording.
+    campaign.note_beginning()
     campaign.wants.lacking = known.wants.lacking.clone()
     campaign.wants.line = known.wants.line
     campaign.wants.around = known.wants.around
@@ -394,6 +396,7 @@ pub fn Campaign.apart(campaign: Campaign, line: Option<u64>, move hand: Hand) ->
     own.told = campaign.told.clone()
     own.of_lines = campaign.of_lines.clone()
     own.has_tenures = campaign.has_tenures
+    own.may_learn_holders = campaign.may_learn_holders
     own.orders = campaign.orders.clone()
     own.wants.line = campaign.wants.line
     own.renewed = campaign.renewed

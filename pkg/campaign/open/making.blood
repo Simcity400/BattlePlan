@@ -31,6 +31,8 @@ pub struct Missing {
     before: YearsBefore = YearsBefore {}
     /// What the recordings before have told, one or none (`Missing.note_years`).
     years: Vec<BeforeSave> = []
+    /// Who held which slot in them, once it is known for sure.
+    holders: Option<Vec<facts.all.HeldBefore>> = .None
     /// The one that is shown, by its id.
     line: u64 = 0
     // What the shown page lacks.
@@ -292,7 +294,10 @@ pub fn Missing.go_on_from(mut missing: Missing, move before: Missing) {
     let before_pieces = before.pieces
     missing.pieces = std.num.max(missing.pieces, before_pieces)
     // It hangs on the first hour alone, so a newer save of the same recording knows it too.
-    if missing.years.is_empty() && before.before == missing.before { missing.years = before.years.clone() }
+    if before.before == missing.before {
+        if missing.years.is_empty() { missing.years = before.years.clone() }
+        if missing.holders is .None { missing.holders = before.holders.clone() }
+    }
     if before.revision != missing.revision { return }
     let is_same = before.state == missing.state
     let Missing { found, swept, lent, there, absent, flying, landed, given, loads, parted, newest: before_newest, widened: before_widened, .. } = move before
@@ -436,6 +441,8 @@ pub struct Made {
     histories: Vec<facts.all.LineHistory>
     /// By the places of the lines, or none.
     tenures: Vec<facts.shared.Tenures>
+    /// `Campaign.may_learn_holders`.
+    may_learn_holders: bool = false
     orders: Vec<Orders>
     /// How many are left behind it.
     left: u32
@@ -1377,7 +1384,7 @@ pub fn Campaign.take(mut campaign: Campaign, move made: Made) -> bool {
     if made.state != campaign.state { return false }
     campaign.taken = std.num.max(campaign.taken, made.number)
     campaign.landings += 1
-    let Made { kept, columns, found, swept, packed, datasets, entries, unsure, histories, tenures, orders, left, epochs, tried, partless, .. } = move made
+    let Made { kept, columns, found, swept, packed, datasets, entries, unsure, histories, tenures, may_learn_holders, orders, left, epochs, tried, partless, .. } = move made
     if epochs { campaign.recording.take_epochs(campaign.pages.link) }
     if !columns.is_empty() {
         campaign.kept.join(move kept)
@@ -1400,7 +1407,10 @@ pub fn Campaign.take(mut campaign: Campaign, move made: Made) -> bool {
     let shown_line: Option<u64> = if campaign.lines.is_empty() { .None } else { .Some(campaign.lines[campaign.first_line()].id) }
     for dataset in datasets { campaign.landed.insert(dataset, campaign.landings) }
     for own in histories { if shown_line == .Some(own.line) { campaign.landed.insert(own.dataset, campaign.landings) } }
-    if !tenures.is_empty() { campaign.take_tenures(move tenures) }
+    if !tenures.is_empty() {
+        campaign.take_tenures(move tenures)
+        campaign.may_learn_holders = may_learn_holders
+    }
     for own in move orders { campaign.take_orders(move own) }
     if !datasets.is_empty() {
         campaign.take_entries(datasets, move entries, unsure)
