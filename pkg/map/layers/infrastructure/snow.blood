@@ -42,8 +42,8 @@ priv const DISPLAY: map.hour.ByteColumn = map.hour.bytes(.WeatherProvinces, "dis
 
 pub fn Snow.nothing() -> Snow { Snow {} }
 
-/// Where the table is not recorded no cell is known, and the ground is hatched: that is no refusal. Refused, in the Rust app's words, are a
-/// province beyond those of the map and an edge of another size.
+/// Where the table is not recorded no cell is known, and the ground is hatched: that is no refusal. Refused, in the Rust app's words, is an
+/// edge of another size. A province that the map in today's files doesn't have any more is left out, and all others have their snow: Map Limitations says how many there are (`map.modes.Territory`).
 ///
 /// A frame: two bytes for each province, some 13,400, and the edge, some 1,900 cells. Near the ground the snow that lies there as well, once
 /// to count it and for some 300 provinces under the boxes. All cells, some 720,000, are gone through only when other provinces are unknown than
@@ -84,7 +84,6 @@ priv fn Snow.read(mut out: Snow, table: map.hour.TableAt, snow: map.ground.Snow,
     let white = table.numbers(SHOWN_SNOW)?.of_rows(rows, 0, mut out.white)
     let brown = table.numbers(SHOWN_MUD)?.of_rows(rows, 0, mut out.brown)
     let laid = lay_snow(out.ids, white, brown, mut out.hour.provinces, mut out.known)
-    if laid.beyond is .Some(id) { fail map.hour.Withheld { why: "Snow/mud presentation: 1 refused weather province $id beyond the map's largest province ${snow.largest}" } }
     check_grid(snow)?
     out.summary.provinces = rows.len()
     out.summary.shown_snow = laid.snowed
@@ -108,19 +107,14 @@ priv struct LaidSnow {
     /// How many provinces show snow, and how many mud.
     snowed: u64
     muddy: u64
-    /// The lowest number that the map does not have.
-    beyond: Option<u64>
 }
 
 /// Puts snow and mud of each row at its province.
 priv fn lay_snow(ids: [u64], white: [i64], brown: [i64], mut provinces: Vec<u32>, mut known: Vec<bool>) -> LaidSnow {
-    let laid = LaidSnow { snowed: 0, muddy: 0, beyond: .None }
+    let laid = LaidSnow { snowed: 0, muddy: 0 }
     for at in 0..ids.len() {
         let id = ids[at]
-        if id >= provinces.len() {
-            laid.beyond = .Some(std.num.min(laid.beyond ?? id, id))
-            continue
-        }
+        if id >= provinces.len() { continue }
         provinces[id] = white[at].to_u32() | brown[at].to_u32() << 8
         known[id] = true
         if white[at] != 0 { laid.snowed += 1 }
