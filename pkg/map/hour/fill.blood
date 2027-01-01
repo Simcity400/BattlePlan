@@ -374,6 +374,7 @@ priv fn FillPlan.name_rows(mut plan: FillPlan, history: History, on: record.file
 priv fn FillPlan.name_items(mut plan: FillPlan, history: History, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
     let asked: Vec<LaneOfRun> = []
     for run in 0..on.runs.len() {
+        if history.runs[run].is_left_out { continue }
         for lane in 0..plan.lanes.len() {
             if plan.runs[run].0[plan.lanes[lane].table].source != .Held { continue }
             // Until a look is worked out the file is asked, not told that there is none.

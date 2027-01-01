@@ -53,6 +53,8 @@ struct RunHistory {
     place: Option<record.file.RunRef>
     /// Whether it is cut into chapters. The run of the first picture is one with all rows at first.
     is_planned: bool
+    /// Whether it is known only by its place: nobody was near it yet. To whoever asks for an hour of it it is unknown, and he reads it from the file.
+    is_left_out: bool = false
     /// Where its chapters are among those of the history, and where the next run's begin.
     chapters: (u64, u64)
     /// For each lane whether the run has no epoch of it at all: then nothing was recorded, and the file has nothing to say.
@@ -432,10 +434,14 @@ fn answering(eras: [record.held.Era], mark: Mark, hour: i32) -> Option<Mark> {
     .None
 }
 
-fn History.run_place(history: History, run: u32) -> Option<u64> { history.runs.find_index({ held => held.run == run }) }
+fn History.run_place(history: History, run: u32) -> Option<u64> { history.runs.find_index({ held => held.run == run && !held.is_left_out }) }
 
 /// The same for a run that it knows up to this hour. While a recording is written the file may have come further.
-fn History.run_reaching(history: History, at: record.file.RunHour) -> Option<u64> { history.runs.find_index({ held => held.run == at.run && at.hour <= held.through }) }
+fn History.run_reaching(history: History, at: record.file.RunHour) -> Option<u64> { history.runs.find_index({ held => held.run == at.run && at.hour <= held.through && !held.is_left_out }) }
+/// Whether there are runs that nobody has followed.
+pub fn History.leaves_some_out(history: History) -> bool { history.runs.any({ held => held.is_left_out }) }
+/// Whether the recording has this run and nobody has followed it, for the hand was in others.
+pub fn History.leaves_out(history: History, run: u32) -> bool { history.runs.any({ held => held.run == run && held.is_left_out }) }
 
 /// The chapter that holds an hour of a run, as far as the history knows that. For an hour before the run it is the first one.
 fn History.chapter_at(history: History, at: record.file.RunHour) -> Option<u64> {

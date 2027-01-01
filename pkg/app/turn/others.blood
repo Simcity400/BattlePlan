@@ -210,17 +210,17 @@ fn MapStill.other(still: MapStill, role: settings.campaigns.Role) -> Option<Othe
 }
 /// Somebody waits (`map.view.Held.leave`). One reader serves all campaigns, so whoever's step it is at ends.
 fn MapStill.leave_step(still: MapStill) {
-    if still.source is .Some(own) { own.held.leave() }
+    if still.source is .Some(own) { own.leave() }
     if still.others is .Some(all) { for one in all[..] { one.source.held.leave() } }
 }
 /// The same for the round itself, which wants to end for what has come: whatever step is under way gets on by a part first.
 fn MapStill.end_step_soon(still: MapStill) {
-    if still.source is .Some(own) { own.held.end_soon() }
+    if still.source is .Some(own) { own.end_soon() }
     if still.others is .Some(all) { for one in all[..] { one.source.held.end_soon() } }
 }
 /// The same for a step of a rest (`map.view.Held.gives_way`).
 fn MapStill.let_step_give_way(still: MapStill) {
-    if still.source is .Some(own) { own.held.gives_way() }
+    if still.source is .Some(own) { own.gives_way() }
     if still.others is .Some(all) { for one in all[..] { one.source.held.gives_way() } }
 }
 /// With what the map of a widget is drawn: of the shown campaign, or of its own.
@@ -460,7 +460,7 @@ priv fn App.newer_other(a: App, own: OtherHours, lets_go: bool) -> Option<NewerA
 /// Reads it, on the task that reads the steps of the shown campaign too.
 fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, inbox: Inbox) needs { record.file.Reading, map.world.Loading, std.tasks.Tasks, sys.process.Native } {
     let HoursDue { whose, step } = move due
-    let what = match step { .Newer(_) => "hours of another campaign: a newer save", .Hold(_) => "hours of another campaign: a step", .Unpack(_) => "hours of another campaign: nothing", .Part(_) => "a later part of the still map of another campaign", .Past(_) => "hours of another campaign: what the hours before tell" }
+    let what = match step { .Newer(_) => "hours of another campaign: a newer save", .Hold(_) => "hours of another campaign: a step", .Unpack(_) | .HoldNext(_) => "hours of another campaign: nothing", .Part(_) => "a later part of the still map of another campaign", .Past(_) => "hours of another campaign: what the hours before tell" }
     let from = inbox.marks.begin()
     defer inbox.marks.end(from, { => what.clone() })
     for own in others {
@@ -474,7 +474,7 @@ fn read_other_step(move due: HoursDue, others: [OtherStill], signs: MapSigns, in
                 let _ = signs.other_news.send((own.key.to_owned(), news))
             }
             // Nobody clicks into the map of a widget as into the one that fills the window: `App.unpacks_at` asks for the shown campaign alone.
-            .Unpack(_) => {}
+            .Unpack(_) | .HoldNext(_) => {}
             .Part(wanted) => read_own_part(wanted, own, signs)
             .Past(past) => {
                 let told = std.sync.Channel.unbounded<map.view.HeldPast>()
@@ -541,11 +541,11 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
         if !shown.is_put_off() { others[at].has_let_go = false } else if !others[at].has_let_go {
             others[at].has_let_go = true
             others[at].lacks_all = true
-            let gone = let_go_hours(mut others[at].hours)
-            while others[at].begun.try_recv() is .Ok(own) { gone.begun.push(own) }
-            Errands.throw_away(.Hours(gone))
+            Errands.throw_away(.Hours(let_go_hours(mut others[at].hours, others[at].begun)))
             a.clock.is_due = true
         }
+        // In another session its memory begins there.
+        if others[at].hours.held.is_left_behind() { Errands.throw_away(.Hours(let_go_hours(mut others[at].hours, others[at].begun))) }
     }
     while move signs.other_read.try_recv() is .Ok(read) {
         match move read {
@@ -706,7 +706,12 @@ fn Maps.other_wait(maps: Maps, now: f64) -> Option<f64> {
     for own in maps.others { if !own.is_out && own.again_from is .Some(from) { out = sooner(out, .Some((from - now).max(0.0))) } }
     out
 }
-fn let_go_hours(mut hours: StillHours) -> map.view.HeldBefore { hours.held.let_go(hours.hand.recording) }
+/// With what a step of them was at.
+fn let_go_hours(mut hours: StillHours, begun: std.sync.Channel<map.hour.StepBegun>) -> map.view.HeldBefore {
+    let gone = hours.held.let_go(hours.hand.recording)
+    gone.begun = begun_in(begun)
+    gone
+}
 fn Maps.note_other(mut maps: Maps, key: OtherKey, state: OtherState) {
     let (edition, tries) = (0u64, 0u32)
     for own in maps.others { if own.key == key {

@@ -31,6 +31,8 @@ pub struct Held {
     asked: Vec<map.layers.run.MapOptions>
     /// What is still to be read.
     left: Vec<HoldStep>
+    /// Whether it follows all sessions of the campaign, and not only the one in which somebody is.
+    follows_all: bool = false
     /// How often it was read ahead of the first picture (`map.hour.HOURS_BESIDE`), and the hour of that one.
     ahead: u64 = 0
     first_hour: i32
@@ -383,6 +385,10 @@ priv fn Held.takes_from(held: Held, plan: map.hour.FillPlan, near: map.hour.Piec
     let until = held.rests_until.load(.Acquire)
     if held.is_holding_deferred() && until != NO_HOUR { !plan.is_done() && plan.is_due_at_rest(near.asked, near.around, until.to_i32()) } else { plan.wants(near.asked, near.around) }
 }
+/// The session that is followed: of several the one in which somebody is. All of them where the whole campaign is held (`hold_all`).
+priv fn Held.session(held: Held, on: record.file.Recording) -> Option<u32> { if on.runs.len() > 1 && !held.follows_all && !held.holds_all.load(.Acquire) { .Some(held.asked_now().run) } else { .None } }
+/// Whether somebody has gone to a session that the memory leaves out. Then it lets go of the one before (`let_go`), and begins there as behind an opening.
+pub fn Held.is_left_behind(held: Held) -> bool { held.history.leaves_out(held.asked_now().run) }
 /// Whether whole-campaign column prefill is currently deferred.
 pub fn Held.is_holding_deferred(held: Held) -> bool { held.is_deferred.load(.Acquire) }
 priv fn Held.near_now(held: Held) -> map.hour.PieceNear {
@@ -590,7 +596,9 @@ pub fn Held.anew(held: Held, on: record.file.Recording, moment: map.hour.Moment,
     .Some(own)
 }
 /// Between two pictures. What is known of raids, straits and battles holds for the newer state too, and stays.
-pub fn Held.give_way(mut held: Held, move newer: Held) -> HeldBefore {
+pub fn Held.give_way(mut held: Held, move newer: Held) -> HeldBefore { HeldBefore.of(held.trade(newer)) }
+/// The same, and gives back what was there. No step of it is due any more until somebody says so (`waits_at`).
+pub fn Held.trade(mut held: Held, move newer: Held) -> Held {
     let own = move newer
     // Somebody may have asked for others meanwhile.
     if !held.asked.is_empty() { own.ask_for_all(held.asked, held.limits) }
@@ -599,8 +607,48 @@ pub fn Held.give_way(mut held: Held, move newer: Held) -> HeldBefore {
     own.refused = std.mem.replace(mut held.refused, [])
     own.refused_with = held.refused_with
     own.taken = held.taken + 1
-    HeldBefore { before: [], whole: [std.mem.replace(mut held, own)] }
+    // The hand of this one from now on: where it was when that one was left is in the other session, and before a picture says so again they would change places for ever.
+    own.asked_hour.store(held.asked_hour.load(.Acquire), .Release)
+    own.asked_heights.store(held.asked_heights.load(.Acquire), .Release)
+    let before = std.mem.replace(mut held, own)
+    before.defer_holding()
+    before.fill_at_rest(.None)
+    before
 }
+
+/// An empty memory for another session of the recording, with the same columns, which begins around this hour. The same steps fill it. Until it takes the place of this one (`trade`) nobody looks at it but whoever makes hours of it ahead.
+pub fn Held.for_session(held: Held, on: record.file.Recording, at: record.file.RunHour) -> Held {
+    let own = Held.begun(map.hour.History.before_first(on, held.far), at, held.heights_now(), held.limits)
+    own.ask_for_all(held.asked, held.limits)
+    own.ask_own(held.own)
+    own.history.recording = held.history.recording
+    own.holds_around = held.holds_around
+    // There is no picture beside which hours could be read ahead.
+    own.left = [.Runs, .Columns]
+    own
+}
+/// The same for all sessions of it.
+pub fn Held.for_all(held: Held, on: record.file.Recording, at: record.file.RunHour) -> Held {
+    let own = held.for_session(on, at)
+    own.follows_all = true
+    own
+}
+/// Whether it is to follow all sessions, and whether it does so far.
+pub fn Held.is_whole(held: Held) -> bool { held.follows_all }
+pub fn Held.leaves_some_out(held: Held) -> bool { held.history.leaves_some_out() }
+/// It is filled as at rest, around this hour and up to `until`.
+pub fn Held.waits_at(held: Held, at: record.file.RunHour, until: i32) {
+    held.asked_hour.store(packed(at), .Release)
+    held.defer_holding()
+    held.fill_at_rest(.Some(until))
+}
+/// Whether it is the memory of this session: it knows it, or it is still empty and waits there. Where the hand was last says nothing: one that was left has it in the other session.
+pub fn Held.is_of(held: Held, run: u32) -> bool { held.follows(run) || held.awaits_first_run() && held.asked_now().run == run }
+priv fn Held.awaits_first_run(held: Held) -> bool { held.left.contains(.Runs) }
+/// Whether it knows this session.
+pub fn Held.follows(held: Held, run: u32) -> bool { held.history.run_place(run) is .Some(_) }
+/// A whole memory that nobody needs any more.
+pub fn HeldBefore.of(move held: Held) -> HeldBefore { HeldBefore { before: [], whole: [held] } }
 
 /// Lets go of all hours at once, for somebody else needs the memory: between two pictures, and nothing is read for it. What is known of the past stays, and so does the picture that is there. `Held.anew` brings the hours around one again.
 pub fn Held.let_go(mut held: Held, on: record.file.Recording) -> HeldBefore {
@@ -671,7 +719,7 @@ priv fn Held.step_room(held: Held, on: record.file.Recording, step: HoldStep, fi
             let is_on_the_way = asked.run == held.first_run && (asked.hour.to_i64() - held.first_hour.to_i64()).abs() <= map.hour.HOURS_BESIDE[map.hour.HOURS_BESIDE.len() - 1].to_i64()
             if is_on_the_way && held.ahead < map.hour.HOURS_BESIDE.len() { BASE_ROOM + held.history.ahead_bytes(on, asked, held.direction, map.hour.HOURS_BESIDE[held.ahead]) } else { BASE_ROOM }
         }
-        .Runs => BASE_ROOM + held.history.follow_bytes(on)
+        .Runs => BASE_ROOM + held.history.follow_bytes(on, held.session(on))
         .Columns => {
             let open_room = if held.wants_open() { held.history.open_near_bytes(hand, held.open_limit) } else { 0 }
             if held.lacks_plan || held.plans.is_empty() {
@@ -757,7 +805,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mu
             // Each thread gets on by one part before a round or a picture ends it.
             let asked = std.sync.Atomic.new(0u64)
             let has_left = std.sync.Atomic.new(false)
-            let followed = held.history.follow_if(on, mut begun.runs, fits, { =>
+            let followed = held.history.follow_if(on, held.session(on), mut begun.runs, fits, { =>
                 if held.ends_here(asked.fetch_add(1, .Relaxed) >= std.tasks.Tasks.width()) { has_left.store(true, .Release) }
                 has_left.load(.Acquire)
             })
