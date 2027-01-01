@@ -68,7 +68,7 @@ priv fn Flag.flip(flag: Flag, mut s: settings.choices.Settings) {
 enum PickOf { Scheme, Motion, Transparency, ChartMotion, FrameRate, FontSize, InterfaceScale, Channel, Encoder, Samples, Texture, Align, Recorded, Widget(settings.widgets.Key) }
 /// What is asked before it is done.
 @derive(Eq)
-enum Question { Revert, ShowNoMods, ResetPages, ResetKeys(u64), DeleteTheme(str), ClearKeptMods }
+enum Question { Revert, ShowNoMods, ResetPages, ResetKeys(u64), DeleteTheme(str) }
 fn Question.words(question: Question) -> app.menus.Confirm {
     let (title, action): (str, str) = match question {
         .Revert => ("Revert To Your Game Settings?", "Revert")
@@ -76,7 +76,6 @@ fn Question.words(question: Question) -> app.menus.Confirm {
         .ResetPages => ("Reset every analytics page?", RESET_PAGES)
         .ResetKeys(count) => (if count == 1 { "Reset 1 changed key?" } else { "Reset all $count changed keys?" }, RESET_ALL_KEYS)
         .DeleteTheme(_) => ("Delete this theme?", "Delete")
-        .ClearKeptMods => ("Clear all kept mods and game maps? Maps of campaigns with a missing mod then no longer open, and after an update provinces may lie in the wrong places.", "Clear")
     }
     app.menus.Confirm { title, action }
 }
@@ -87,7 +86,6 @@ priv fn Question.wish(question: Question, state: settings.app.App) -> app.bars.W
         .ResetPages => app_wish(.Pages(.ResetPages))
         .ResetKeys(_) => app_wish(app.bars.with_settings(state, { mut next => next.keys = std.BTreeMap.new() }))
         .DeleteTheme(id) => app_wish(.Settings(state.settings().value().without_theme(id)))
-        .ClearKeptMods => .ClearKeptMods
     }
 }
 const RESET_PAGES: str = "Reset Pages"
@@ -154,12 +152,11 @@ priv const LAYERS: settings.app.Section = .Map(.Layers)
 priv const SOUND: settings.app.Section = .Map(.Sound)
 priv const MODS: settings.app.Section = .Map(.VisualMods)
 /// The rows by their names, with words that lead there as well.
-priv const LISTED: [(str, settings.app.Section, str, str); 56] = [
+priv const LISTED: [(str, settings.app.Section, str, str); 55] = [
     ("folders.game", .Folders, "Game Folder", "install steam executable flags art hoi4"),
     ("folders.user", .Folders, "Paradox User Folder", "documents mods dlc user data"),
     ("folders.detect", .Folders, DETECT_FOLDERS, "auto locate scan steam"),
     ("folders.recordings", .Folders, "Recordings Folder", "library replays campaigns"),
-    ("folders.kept", .Folders, KEPT_MODS, "copies map provinces missing mod disk space clear"),
     ("appearance.scheme", .Appearance, "Colour Scheme", "dark light system mode color"),
     ("appearance.themes", .Appearance, "Themes", "theme palette custom colours fonts corners glass backdrop opacity menus hovers popups dialogs transparency import export new"),
     ("appearance.motion", .Appearance, "Interface Motion", "animation reduced transitions"),
@@ -428,12 +425,7 @@ fn SettingsDialog.stamp(own: SettingsDialog, given: Given, at: settings.app.Sect
         }
         // The pill of a default is held while its menu is open.
         .Widgets => d.text(if own.overrides.key is .Some(key) { key.id() } else { "" })
-        .Folders => if given.kept_mods is .Some(kept) {
-            d.u64(kept.count + 1)
-            d.u64(kept.game_maps)
-            d.u64(kept.bytes)
-        }
-        .Labs => {}
+        .Folders | .Labs => {}
     }
     d.stamp()
 }

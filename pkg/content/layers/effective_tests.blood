@@ -101,16 +101,11 @@ test "redirecting an unchanged custom map keeps the province graph" {
         put("$map/default.map", index.replace("definition.csv", "renamed.csv"))?
         std.sys.Fs.rename("$map/definition.csv", "$map/renamed.csv")?
         for changed in [false, true] {
-            // With its copy still there: a renamed file is no reason to give the mod's pictures up for it.
-            if changed {
-                forget_copies(root)
-                put("$map/land.bmp", "changed bitmap")?
-            }
+            if changed { put("$map/land.bmp", "changed bitmap")? }
             let mount = mounted_again(root, identity, packed)?
             defer content.script.close_sample(move mount)
             mount.words = content.script.sample_words()
             let doubts = mount.layers().name_doubts()
-            assert !mount.layers.any({ layer => layer.is_kept })
             let graph = doubts.differs(["map/default.map", "map/definition.csv", "map/provinces.bmp"])
             if changed { assert graph is .Some(why) && why.contains("land.bmp") }
             else { assert graph is .None }

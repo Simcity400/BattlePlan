@@ -85,7 +85,6 @@ test "two recorded Workshop mods lose only the names whose winning file changed 
         content.layers.put("$last/localisation/english/replace/z_l_english.yml", "\u{feff}l_english:\n TOP_NAME: \"Final title\"\n")?
         let (identity, packed) = content.layers.remembered_in(root)?
         identity.loaded.order.mods = ["111", "222"]
-        content.layers.forget_copies(root)
         // The first change predates even the first playback.
         for state in ["changed", "same", "missing", "last missing"] {
             if state == "changed" { content.layers.put(path, "\u{feff}l_english:\n NEW: \"New key\"\n TOP_NAME: \"Updated title\"\n")? }

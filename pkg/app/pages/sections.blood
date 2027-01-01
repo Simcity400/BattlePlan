@@ -2,8 +2,6 @@
 namespace app.pages
 
 const DETECT_FOLDERS: str = "Detect Folders"
-const KEPT_MODS: str = "Kept Mods"
-priv const KEPT_MODS_NOTE: str = "Files from the mods used by your campaigns and map, and the game's own map. Older campaigns can use these copies after an update or without the mod."
 const TRANSPARENCY: str = "Transparency"
 const SMOOTH_NUMBERS: str = "Smooth Number Transitions"
 const FONT_SIZE: str = "Font Size"
@@ -77,22 +75,7 @@ fn SettingsDialog.folders(mut own: SettingsDialog, mut m: app.menus.Menu, given:
         own.folder_row(mut m, given, .User, false)
     }
     m.space(m.kit.c.settings_block_gap)
-    section(mut m, "Recordings", "", { mut m =>
-        own.folder_row(mut m, given, .Recordings, true)
-        own.line(mut m, "folders.kept", false, KEPT_MODS, .Some(KEPT_MODS_NOTE)) { mut own, mut m =>
-            let .Some(kept) = given.kept_mods else { return }
-            quiet_text(mut m, kept_words(kept))
-            if kept.count + kept.game_maps > 0 { own.button(mut m, "kept", "Clear", .Secondary, .None, .Ask(.ClearKeptMods)) }
-        }
-    })
-}
-/// `2 Mods, 1 Game Map · 41 MB`.
-fn kept_words(kept: content.layers.KeptMods) -> str {
-    let parts: Vec<str> = []
-    if kept.count > 0 { parts.push(value.format.counted(kept.count.to_i64(), "Mod", "Mods")) }
-    if kept.game_maps > 0 { parts.push(value.format.counted(kept.game_maps.to_i64(), "Game Map", "Game Maps")) }
-    if parts.is_empty() { return "None" }
-    "${std.text.join(parts, ", ")} · ${value.format.counted(((kept.bytes + 999_999) / 1_000_000).to_i64(), "MB", "MB")}"
+    section(mut m, "Recordings", "", { mut m => own.folder_row(mut m, given, .Recordings, true) })
 }
 /// What was typed for a folder, unless it is the same as before.
 fn typed_folder(folder: app.bars.FolderWish, text: str, state: settings.app.App) -> Option<settings.app.AppEvent> {

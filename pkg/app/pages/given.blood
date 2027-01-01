@@ -16,7 +16,7 @@ pub struct Encoders { pub media_foundation: Option<str> = .None, pub ffmpeg: Opt
 /// `version`: that of the app, as it is printed. `kinds`: the views that there are, for the words of the widgets that differ from a default. `is_welcome`: `plate_of` says
 /// `.Welcome`. `brand`: the app's own picture, for that page. `game`: the game's own settings. `mods` and `mod_notes`: the installed mods, and what the map says of those it doesn't show. `countries`: those of the campaign that is shown, while
 /// `is_countries_pending` still being read, and `countries_failed` why they can't be. `encoders`: nothing until they were tried. `report`: the support report, asked for with `OwnPages.wants_report`. `samples`: how many samples the
-/// card can smooth edges with, nothing while nobody knows. `kept_mods`: nothing until they were counted. `fonts`: the families of this
+/// card can smooth edges with, nothing while nobody knows. `fonts`: the families of this
 /// computer, empty until they are listed (`glyph.Text.installed_families`). `uses` and `inspected`: the answers to `OwnPages.usage_ask` and `inspect_ask`. `aircraft`: nothing unless
 /// the map on the page can fly.
 pub struct Given {
@@ -36,7 +36,6 @@ pub struct Given {
     pub encoders: Option<view Encoders> = .None
     pub report: Option<view str> = .None
     pub samples: Option<view Vec<u32>> = .None
-    pub kept_mods: Option<content.layers.KeptMods> = .None
     pub fonts: [glyph.InstalledFamily]
     pub aircraft: Option<view AircraftList> = .None
     pub uses: [Use]

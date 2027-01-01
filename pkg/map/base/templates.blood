@@ -40,7 +40,7 @@ pub fn type_icon(unit_name: str, custom_icon: i32, nato_counters: bool, declared
 pub fn no_intel_icon(nato_counters: bool) -> TypeIcon { TypeIcon { sprite: NO_INTEL_SPRITE, frame: if nato_counters { NATO_FRAME } else { PICTORIAL_FRAME } } }
 
 /// Where a picture's frames lie in the sheet. A file says how many there are, so none of them is written down.
-@derive(Copy, Eq, content.kept.Keep)
+@derive(Copy, Eq)
 struct TypeCells {
     /// The number of its first frame among all of them.
     first: u32
@@ -51,7 +51,7 @@ struct TypeCells {
 }
 
 /// Where every frame lies in the sheet. The sheet itself is a picture of four bytes a pixel.
-@derive(Eq, content.kept.Keep)
+@derive(Eq)
 pub struct TypeAtlas {
     pub size: [u32; 2]
     /// By their first numbers, and how many numbers there are.
@@ -64,7 +64,7 @@ pub struct TypeAtlas {
     uncertain: bool
 }
 
-@derive(Copy, Eq, content.kept.Keep)
+@derive(Copy, Eq)
 pub struct TypeSheet {
     pub first: u32
     pub frames: u32
@@ -73,7 +73,7 @@ pub struct TypeSheet {
 }
 
 /// The sheet, its picture, and what could not be drawn.
-@derive(Eq, content.kept.Keep)
+@derive(Eq)
 pub struct TypeAtlasRead {
     pub atlas: TypeAtlas
     pub picture: content.image.Rgba

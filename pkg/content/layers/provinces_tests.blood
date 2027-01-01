@@ -1,0 +1,67 @@
+namespace content.layers
+
+priv fn with_second_mod(root: str, files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let own = "$root/steamapps/workshop/content/394360/222"
+    let _ = try std.sys.Fs.remove_tree(own)
+    put("$own/descriptor.mod", "name=\"Second\"\nremote_file_id=\"222\"\n")?
+    for (path, text) in files { put("$own/$path", text)? }
+    put("$root/player/mod/second.mod", "name=\"Second\"\npath=\"$own\"\nremote_file_id=\"222\"\n")?
+    put("$root/player/dlc_load.json", "{\"enabled_mods\":[\"mod/mine.mod\",\"mod/second.mod\"],\"disabled_dlcs\":[]}")?
+}
+
+/// What the map is told of the provinces.
+priv fn provinces_told(root: str, identity: Identity, bytes: Vec<u8>) -> str needs { content.Reading } fails { content.Failure } {
+    let mount = mounted_again(root, identity, bytes)?
+    mount.words = content.script.sample_words()
+    let told = mount.layers().recorded_only().moved_provinces() ?? "as then"
+    let unknown = mount.unknown_provinces()
+    content.script.close_sample(move mount)
+    if unknown is .Some(line) { "$told, unknown: $line" } else { told }
+}
+test "the map says which mod has another picture of the provinces since, or that nobody can say" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-moved")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let (own, game) = ("$root/steamapps/workshop/content/394360/111", "$root/steamapps/common/Game")
+        installation(root)?
+        put("$game/map/provinces.bmp", "G")?
+        put("$own/map/definition.csv", "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;forest;1\n")?
+        put("$own/map/provinces.bmp", "X")?
+        put("$own/events/a.txt", "a = 1")?
+        let (identity, bytes) = remembered_in(root)?
+        assert provinces_told(root, identity, bytes)? == "as then"
+        put("$own/events/a.txt", "a = 2")?
+        assert provinces_told(root, identity, bytes)? == "as then"
+        // The game's picture lies beneath the mod's, and nobody sees it.
+        put("$game/map/provinces.bmp", "H")?
+        assert provinces_told(root, identity, bytes)? == "as then"
+        put("$own/map/definition.csv", "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;hills;1\n")?
+        assert provinces_told(root, identity, bytes)?.contains("nobody can say")
+        put("$own/map/provinces.bmp", "Y")?
+        assert provinces_told(root, identity, bytes)?.contains("has changed its map since")
+        // Nobody noted down what the mod said then.
+        for file in std.sys.Fs.list("$root/cache")? { if file.name.starts_with("name-sources-") { std.sys.Fs.remove("$root/cache/${file.name}")? } }
+        let unseen = provinces_told(root, identity, bytes)?
+        assert !unseen.contains("has changed its map since") && unseen.contains("nobody can say")
+    }
+}
+test "of a picture of the provinces that one mod names and another one brings the map tells who brings it, and it tells of the game's own too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-moved-two")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let game = "$root/steamapps/common/Game"
+        installation(root)?
+        put("$game/map/provinces.bmp", "G")?
+        let (plain, packed) = remembered_in(root)?
+        put("$game/map/provinces.bmp", "H")?
+        let told = provinces_told(root, plain, packed)?
+        assert told.starts_with("The game's own map")
+        put("$root/steamapps/workshop/content/394360/111/map/default.map", "definitions=\"definition.csv\" provinces=\"land.bmp\" terrain=\"terrain.bmp\" rivers=\"rivers.bmp\" heightmap=\"heightmap.bmp\" tree_definition=\"trees.bmp\"")?
+        with_second_mod(root, [("map/land.bmp", "X")])?
+        let (identity, bytes) = remembered_in(root)?
+        with_second_mod(root, [("map/land.bmp", "Y")])?
+        assert provinces_told(root, identity, bytes)?.starts_with("The mod Second has changed its map since")
+    }
+}

@@ -753,8 +753,8 @@ fn files_of(on: record.file.Recording) -> [u8; 32] needs { content.Reading, reco
         }
     }
 }
-priv const NO_PACK: str = "The recording holds none of the game\u{2019}s files"
-priv const UNREADABLE_PACK: str = "The recording\u{2019}s copy of the game\u{2019}s files can\u{2019}t be read"
+priv const NO_PACK: str = "The recording has no list of game files"
+priv const UNREADABLE_PACK: str = "The recording\u{2019}s list of game files can\u{2019}t be read"
 priv fn held_words(held: content.layers.Pack) -> StillWords {
     let bytes = match held.executable { .Ok(own) => own.view_of(), .Err(why) => return StillWords.without(why) }
     let tables = exe.tables.Tables.from_recorded(bytes) catch { exe.Invalid { why } => return StillWords.without("the recorded tables cannot be read: $why") }

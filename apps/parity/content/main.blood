@@ -269,7 +269,6 @@ priv fn carried(args: Vec<str>) -> content.layers.Mount needs { content.Reading 
 
 /// What decoding a kept file and writing it again gives.
 priv fn again(name: str, bytes: [u8]) -> str needs { std.tasks.Tasks } {
-    if name.starts_with("shader-") { return written<content.gui.pdxshader.program.Program>(bytes) }
     let what = name.split("-")[0]
     match what {
         "names" => written<content.names.key_name_products.KeyNameProducts>(bytes)

@@ -120,14 +120,8 @@ fn recorded_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading } fails
     let _ = mount.close()
     (identity, written?)
 }
-/// An older recording with only the index of names, after the saved copies were cleared.
+/// The same, and what the recorder keeps of the names once it has answered.
 fn remembered_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading, lua.Native } fails { content.Failure } {
-    let recorded = copied_in(root)?
-    forget_copies(root)
-    recorded
-}
-/// What the recorder keeps of both the names and their files.
-fn copied_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading, lua.Native } fails { content.Failure } {
     let (mount, _) = gather(options_of(root))?
     mount.remember_names("english", Stop.new())
     let _ = mount.close()
@@ -448,7 +442,6 @@ test "a mod that is gone takes only what is known to have been its own, and ever
             put("$game/history/countries/GER.txt", "capital = 1")?
             put("$mod_folder/common/defines/mod.lua", "NDefines.NGame.OTHER = 3\nNDefines.NGame.NEW = 4")?
             let (identity, bytes) = if known is .Names | .OldNames { remembered_in(root)? } else { recorded_in(root)? }
-            forget_copies(root)
             std.sys.Fs.remove("$root/player/mod/mine.mod")?
             std.sys.Fs.remove_tree(mod_folder)?
             let pack = Pack.open(.Held(bytes.clone()), bytes.len())?

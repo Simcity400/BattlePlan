@@ -114,9 +114,9 @@ priv fn fifth_of(folder: str, definitions: str) -> (content.map.ProvinceDefiniti
     for id in 0..coasts.len() { assert coasts[id] == (ways.terrain(id.to_u32()) is .Some(ground) && ground.flags & 8 != 0) }
     (own, ways.terrain(5))
 }
-test "a missing mod keeps its terrain and provinces until the copy is cleared, then no way is measured on the map from beneath" {
+test "of a mod that is gone the picture of the terrain is drawn from beneath, but no way is measured on it, and its provinces are nobody else's" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
-        for (changed, is_cleared) in [("terrain.bmp", false), ("terrain.bmp", true), ("provinces.bmp", false), ("provinces.bmp", true)] {
+        for changed in ["terrain.bmp", "provinces.bmp"] {
             let folder = std.r#test.TempDir.with_prefix("battleplan-map-gone")?
             defer std.r#test.TempDir.close_quiet(move folder)
             let root = folder.path().replace("\\", "/")
@@ -128,11 +128,9 @@ test "a missing mod keeps its terrain and provinces until the copy is cleared, t
             let picture = if changed == "terrain.bmp" { made_picture(8, 16, 8, { _, _ => [1, 0, 0] }) } else { made_picture(24, 16, 8, { x, y => [made_province(y, x) * 10, 100, made_province(y, x)] }) }
             std.sys.Fs.make_dir_all("$own/map")?
             std.sys.Fs.write("$own/map/$changed", picture)?
-            let (identity, packed) = content.layers.copied_in(root)?
+            let (identity, packed) = content.layers.remembered_in(root)?
             let ways: Vec<Result<content.map.movement.MovementGround, content.Failure>> = []
-            if is_cleared { assert content.layers.forget_kept_mods(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }).count == 0 }
             let (drawn, shapes): (Vec<Option<Vec<u8>>>, Vec<str>) = ([], [])
-            let provinces: Vec<Option<Vec<u8>>> = []
             for is_gone in [false, true] {
                 if is_gone {
                     std.sys.Fs.remove("$root/player/mod/mine.mod")?
@@ -145,19 +143,10 @@ test "a missing mod keeps its terrain and provinces until the copy is cleared, t
                 drawn.push(match (try looks.read("map/terrain.bmp")) { .Ok(bytes) => .Some(bytes.to_vec()), .Err(_) => .None })
                 shapes.push(failed(try load_definitions(facts)))
                 shapes.push(failed(try looks.read("map/provinces.bmp")))
-                provinces.push((try facts.read("map/provinces.bmp")).ok())
                 ways.push(try content.map.movement.MovementGround.read(facts, content.map.terrain.read_definitions(facts)?))
             }
             assert ways[0].is_ok() && shapes[1] == ""
-            if changed == "terrain.bmp" && !is_cleared {
-                assert drawn == [.Some(picture.clone()), .Some(picture)] && shapes[2] == "" && shapes[3] == "" && ways[1].is_ok()
-                continue
-            }
             assert drawn[1] == .Some(std.sys.Fs.read("$game/map/terrain.bmp")?)
-            if changed == "provinces.bmp" && !is_cleared {
-                assert provinces == [.Some(picture.clone()), .Some(picture)] && shapes[2] == "" && shapes[3] == "" && ways[1].is_ok()
-                continue
-            }
             // Whoever measures a way names the mod.
             assert ways[1] is .Err(failure) && failure.why.contains("111") && failure.why.contains("map/$changed")
             if changed == "terrain.bmp" { assert drawn[0] == .Some(picture) && shapes[3] == "" } else { assert shapes[3].contains("111") }

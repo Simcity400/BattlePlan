@@ -1,13 +1,13 @@
-/// What a release writes into BattlePlan's programs, and what the desktop clears away behind the Rust app.
+/// What a release writes into BattlePlan's programs, and what the desktop clears away after an update.
 namespace shipped
 
-/// Removes the Rust app's recording and game caches (decisions 7 and 297). Only the original names and cache headers qualify.
+/// Removes obsolete game and mod files and the Rust app's recording and game caches (decisions 7 and 297).
 /// library-index.json and shader-cache/v1 or v2 live in cache, scene-pipeline-cache.bin under data. An agent keeps all three in agent/cache.
 /// In their viewer folders and in recorder: form-cache, map-cache/executable, recorded and installed stack entries and empty lock slots.
 ///
 /// On Windows `cache` and `data` are the same folder; on Linux `agent/cache` and `recorder` lie under `data` (`app-agent/src/sessions.rs:25`,
-/// `replay-settings/src/recorder_settings.rs:115`). Every number in a name must be canonical as Rust writes it (`01` is refused). A folder that
-/// holds a recording (`*.battleplan`), a link, or any name not on the allowlist stays whole and is logged in `left`; skipped links are logged too.
+/// `replay-settings/src/recorder_settings.rs:115`). Every number in a name must be canonical as Rust writes it (`01` is refused). A folder
+/// of Rust cache files holding a recording, a link, or an unexpected name stays whole. Obsolete game files are removed individually.
 ///
 /// The standalone probe acquires the same exclusive instance.lock that the desktop holds for its lifetime.
 /// Both skip `agent/cache` while any agent session lock is held, and
@@ -170,7 +170,16 @@ priv fn clear_app(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs
 
 priv fn clear_content(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
     log_links(chain, mut left)
-    clear_content_files(chain, mut left, stopping)
+    if enter(chain, ["kept-mods"], mut left) is .Some(old) {
+        clear_matching(old, { name => is_copy_name(destination(name)) }, mut left, stopping)
+        if stopping() { return }
+        remove_empty_checked(old, mut left)
+    }
+    if enter(chain, ["map"], mut left) is .Some(pieces) {
+        clear_matching(pieces, { name => is_old_picture(destination(name)) }, mut left, stopping)
+        if stopping() { return }
+    }
+    clear_matching(chain, { name => is_old_hashes(name) || is_old_localisation(name) }, mut left, stopping)
     if stopping() { return }
     if enter(chain, ["fact-chunks"], mut left) is .Some(chunks) { clear_named_dir(chunks, { name => is_fact_chunk(name) }, mut left, stopping) }
     if stopping() { return }
@@ -197,14 +206,17 @@ priv fn clear_content(chain: [Step], mut left: Vec<str>, stopping: () -> bool) n
     remove_empty_checked(map, mut left)
 }
 
-priv fn clear_content_files(chain: [Step], mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
+priv fn clear_matching(chain: [Step], is_ours: (str) -> bool, mut left: Vec<str>, stopping: () -> bool) needs { std.sys.Fs, std.os.Libc, sys.files.Native } {
     let folder = leaf_path(chain)
     for entry in listed(chain, mut left) {
         if stopping() { return }
-        if !(entry.kind is .File) { continue }
-        if !is_old_hashes(entry.name) && !is_old_localisation(entry.name) { continue }
+        if !is_ours(entry.name) { continue }
         let path = at(folder, entry.name)
-        if plain_id(path) is .Some(id) { let _ = remove_checked(chain, path, .Some(id), mut left) }
+        if entry.kind is .File && plain_id(path) is .Some(id) {
+            let _ = remove_checked(chain, path, .Some(id), mut left)
+        } else {
+            left.push(path)
+        }
     }
 }
 
@@ -651,6 +663,37 @@ priv fn remove_empty_checked(chain: [Step], mut left: Vec<str>) needs { std.sys.
         if !names.is_empty() { return }
     }
     let _ = unlink_child(parent, child.path[parent.path.len() + 1..].clone(), child.id, true, mut left)
+}
+
+/// An interrupted atomic write can leave a staging file beside its destination.
+priv fn destination(name: str) -> str {
+    if !name.starts_with(".") { return name.clone() }
+    let parts = name[1..].split(".blood-tmp-")
+    if parts.len() == 2 && is_dash_pair(parts[1]) { parts[0].clone() } else { "" }
+}
+/// The icon sheet and shader source were stored as ordinary map pieces alongside parsed data.
+priv fn is_old_picture(name: str) -> bool {
+    if !name.ends_with(".bin") { return false }
+    let stem = name[..name.len() - 4]
+    let .Ok(at) = try std.text.rfind(stem, "-") else { return false }
+    if !is_hex(stem[at + 1..], 16) { return false }
+    let piece = stem[..at]
+    let key = if piece.ends_with("-drawn") { piece[..piece.len() - 6] } else { piece }
+    if key == "land-counters-art" { return true }
+    key.starts_with("shader-") && std.bytes.of_str(key[7..]).all({ byte =>
+        byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte is '.' | '_' | '~'
+    })
+}
+priv fn is_copy_name(name: str) -> bool {
+    if name == "files.lock" { return true }
+    let parts = name.split(".")
+    if parts.len() == 2 && parts[1] == "bpfiles" {
+        let ids = parts[0].split("-")
+        return ids.len() == 2 && is_hex(ids[0], 64) && is_hex(ids[1], 16)
+    }
+    if parts.len() == 2 && (parts[1] == "game" || parts[1] == "bpdata") { return is_hex(parts[0], 64) }
+    if parts.len() != 2 && !(parts.len() == 3 && parts[2] == "seal") { return false }
+    parts[1] == "zip" && (is_hex(parts[0], 64) || parts[0].starts_with("game-") && is_hex(parts[0][5..], 64))
 }
 
 priv fn is_stage(name: str) -> bool {

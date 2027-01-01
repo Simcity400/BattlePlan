@@ -53,6 +53,50 @@ priv fn lay(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write(path, bytes)?
 }
 
+test "the next start clears both generations of mod and game files and retries a folder it could not clear" {
+    provide { std.sys.Host, std.os.Libc, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-old-content")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let folders = sys.process.Folders.under("$root/config", "$root/local")
+        let cache = folders.cache()?.replace("\\", "/")
+        let data = folders.data()?.replace("\\", "/")
+        let hash = "$HEX32$HEX32"
+        let old = "$cache/viewer/kept-mods"
+        for name in ["$hash.zip", "$hash.zip.seal", "game-$hash.zip", "game-$hash.zip.seal", "$hash.game",
+            "files.lock", "$hash-0123456789abcdef.bpfiles", "$hash.bpdata", ".$hash.bpdata.blood-tmp-13-2"] {
+            lay("$old/$name")?
+        }
+        lay("$data/recorder/kept-mods/$hash.zip")?
+        lay("$data/agent/cache/viewer/kept-mods/$hash.bpdata")?
+        lay("$cache/viewer/$hash.zip")?
+        let pieces = "$cache/viewer/map"
+        let tag = "0123456789abcdef"
+        let retired = ["land-counters-art-$tag.bin", "land-counters-art-drawn-$tag.bin", "shader-gfx~fx~a_1.shader-$tag.bin",
+            "shader-a-drawn-$tag.bin", ".shader-a-$tag.bin.blood-tmp-75-0"]
+        let current = ["names-$tag.bin", "shader-a-personal-$tag.bin", "land-counters-art-notes.bin"]
+        for name in retired { lay("$pieces/$name")? }
+        for name in current { lay("$pieces/$name")? }
+        lay("$old/personal.zip")?
+        assert clear_old_files(released(), folders).is_empty()
+        assert std.sys.Fs.exists("$old/personal.zip")?
+        assert std.sys.Fs.list(old)?.len() == 1
+        for name in retired { assert !std.sys.Fs.exists("$pieces/$name")? }
+        for name in current { assert std.sys.Fs.exists("$pieces/$name")? }
+        assert !std.sys.Fs.exists("$data/recorder/kept-mods")? && !std.sys.Fs.exists("$data/agent/cache/viewer/kept-mods")?
+        std.sys.Fs.remove("$old/personal.zip")?
+        lay("$old/$hash.game")?
+        let skipped: Vec<str> = []
+        let .Some(held) = acquire_instance_lock(folders, mut skipped) else { assert false; return }
+        let blocked = clear_old_files(released(), folders)
+        std.sys.Fs.close_quiet(move held)
+        assert !blocked.is_empty() && std.sys.Fs.exists("$old/$hash.game")?
+        assert clear_old_files(released(), folders).is_empty()
+        assert !std.sys.Fs.exists(old)? && std.sys.Fs.exists("$cache/viewer/$hash.zip")?
+        assert clear_old_files(released(), folders).is_empty()
+    }
+}
+
 test "a folder with a recording or any unexpected name stays whole and is logged" {
     provide { std.sys.Host, std.os.Libc, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-veto")?
@@ -334,8 +378,14 @@ test "nothing behind a link is taken away and skipped links are logged" {
         std.sys.Fs.symlink("$root/other", "$cache/viewer")?
         std.sys.Fs.symlink("$root/other", "$cache/agent")?
         std.sys.Fs.symlink("$root/other/library-index.json", "$cache/library-index.json")?
+        let data = folders.data()?
+        lay("$root/elsewhere/$HEX32$HEX32.zip")?
+        std.sys.Fs.make_dir_all("$data/recorder")?
+        std.sys.Fs.symlink("$root/elsewhere", "$data/recorder/kept-mods")?
         let left = clear_old_files(released(), folders)
-        assert left.len() >= 3
+        assert left.any({ path => path == "$data/recorder/kept-mods" })
+        assert std.sys.Fs.exists("$root/elsewhere/$HEX32$HEX32.zip")?
+        assert left.len() >= 4
         for name in ["$FORM/$HEX32.rows", "$STACK/recorded/provinces/0.bin", "library-index.json"] { assert std.sys.Fs.exists("$root/other/$name")? }
         assert std.sys.Fs.exists("$cache/library-index.json")?
     }

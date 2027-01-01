@@ -3,7 +3,7 @@
 namespace map.counters.land
 
 /// A picture that a name may stand for, and into how many frames its file is cut.
-@derive(Eq, content.kept.Keep)
+@derive(Eq)
 struct PictureRef { path: str, frames: u32, name: Vec<u8> }
 
 /// What was found for a name, and whether a counter has looked for it in vain.
@@ -86,24 +86,6 @@ pub fn AuthoredPictures.of(layers: content.layers.Layers, names: content.script.
         }
     }
     AuthoredPictures { characters, coverage }
-}
-/// Resolved leader portrait tables and notes kept across openings.
-@derive(Eq, content.kept.Keep)
-struct PortraitsGround {
-    tokens: Vec<PictureRef>
-    aliases: Map<str, Vec<u32>>
-    refused: std.BTreeSet<str>
-    notes: Vec<str>
-}
-fn PortraitsGround.of(authored: AuthoredPictures, sprites: content.graphics.gfx.SpriteSet) -> PortraitsGround {
-    let notes: Vec<str> = []
-    let out = Portraits.of(authored, sprites, mut notes)
-    PortraitsGround { tokens: out.tokens, aliases: out.aliases, refused: out.refused, notes }
-}
-fn Portraits.from_ground(move ground: PortraitsGround, mut notes: Vec<str>) -> Portraits {
-    let PortraitsGround { tokens, aliases, refused, notes: kept_notes } = move ground
-    for line in kept_notes { notes.push(line.clone()) }
-    Portraits { shelf: map.gui.sprites.Shelf.new("HQ portrait"), tokens, aliases, refused, known: Map.new(), version: 0 }
 }
 fn Portraits.of(authored: AuthoredPictures, sprites: content.graphics.gfx.SpriteSet, mut notes: Vec<str>) -> Portraits {
     let out = Portraits { shelf: map.gui.sprites.Shelf.new("HQ portrait"), tokens: [], aliases: Map.new(), refused: std.BTreeSet.new(), known: Map.new(), version: 0 }
