@@ -180,7 +180,7 @@ fn AmbientClock.turn(mut clock: AmbientClock, now: f64, holds: bool) -> f32 {
 /// game opens it, over the capital of the country that looks: that is read with the first hour, beside the pictures (`opening_at`), because `open` reads nothing. `format`: that of the picture which it draws into. `capture`: whether the recording holds everything or only what the map
 /// needs.
 @derive(Copy)
-pub struct MapBegins { pub kept: view settings.map.Kept, pub opening: settings.map.Place, pub format: wgpu.TextureFormat, pub capture: record.file.CaptureMode, pub partial: Option<view str> = .None }
+pub struct MapBegins { pub kept: view settings.map.Kept, pub opening: settings.map.Place, pub format: wgpu.TextureFormat, pub capture: record.file.CaptureMode, pub partial: Option<view str> = .None, pub check: map.layers.run.LayerCheck = .Nothing }
 
 /// Opens it with the passes of the parts that its first picture needs (`map.view.PassSet.open`) and, if the recording was opened with it, with the hour that was read then (one, or none).
 ///
@@ -201,6 +201,7 @@ pub fn LiveMap.open(card: wgpu.Card, given: map.view.MapGiven, source: map.view.
     let view_ = map.view.View.open(card, given, source.held.history, eye.map[0], shape, begins.format, move passes)?
     // The app does, between two of its rounds (`LiveMap.options`).
     view_.asks_held = true
+    view_.check_layers(begins.check)
     for hour in move first {
         let own = move hour
         if given.state is .Some(shelf) { own.lay_in(source.on, shelf) }

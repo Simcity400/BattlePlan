@@ -98,6 +98,88 @@ test "how much room the armies of a group take on its front" {
     assert (try more_units(plan)) is .Err(_)
 }
 
+/// Which armies are laid out. Province n lies at n * 10, and the picture shows 1,000 to 1,200 of a map 5,000 wide. The headquarters 27 stands in province 110, 28 in 20 and 29 in 210, and nobody knows another one's.
+priv fn laid_out(rows: PlanRows, groups: [u64]) -> Vec<u64> {
+    rows.armies_near(groups, 5_000.0f32, { province => if province == 0 { .None } else { .Some([province.to_f32() * 10.0f32, 0.0f32, province.to_f32() * 10.0f32 + 4.0f32, 4.0f32]) } }, { handle =>
+        let ends: [Option<i64>; 2] = [.None, .None]
+        if rows.group(handle) is .Some(group) { ends[0] = match group.hq_provider { 27 => .Some(110i64), 28 => .Some(20), 29 => .Some(210), _ => .None } }
+        ends
+    }, { box => box[0] <= 1_200.0f32 && box[2] >= 1_000.0f32 })
+}
+priv fn near(rows: PlanRows) -> bool { laid_out(rows, [GROUP]) == [GROUP] }
+priv fn group_row(handle: u64, parent: u64, hq_provider: u64) -> record.tables.domains.land.OrdersGroupRow {
+    record.tables.domains.land.OrdersGroupRow { handle, country: 1, is_army_group: 0, motorization_level: 0, theatre: 0, theatre_ordinal: .None, theater_group: 0, parent, leader: 3, hq_provider, name: .NotRecorded }
+}
+
+test "an army is laid out where something of it may lie in the picture, and always where its provinces don't say where that is" {
+    let rows = linked([(1, [], []), (2, [], [])])
+    // Nobody knows where it is.
+    assert near(rows)
+    rows.orders[0].path.append_copy([20u32, 30])
+    assert !near(rows)
+    // Nearer than its arrows may reach, and then the picture lies between two of its provinces.
+    rows.orders[1].path.push(89)
+    assert near(rows)
+    rows.orders[1].path = [20u32]
+    assert !near(rows)
+    rows.orders[1].path = [220u32]
+    assert near(rows)
+    rows.orders[1].path = [20u32]
+    // A front that isn't recorded, and one that reaches into the picture.
+    rows.plans[1].front_valid = 1
+    assert near(rows)
+    rows.fronts.push(record.tables.domains.land.FrontRow { front: 3, section_ids: [], section_ends: [], province_pairs: [20, 21] })
+    assert !near(rows)
+    rows.fronts[0].province_pairs.push(105)
+    assert near(rows)
+    rows.fronts[0].province_pairs = [20u32, 21]
+    // Who sails goes another way than from province to province.
+    for order_type in [TYPE_INVASION, TYPE_PARADROP] {
+        rows.orders[1].order_type = order_type
+        assert near(rows)
+    }
+    rows.orders[1].order_type = TYPE_MOVE
+    rows.orders[1].target_states.push(5)
+    assert near(rows)
+    rows.orders[1].target_states.clear()
+    assert !near(rows)
+    // The general stands in the picture, his army doesn't: the line between the two crosses it.
+    rows.groups.push(group_row(GROUP, 0, 27))
+    assert near(rows)
+    rows.groups[0].hq_provider = 28
+    assert !near(rows)
+    // Over the map's seam the box goes the long way round.
+    rows.orders[1].path = [480u32]
+    assert near(rows)
+}
+
+test "a general's line to the front of the group above him is laid out with both of its ends, and no army that is left out counts as refused" {
+    let child = GROUP + 1
+    // The group above holds a line far in the east, and the general below leads a part of it from the west: neither lies in the picture, and the line between them goes across.
+    let rows = linked([(1, [], [])])
+    rows.orders[0].path.append_copy([210u32, 215])
+    rows.groups.append_cloned([group_row(GROUP, 0, 0), group_row(child, GROUP, 28)])
+    assert laid_out(rows, [GROUP, child]).is_empty()
+    rows.plans[0].assigned_divisions.push(28)
+    assert laid_out(rows, [GROUP, child]) == [GROUP, child]
+    assert laid_out(rows, [child, GROUP]) == [child, GROUP]
+    // Both on one side of the picture: nothing of it can be seen.
+    rows.groups[1].hq_provider = 29
+    rows.plans[0].assigned_divisions = [29u64]
+    assert laid_out(rows, [GROUP, child]).is_empty()
+    // The general stands in the picture: the line that he leads to has to be there, or his own would end elsewhere.
+    rows.groups[1].hq_provider = 27
+    assert laid_out(rows, [GROUP, child]) == [child]
+    rows.plans[0].assigned_divisions = [27u64]
+    assert laid_out(rows, [GROUP, child]) == [GROUP, child]
+    // The group above sails, so nobody knows where the line ends.
+    rows.groups[1].hq_provider = 29
+    rows.plans[0].assigned_divisions = [29u64]
+    rows.orders[0].order_type = TYPE_INVASION
+    assert laid_out(rows, [GROUP, child]) == [GROUP, child]
+    assert rows.orders_of([GROUP, child]) == 1 && rows.orders_of([child]) == 0 && rows.orders_of([]) == 0
+}
+
 test "an order that two others lead to follows the first of them" {
     let (rows, tally) = (linked([(1, [], [2, 3]), (2, [1], [4]), (3, [1], [4]), (4, [2, 3], [])]), Tally.new())
     let visits = rows.visits([GROUP], mut tally)

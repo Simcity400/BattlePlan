@@ -160,7 +160,7 @@ pkg/map/view/held.blood Held.read Held.read_if Held.read_on Held.read_on_at_once
 pkg/map/view/held.blood Held.read_past Held.past_found Held.past_part Held.raids_of: read_past checks Container.answered after all stretches finish. Held.take drops the whole unread step and lacks_past asks again
 pkg/map/view/held.blood Held.anew: none, and read_newer tries it again a second later
 pkg/map/view/held.blood Held.step_read near_of: Held.read_if asks the file behind them
-pkg/map/view/next_hour.blood NextHour.work NextHour.work_with_input NextHour.work_texts: MapJob.run marks the whole reply unread (JobWhat.reads_hours). LiveMap.accept drops the hour, the map goes on without it and asks again
+pkg/map/view/next_hour.blood NextHour.tell_check NextHour.work NextHour.work_with_input NextHour.work_texts: MapJob.run marks the whole reply unread (JobWhat.reads_hours). LiveMap.accept drops the hour, the map goes on without it and asks again
 pkg/map/view/beside.blood NextHour.work_beside: part of NextHour.work, whose whole reply MapJob.run marks unread; a led view without its part is late alone
 pkg/map/cards/rosters.blood AirRosters.near: MapJob.run asks the file behind the job and lets go of everything the bench keeps
 pkg/map/cards/rosters.blood AirRosters.read RosterList.read RosterStretch.append RosterStretch.read hours_of_change: in the bench of a click MapJob.run lets go of it

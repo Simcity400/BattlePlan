@@ -47,6 +47,8 @@ pub fn plan_columns(allied: bool) -> Vec<record.file.Column> {
 pub struct PlanReport {
     /// How many orders of the countries whose plans are shown there are.
     pub reached: u64
+    /// How many groups were left out because nothing of them can lie in the picture. All counts behind this one are of the others.
+    pub out_of_view: u64
     pub drawn: u64
     pub child_sections: u64
     pub child_labels: u64
@@ -106,6 +108,12 @@ priv struct Drawing {
     font: Option<view map.gui.files.Font>
 }
 
+/// The divisions, and the province of each.
+priv fn headquarters_of(hour: map.hour.Hour) -> (map.hour.TableAt, map.hour.Numbers) from { hour } fails { map.hour.Withheld } {
+    let divisions = hour.known(.Divisions)?
+    (divisions, divisions.numbers(map.hour.number(.Divisions, "province"))?)
+}
+
 /// Works the plans out from the hour alone. It asks the layer's `given` for the viewer, for whether allied plans and the names of plans are shown, for the rows of `plan_columns`, and for
 /// the still map; it does not ask for the camera.
 ///
@@ -147,7 +155,19 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
         hour, world: given.world.to_owned(), straits, rows, arrows, kinds, viewer, ours: viewer.ours, links: viewer.links, font: label_font(given, arrows)
         land: Land { geometry: basis.geometry, provinces: basis.provinces, ways: movement.map, heights: basis.heights(), links: viewer.links, holders, controllers: holders.numbers(CONTROLLER)? }
     }
-    let visits = rows.visits(groups, mut tally)
+    // An army whose plans can't come near the ground in view is left out as a whole. What it shares with others, a front that two hold side by side, lies in the boxes of both. The camera's coming there makes the layer anew (`LayerGiven.ground`).
+    let (ground, width, stands) = (given.ground(), basis.size().x(), try headquarters_of(hour))
+    // Without the divisions nobody knows where a general stands. The orders are drawn all the same, so then every army is laid out.
+    let near = if stands is .Ok((divisions, province_of)) { rows.armies_near(groups, width, { province => basis.box_of(province) }, { handle =>
+        let ends: [Option<i64>; 2] = [.None, .None]
+        if rows.group(handle) is .Some(group) && group.hq_provider != 0 && divisions.find(record.file.Key { high: 0, low: group.hq_provider }) is .Some(row) { ends[0] = province_of.value(row) }
+        if (try hour.known(.OrdersGroupCounterInputs)) is .Ok(table) && table.find(record.file.Key { high: 0, low: handle }) is .Some(row) {
+            let front: Option<i64> = if (try table.numbers(map.hour.number(.OrdersGroupCounterInputs, "hq_nearest_front"))) is .Ok(cells) { cells.value(row) } else { .None }
+            if front is .Some(province) && province >= 0 { ends[1] = front }
+        }
+        ends
+    }, { box => ground.meets(box, width) }) } else { groups.to_vec() }
+    let visits = rows.visits(near, mut tally)
     out.chains.begin(given.parts_version())
     out.room.begin(given.parts_version())
     // Taken out for the hour, so that the rest can be written meanwhile.
@@ -155,13 +175,15 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
     let (order, made) = drawing.curves(visits, mut seas, mut out.chains, mut out.report, mut tally)
     out.seas = move seas
     out.chains.end()
-    if rows.orders.len() > order.len() { tally.add("order not reached from its group's recorded roots", rows.orders.len() - order.len()) }
+    out.report.out_of_view = groups.len() - near.len()
+    let laid_out = rows.orders_of(near)
+    if laid_out > order.len() { tally.add("order not reached from its group's recorded roots", laid_out - order.len()) }
     drawing.meet_lines(order, mut made)
     let readiness = Readiness { hour, rules: arrows.execution, transport: transport_of(given), frames: [], has_planes: false, known: std.BTreeMap.new() }
     let gaps = Gaps { sum: 0, count: 0 }
     for place in order { drawing.put(place, made, mut readiness, mut gaps, mut out, mut tally) }
     out.room.end()
-    drawing.generals(groups, made, mut out, mut tally)
+    drawing.generals(near, made, mut out, mut tally)
     if gaps.count > 0 { out.report.gap_mean = (gaps.sum / gaps.count).to_u32() }
     out.report.refused = tally.counts
     out.rows.keep(move rows)
@@ -753,6 +775,7 @@ pub fn Plans.notes(made: Plans, hour: map.hour.Hour) -> map.layers.run.Notes {
     if report.too_short > 0 { out.last.push("Battle plan: ${report.too_short} orders with fewer than two placeable controls are not drawn.") }
     if report.labels_unfitted > 0 { out.last.push("Battle plan: ${report.labels_unfitted} labels fit no name variant along their arrow and are not drawn.") }
     report.labels_refused.for_each { why, count => out.last.push("Battle plan: $count labels are not drawn: $why.") }
+    if !out.last.is_empty() && report.unavailable is .None && report.out_of_view > 0 { out.last.push("Battle plan: these counts are of the plans in view. ${report.out_of_view} more armies and army groups lie outside of it.") }
     out
 }
 

@@ -185,6 +185,7 @@ fn JobWhat.told(what: JobWhat) -> str {
     match what {
         .Passes { steps, .. } => "passes: ${std.text.join([step.name() for step in steps], ", ")}"
         .Card { ask, .. } => "card: ${ask.label()}"
+        .NextHour(own) => if own.is_empty() || own[0].told() == "" { what.label() } else { "${what.label()}: ${own[0].told()}" }
         _ => what.label()
     }
 }

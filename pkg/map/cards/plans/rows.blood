@@ -248,6 +248,57 @@ fn PlanRows.front(rows: PlanRows, id: u64) -> Option<view record.tables.domains.
     if at < rows.fronts.len() && rows.fronts[at].front == id { rows.fronts.get_view(at) } else { .None }
 }
 
+/// How far from its provinces a plan is drawn at most, its arrows, labels and plates with it, in map units.
+priv const REACH: f32 = 120.0
+/// The groups of which something may lie on the ground that `meets` knows, in their order: by the box around all provinces that their orders and fronts name and both ends of their general's line (`ends_of`: his headquarters and the front nearest to it). One that sails,
+/// jumps or holds whole states is kept whatever the ground is, for its provinces don't say where it is drawn, and so is one whose box is no use: of no province, over the map's seam, or of a front that isn't there.
+///
+/// A general without a line of his own is drawn to that of the group above him (`staff_order`). Then both count as one: his line may cross the picture though neither of them lies in it, and where he is seen the line that he leads to has to be there.
+fn PlanRows.armies_near(rows: PlanRows, groups: [u64], width: f32, box_of: u32 -> Option<[f32; 4]>, ends_of: u64 -> [Option<i64>; 2], meets: [f32; 4] -> bool) -> Vec<u64> {
+    // By group its box, and whether nobody can say where it is drawn.
+    let (boxes, is_kept): (Vec<Option<[f32; 4]>>, Vec<bool>) = ([], [])
+    for handle in groups {
+        let (box, is_anywhere): (Option<[f32; 4]>, bool) = (.None, false)
+        let first = rows.orders.view_of().partition_point({ own => own.owner_group < handle })
+        for at in first..rows.orders.len() {
+            let order: view record.tables.domains.land.ArmyOrderRow = rows.orders[at]
+            if order.owner_group != handle { break }
+            if order.order_type == TYPE_INVASION || order.order_type == TYPE_PARADROP || !order.target_states.is_empty() { is_anywhere = true }
+            for province in order.path { widen(mut box, box_of(province)) }
+            if rows.plan(OrderPlace.of(order)) is .Some(plan) && plan.front_valid != 0 {
+                if rows.front(plan.front) is .Some(front) { for province in front.province_pairs { widen(mut box, box_of(province)) } } else { is_anywhere = true }
+            }
+        }
+        for end in ends_of(handle) { if end is .Some(province) { widen(mut box, box_of(province.to_u32())) } }
+        boxes.push(box)
+        is_kept.push(is_anywhere || may_lie(box, width, meets))
+    }
+    for at in 0..groups.len() {
+        let .Some(group) = rows.group(groups[at]) else { continue }
+        if group.hq_provider == 0 { continue }
+        let .Some(place) = rows.staff_order(group.handle, group.parent, group.hq_provider) else { continue }
+        if place.group == group.handle { continue }
+        let .Some(above) = std.slice.find_index(groups, { own => own == place.group }) else { continue }
+        let both = boxes[at]
+        widen(mut both, boxes[above])
+        if is_kept[above] || may_lie(both, width, meets) {
+            is_kept[at] = true
+            is_kept[above] = true
+        }
+    }
+    [groups[at] for at in 0..groups.len() if is_kept[at]]
+}
+priv fn may_lie(box: Option<[f32; 4]>, width: f32, meets: [f32; 4] -> bool) -> bool {
+    let .Some(own) = box else { return true }
+    own[2] - own[0] > width / 2.0 || meets([own[0] - REACH, own[1] - REACH, own[2] + REACH, own[3] + REACH])
+}
+/// How many orders these groups have.
+fn PlanRows.orders_of(rows: PlanRows, groups: [u64]) -> u64 { rows.orders.count({ own => groups.any({ group => group == own.owner_group }) }) }
+priv fn widen(mut box: Option<[f32; 4]>, own: Option<[f32; 4]>) {
+    let .Some(one) = own else { return }
+    box = .Some(if box is .Some(held) { [held[0].min(one[0]), held[1].min(one[1]), held[2].max(one[2]), held[3].max(one[3])] } else { one })
+}
+
 /// The orders in the order in which the game comes to them: from the first orders of each group along those that follow. One that two orders lead to comes twice.
 fn PlanRows.visits(rows: PlanRows, groups: [u64], mut tally: Tally) -> Vec<OrderPlace> {
     let out: Vec<OrderPlace> = []

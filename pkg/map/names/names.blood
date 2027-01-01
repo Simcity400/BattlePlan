@@ -107,6 +107,9 @@ pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map
     out.is_whole = true
 }
 
+/// Whether both show the same: whose land is named how, where, and what is told of it. For the check that a layer which goes on from hour to hour has what it would have from nothing.
+pub fn Names.shows_like(names: Names, other: Names) -> bool { names.far.shows_like(other.far) && (names.are_the_same() && other.are_the_same() || names.near_ground().shows_like(other.near_ground())) }
+
 priv fn has_countries(layer: map.modes.NameLayer) -> bool { layer is .Countries | .Factions | .Players }
 
 /// By province the country that holds it.

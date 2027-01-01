@@ -105,6 +105,12 @@ pub struct NextHour {
     /// Its part for each view that is led (beside.blood), and whether something of those was read from the file.
     led: Vec<LedHour> = []
     is_read_beside: bool = false
+    /// What is told of its hour in the marks, and that: of the hour that it made last.
+    check: map.layers.run.LayerCheck = .Nothing
+    checked: str = ""
+    /// The ground that the picture itself showed when this was asked for, without the room around it, and what the hour before had on it.
+    seen_ground: map.layers.run.Ground = map.layers.run.Ground { west: 0.0f32, east: 0.0f32, south: 0.0f32, north: 0.0f32 }
+    things: map.layers.run.ThingsBefore = map.layers.run.ThingsBefore {}
     /// One whose room no longer fits. It holds an hour with all of its layers, so whoever works drops it.
     gone: Vec<NextHour> = []
 }
@@ -172,6 +178,8 @@ pub struct NextLane {
     /// Which view's it is, 0 for one that is alone for good, and how many sets of layers it has made (`map.layers.run.Layers.numbered`).
     seat: u64 = 0
     sets_made: u64 = 0
+    /// `NextHour.check`.
+    check: map.layers.run.LayerCheck = .Nothing
 }
 /// Layers with numbers that no other set gets.
 fn NextLane.new_layers(mut lane: NextLane) -> map.layers.run.Layers {
@@ -256,6 +264,8 @@ fn NextLane.leaves(mut lane: NextLane) {
     lane.stores = []
 }
 
+/// What the check says of the hour that was made last in its room, for the marks. Empty where nobody checks.
+pub fn NextHour.told(next: NextHour) -> str { next.checked.clone() }
 /// Whether a picture sleeps until it is there (`SoughtWait`): then it goes before everything else, as the picture itself does.
 pub fn NextHour.is_awaited(next: NextHour) -> bool { next.is_sought }
 /// Works it out, on a task beside the pictures. All threads help.
@@ -297,6 +307,7 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     if next.is_made && next.gives_up(plays) { return }
     if next.is_made {
         next.slot.build_ahead(source, ask, next.is_awaited())
+        if next.check != .Nothing && given.world.held is .Some(_) { next.tell_check(source, ask, given.world) }
         next.slot.prepared = read(0, next.slot, std.perf.now_ns().saturating_sub(started))
         if next.gives_up(plays) { return }
         next.work_beside(source, given, campaign, read)
@@ -335,6 +346,16 @@ fn NextHour.gives_up(mut next: NextHour, source: Source) -> bool {
 priv fn NextHour.work_texts(mut next: NextHour, source: Source, given: MapGiven) needs { SlotWork } {
     let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world }
     for of in next.passes { next.texts.push(next.passed.work(source, ask, of)) }
+}
+priv fn NextHour.tell_check(mut next: NextHour, source: Source, ask: HourAsk, world: map.world.World) needs { SlotWork } {
+    let (hour, things) = (next.at.at.hour, next.slot.layers.things_told(world.basis(), next.seen_ground, mut next.things))
+    if next.check == .Counted {
+        next.checked = "counted $hour: $things"
+        return
+    }
+    let edges: u64 = 0
+    let others = next.slot.layers.against_nothing(scene_beside(next.slot.pair, source, ask, next.is_awaited()), mut edges)
+    next.checked = if others.is_empty() { "built twice $hour, alike: at $edges borders, $things" } else { "built twice $hour, OTHER ${std.text.join(others, ", ")}: $things" }
 }
 /// The columns of the hour. Answers whether the memory had all of it that will come there, but for what the picture itself goes without (`NextHour.without`).
 fn HourSlot.go_ahead(mut slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk, limits: map.layers.run.Limits, without: [map.layers.run.Layer], lacks_own: bool, is_awaited: bool = false) -> bool needs { record.file.Reading, std.tasks.Tasks } {
@@ -486,6 +507,8 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.opens = opens
     next.fills = !is_near && !next.is_sought
     next.starts_from = if rests && !is_near { .Some(before.at) } else { .None }
+    next.check = lane.check
+    next.seen_ground = ask.ground
     next.start_speed = thousandths(ask.sets ?? 0.0)
     next.hour_ns = if ask.plays is .Some(plays) && plays.speed > 0.0 { (1.0e9 / plays.speed).to_u64() } else { std.u64.MAX }
     if next.fills { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? record.hour.Lately.of_play()) }
