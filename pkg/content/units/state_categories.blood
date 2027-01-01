@@ -5,6 +5,7 @@ namespace content.units.state_categories
 pub struct Database {
     pub names: Vec<Vec<u8>>
     pub colors: Vec<Option<content.script.color_reads.ColorReads>>
+    priv levels: Vec<Vec<(Vec<u8>, i32)>>
     pub notes: Vec<str>
     /// The first file that could not be read: what it would have changed nobody knows.
     priv gap: Option<str>
@@ -20,6 +21,11 @@ priv fn Database.whole(database: Database) fails { content.Refused } { if databa
 pub fn Database.find(database: Database, name: [u8]) -> Option<[u8]> from { database } fails { content.Refused } {
     database.whole()?
     if database.place(name) is .Some(at) { .Some(database.names[at]) } else { .None }
+}
+/// Up to which level buildings go in states of a category, by its place among `names`, in the order of the files.
+pub fn Database.max_levels(database: Database, at: u64) -> [(Vec<u8>, i32)] from { database } fails { content.Refused } {
+    database.whole()?
+    database.levels[at]
 }
 /// Nothing for a category without a colour.
 pub fn Database.color(database: Database, name: [u8]) -> Option<[f32; 4]> fails { content.Refused } {
@@ -63,9 +69,11 @@ priv fn Database.add_file(mut database: Database, words: content.script.Vocabula
             if found is .None {
                 database.names.push(name)
                 database.colors.push(.None)
+                database.levels.push([])
             }
             let .Some(fields) = item.value.items() else { continue }
             for field in fields {
+                if field.keyword_is("buildings_max_level") { content.script.terrain.read_max_levels(mut database.levels[at], field) }
                 if !field.keyword_is("color") { continue }
                 let reads = database.colors[at] ?? content.script.color_reads.ColorReads.new()
                 reads.read(field)

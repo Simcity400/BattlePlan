@@ -7,11 +7,12 @@ enum Seat { State, Province, Slot { index: i16 } }
 
 /// The words of the hover, each line without its line end. `later` is told below them.
 @derive(Eq, Default)
-struct BuildingText { title: str, limit: str, building: str, convert: str, about: str, changes: str, allied: str }
+struct BuildingText { title: str, limit: str, building: str, unseen: str, convert: str, about: str, changes: str, allied: str }
 fn BuildingText.told(own: BuildingText) -> Told {
     let main = own.title.clone()
     if !own.limit.is_empty() { main = "$main\n${own.limit}" }
     if !own.building.is_empty() { main = "$main\n${own.building}" }
+    if !own.unseen.is_empty() { main = "$main\n${own.unseen}" }
     let later = own.convert.clone()
     if !later.is_empty() { later.push("\n") }
     later.push(own.about)
@@ -54,16 +55,20 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
     let plural = "${kind.name}_plural"
     let name = facts.say(if seat is .Slot { .. } && level > 1 && texts.defines(plural) { plural } else { kind.name }, [])?
     text.title = match seat {
-        .State => facts.say("STATE_BUILDING_LEVEL", [("BUILDING", .Text(name)), ("LEVEL", .Text("$level"))])?
-        .Slot { .. } => facts.say("STATE_BUILDING_LEVEL_SHARED_SLOTS", [("BUILDING", .Text(name)), ("LEVEL", .Int32(level))])?
+        .State => facts.say("STATE_BUILDING_LEVEL", [("BUILDING", .Text(name.clone())), ("LEVEL", .Text("$level"))])?
+        .Slot { .. } => facts.say("STATE_BUILDING_LEVEL_SHARED_SLOTS", [("BUILDING", .Text(name.clone())), ("LEVEL", .Int32(level))])?
         .Province => {
             let .Some(highest) = most else { fail map.cards.refused(MAX_LEVEL) }
-            facts.say("PROVINCE_BUILDING_LEVEL", [("BUILDING", .Text(name)), ("LEVEL", .Int32(level)), ("MAX_LEVEL", .Int32(highest))])?
+            facts.say("PROVINCE_BUILDING_LEVEL", [("BUILDING", .Text(name.clone())), ("LEVEL", .Int32(level)), ("MAX_LEVEL", .Int32(highest))])?
         }
     }
     let is_ours = facts.slot(facts.state.controller)? == facts.ours()
     if seat is .Province {
-        if !std.text.eq_ignore_ascii_case(kind.name, RAILWAY) { out.refuse("state view building tooltip: what makes up the highest level of ${kind.name} in the province is not told") }
+        if !std.text.eq_ignore_ascii_case(kind.name, RAILWAY) {
+            // How high it goes by its own definition is today's word.
+            let lines: Result<str, content.Refused> = if doubt is .Err(refusal) { .Err(refusal.clone()) } else { try yard.level_lines(mut out, kind, name) }
+            match lines { .Ok(own) => { text.limit = own.clone() }, .Err(refusal) => out.refuse("state view building tooltip: what makes up the highest level of ${kind.name} in the province: ${refusal.why}") }
+        }
     } else {
         if is_ours && yard.lacks_limits(kind) { out.refuse("state view building tooltip: what limits ${kind.name}: $MAX_LEVEL") } else if is_ours {
             // Up to which level it goes the building's own definition says.
@@ -80,17 +85,21 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
     if doubt is .Err(refusal) {
         // Its name, its level here and what the texts say of it stand all the same.
         out.refuse("state view building tooltip: what ${kind.name} gives and changes: ${refusal.why}")
-        let about = "${kind.name}_desc"
-        if texts.defines(about) { text.about = facts.say(about, [])? }
+        text.about = facts.about_building(kind)?
         return text
     }
     if kind.land_fort > 0 || kind.naval_fort > 0 { out.refuse("state view building tooltip: how much the forts of ${kind.name} weaken an attack here is not recorded") }
     else if !kind.local_resources.is_empty() || !kind.specialization.is_empty() { out.refuse("state view building tooltip: what ${kind.name} gives is not told") }
     else {
-        let about = "${kind.name}_desc"
-        if texts.defines(about) { text.about = facts.say(about, [])? }
+        text.about = facts.about_building(kind)?
     }
-    if kind.anti_air { out.refuse("state view building tooltip: how well ${kind.name} protects the state is not told") }
+    if kind.anti_air {
+        // The game tells it by the levels that stand, up to what the country can reach. Without any nobody reaches that, and who knows too little of the country is told so.
+        let unseen = try facts.lacks_air_defence_intel()
+        if healthy == 0 && unseen is .Ok(true) { text.unseen = facts.say("STATE_BUILDING_AIR_UNKNOWN_ANTI_AIR", [])? } else {
+            out.refuse("state view building tooltip: how well ${kind.name} protects the state is not told${if unseen is .Err(refusal) { ": ${refusal.why}" } else { "" }}")
+        }
+    }
     if kind.show_modifier {
         let changes = try facts.changes_of(kind, healthy)
         match changes { .Ok(lines) => { text.changes = lines.clone() }, .Err(refusal) => out.refuse("state view building tooltip: what ${kind.name} changes in the country: ${refusal.why}") }
@@ -98,6 +107,22 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
     }
     if kind.allied_build { text.allied = facts.say("CAN_BE_BUILT_IN_ALLIED_TERRITORY", [])? }
     text
+}
+/// What the game says of the building, with the numbers of the files that stand in it. How many headquarters have an admiral isn't recorded.
+priv fn Facts.about_building(facts: Facts, kind: content.names.buildings.BuildingType) -> str fails { content.Refused } {
+    let key = "${kind.name}_desc"
+    if !facts.desk.words.texts.defines(key) { return "" }
+    if !kind.naval_headquarter { return facts.say(key, [])? }
+    let most = facts.desk.world.basis().rules.int32("NNavy", "MAX_ADMIRAL_HEADQUARTER_ASSIGNMENTS") catch { failure => fail map.cards.refused(failure.why) }
+    facts.say(key, [("MAXNUM", .Int32(most))])?
+}
+/// Whether we know too little of whoever controls the state to see its air defence.
+priv fn Facts.lacks_air_defence_intel(facts: Facts) -> bool fails { content.Refused } {
+    let rules = facts.desk.world.basis().rules
+    let needed = rules.fixed5("NIntel", "CIVILIAN_INTEL_NEEDED_TO_SHOW_ANTI_AIR_REDUCTION") catch { failure => fail map.cards.refused(failure.why) }
+    let maxima = rules.fixed5_array("NIntel", "COUNTRY_LEVEL_INTEL_MAXIMUMS") catch { failure => fail map.cards.refused(failure.why) }
+    if maxima.is_empty() { fail map.cards.refused("NIntel.COUNTRY_LEVEL_INTEL_MAXIMUMS is empty") }
+    civilian_intel(facts.desk, facts.slot(facts.state.controller)?, maxima[0])? < needed
 }
 /// What the levels that still stand change in the country.
 priv fn Facts.changes_of(facts: Facts, kind: content.names.buildings.BuildingType, healthy: i32) -> str fails { content.Refused } {

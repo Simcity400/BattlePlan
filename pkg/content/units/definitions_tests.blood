@@ -45,8 +45,10 @@ test "a state category keeps its first spelling and its last colour" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-units")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let first = "state_categories = { Town = { color = { 255 0 51 } } plain = { local_building_slots = 2 } }"
-        let own = categories(folder.join("two")?, [("common/state_category/a.txt", first), ("common/state_category/b.txt", "state_categories = { TOWN = { color = { 0 255 0 } } }")])?
+        let first = "state_categories = { Town = { color = { 255 0 51 } buildings_max_level = { port = 8 field = 6 } } plain = { local_building_slots = 2 } }"
+        let own = categories(folder.join("two")?, [("common/state_category/a.txt", first), ("common/state_category/b.txt", "state_categories = { TOWN = { color = { 0 255 0 } buildings_max_level = { port = 7 } } }")])?
+        // The last word for a building counts.
+        assert own.max_levels(0)?.to_vec() == [(b"port".to_vec(), 8), (b"field".to_vec(), 6), (b"port".to_vec(), 7)] && own.max_levels(1)?.is_empty()
         assert own.names == [std.bytes.of_str("Town"), std.bytes.of_str("plain")]
         assert own.color("town")? == .Some([0.0f32, 1.0f32, 0.0f32, 1.0f32]) && own.color("plain")? is .None
         assert own.find("TOWN")? is .Some(name) && name == b"Town"

@@ -637,11 +637,26 @@ test "the technologies of a building are found by its name in any spelling, in t
     assert steps.of_building("RADAR_station") == [("late", 6i32), ("early", 3)] && steps.of_building("bunker") == [("both", 2i32)] && steps.of_building("dockyard").is_empty()
 }
 test "a building's hover tells its limit and its construction below the title, and allies below what it is" {
-    let own = BuildingText { title: "Radar 0", limit: "Needs Sets", building: "Under way: 1", about: "Sees far.", allied: "\nAlso for allies.", ..BuildingText.default() }
-    assert own.told() == Told { main: "Radar 0\nNeeds Sets\nUnder way: 1", later: "Sees far.\n\nAlso for allies." }
+    let own = BuildingText { title: "Radar 0", limit: "Needs Sets", building: "Under way: 1", unseen: "Nobody knows.", about: "Sees far.", allied: "\nAlso for allies.", ..BuildingText.default() }
+    assert own.told() == Told { main: "Radar 0\nNeeds Sets\nUnder way: 1\nNobody knows.", later: "Sees far.\n\nAlso for allies." }
     assert BuildingText { title: "2 Works", convert: "Click to convert", about: "Makes goods.", ..BuildingText.default() }.told() == Told { main: "2 Works", later: "Click to convert\nMakes goods." }
     assert BuildingText { title: "Roads 3", about: "Carry goods.", changes: "Room: +4.50", allied: "\nAlso for allies.", ..BuildingText.default() }.told().later == "Carry goods.\n\nRoom: +4.50\n\nAlso for allies."
 }
 test "of several lines of one building the first in the queue with levels left is told" {
     assert first_line([(7, 2), (3, 0), (5, 1), (6, 4)]) == 1 && first_line([(3, 0)]) == 0 && first_line([]) == 0
+}
+priv fn recorded(bonus: i16, current: i32) -> record.tables.domains.world.StateBuildingLimit { record.tables.domains.world.StateBuildingLimit { building_type: 7, bonus, current, maximum: current } }
+test "what makes up a building's highest level: the lowest of three counts, and where the ground doesn't hold it down it may have been raised" {
+    // A fort in a town, and one that the country has made two levels higher.
+    assert level_room(10, 5, 10, recorded(0, 5), true) == .Some(LevelRoom { most: 10, terrain: .Some(5), added: 0, category: 10 })
+    assert level_room(10, 5, 10, recorded(0, 7), true) == .Some(LevelRoom { most: 10, terrain: .Some(7), added: 2, category: 10 })
+    // Where the definition or the state holds it down nobody sees what was added to a fort, nor how much it was if the ground alone would be lower.
+    assert level_room(10, 10, 10, recorded(0, 10), true) == .Some(LevelRoom { most: 10, terrain: .None, added: 0, category: 10 })
+    assert level_room(10, 5, 10, recorded(0, 10), false) == .Some(LevelRoom { most: 10, terrain: .None, added: 0, category: 10 })
+    assert level_room(1, 1, 1, recorded(0, 1), false) == .Some(LevelRoom { most: 1, terrain: .Some(1), added: 0, category: 1 })
+    // The building's own bonus lifts the ground and the state, not the definition.
+    assert level_room(10, 4, 3, recorded(2, 5), false) == .Some(LevelRoom { most: 10, terrain: .Some(4), added: 0, category: 3 })
+    // One that a country can build less high, and other files than the recording's.
+    assert level_room(10, 5, 10, recorded(0, 4), true) == .Some(LevelRoom { most: 10, terrain: .Some(4), added: -1, category: 10 })
+    assert level_room(10, 5, 10, recorded(0, 11), true) is .None
 }
