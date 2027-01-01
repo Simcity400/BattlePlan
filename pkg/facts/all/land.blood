@@ -334,6 +334,7 @@ fn leader_choices_descriptor() -> Descriptor {
     }
 }
 
+const LOST_MEANING: str = "Battles lost since the branch began, across loads: LeaderBattleTotals.lost of this run added to what earlier runs handed over at each carried join"
 fn leader_career_descriptor() -> Descriptor {
     Descriptor {
         name: "land.leader-career", version: 7, choices: "", title: "Commander career snapshot", needs_content: true
@@ -357,13 +358,25 @@ fn leader_career_descriptor() -> Descriptor {
             Column { key: "required", label: "Required", kind: .Figure, meaning: "Required raw fixed5 experience for the next skill level or trait" }
             Column { key: "fought", label: "Fought", kind: .Figure, meaning: FOUGHT_MEANING.clone() }
             Column { key: "won", label: "Won", kind: .Figure, meaning: WON_MEANING.clone() }
-            Column { key: "lost", label: "Lost", kind: .Figure, meaning: "Battles lost since the branch began, across loads: LeaderBattleTotals.lost of this run added to what earlier runs handed over at each carried join" }
+            Column { key: "lost", label: "Lost", kind: .Figure, meaning: LOST_MEANING.clone() }
             Column { key: "date-kind", label: "date-kind", kind: .Text, meaning: "On a leader row: since, before, or unknown; on a trait row: held-before, gained, or first-observed" }
             Column { key: "date-hour", label: "Date", kind: .Figure, meaning: "Service-start hour on a leader row, or trait date hour on a trait row" }
             Column { key: "traits-status", label: "traits-status", kind: .Text, meaning: "Empty when UnitLeaderTraits is complete; otherwise the refusal reason" }
             Column { key: "training-status", label: "training-status", kind: .Text, meaning: "Empty when UnitLeaderTraitExperience is complete; otherwise the refusal reason" }
             Column { key: "character", label: "character", kind: .Figure, meaning: "On a leader row, the commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character" }
             Column { key: "category", label: "category", kind: .Figure, meaning: "On a leader row, the commander's leader category (UnitLeaders.category): 0 field marshal, 1 corps commander, 2 navy, as land.leader-skill-values keys its skill tables" }
+        ]
+    }
+}
+
+fn leader_battles_descriptor() -> Descriptor {
+    Descriptor {
+        name: "land.leader-battles", version: 1, choices: "", title: "Battles of commanders", needs_content: false
+        key: "One row per army or navy commander serving at the hour, keyed by its 64-bit reference as land.leader-career's leader rows are"
+        columns: [
+            Column { key: "fought", label: "Fought", kind: .Figure, meaning: FOUGHT_MEANING.clone() }
+            Column { key: "won", label: "Won", kind: .Figure, meaning: WON_MEANING.clone() }
+            Column { key: "lost", label: "Lost", kind: .Figure, meaning: LOST_MEANING.clone() }
         ]
     }
 }
@@ -487,7 +500,7 @@ fn every_land() -> Vec<Dataset> {
     let all: Vec<Dataset> = [
         .Leaders { force: .Army }, .Leaders { force: .Navy }, .DecoratedDivisions, .Templates { count: .Owner }, .Templates { count: .Host }, .DivisionEquipment
         .TemplateEquipment, .TrainingQueue, .ArmyExperience, .Supply, .MenLostMonths, .MenLostMonthTotals { split: .Source }, .MenLostMonthTotals { split: .ArmyGroup }
-        .DivisionLog, .LandBattlesLog, .LandBattleLinks, .LandBattleDetails, .LeaderChoices, .LeaderCareer, .LeaderTraitValues, .LeaderSkillValues
+        .DivisionLog, .LandBattlesLog, .LandBattleLinks, .LandBattleDetails, .LeaderChoices, .LeaderCareer, .LeaderBattles, .LeaderTraitValues, .LeaderSkillValues
         .LeaderCommands, .LeaderCommandNames, .DivisionChoices, .ServiceRecord
     ]
     for ledger in [facts.land.Ledger.Combat, .Attrition, .Recovered, .Enemy] {

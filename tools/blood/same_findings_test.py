@@ -66,6 +66,16 @@ class SameFindings(unittest.TestCase):
         for other in (table("born:n"), table("home:l born:n name:b"), table("born:n names:b"), table("born:o name:b home:l"), table("born:n name:b home:l", 8), was, "pub const PEOPLE: u32 = 7"):
             self.assertFalse(same_findings.only_longer(was, other), other)
 
+    def test_one_more_dataset_without_a_line_changes_no_series(self):
+        now, datasets = sources("."), f"{FACTS}/all/datasets.blood"
+        own = now[datasets].decode()
+        begin = own.index("pub fn Dataset.over_time")
+        never, drawn = own.index(" => .Never", begin), own.index("        .MenLostMonths => .Drawn(", begin)
+        more = lambda at, text: {**now, datasets: (own[:at] + text + own[at:]).encode()}
+        self.assertEqual(changed_steps(now, more(never, " | .Nobody")), [])
+        self.assertEqual(len(changed_steps(now, more(drawn, "        .Nobody => .Drawn(.Nothing)\n"))), 1)
+        self.assertEqual(len(changed_steps(now, {**now, datasets: own.replace("        .MenLostMonths => .Drawn(", "        .MenLostMonths if false => .Drawn(", 1).encode()})), 1)
+
     def test_a_state_whose_rule_changed_under_the_same_version_is_named(self):
         """For each kind of state the rule by which it is handed on; how runs follow each other; a shared sum; and a finding's own words that a state is made of. Another version makes it right, and a page's words are none of it."""
         now = sources(".")

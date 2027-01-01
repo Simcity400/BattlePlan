@@ -950,6 +950,35 @@ pub fn career(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file
     }
     answer
 }
+/// `land.leader-battles`: how many battles each commander fought, won and lost, and no more of him, by his number. The same three figures as in his row of `land.leader-career`, for a table that asks for them in every hour that is shown.
+pub fn leader_battles(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Commanders, entry: CommanderEntry, which: facts.kit.Which) -> facts.kit.Answer {
+    if leaders_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, [0, 0, 0], why) }
+    let answer = facts.kit.Answer.new(at, [0, 0, 0])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.UNIT_LEADERS)
+    let battles: view facts.kit.TableAt = tables.at(facts.kit.LEADER_BATTLE_TOTALS)
+    let uncounted: Option<str> = if battles.complete() { .None } else { .Some(battles.stand.refused("Battle counts are").why) }
+    let seats = Seats.at(tables, desk)
+    let (by_row, asked) = asked_leaders(which)
+    for row in table.rows() {
+        let handle = table.key(row).low
+        if by_row && !asked.contains(handle) { continue }
+        let leader = LeaderRow.read(table, row)
+        if !is_commander(leader.kind.to_u32()) || leader.owner == 0 { continue }
+        let slot = seats.of(leader.owner)
+        if which is .Of(_) { if slot is .Some(own) { if !which.takes_country(own) { continue } } else { continue } }
+        answer.keys.push(leader_row(handle))
+        answer.ids.push(if slot is .Some(own) { .Number(own.to_u64()) } else { .Nothing })
+        if uncounted is .Some(why) { for column in 0..3u64 { answer.push(column, unknown(why)) } } else {
+            let now = battles_at(battles, handle)
+            answer.push(0, entry.count(found, handle, 0, now.0))
+            answer.push(1, entry.count(found, handle, 1, now.1))
+            answer.push(2, entry.count(found, handle, 2, now.2))
+        }
+    }
+    answer
+}
+pub fn leader_battles_slot(answer: facts.kit.Answer, row: u64) -> Option<u32> { if is_number_at(answer, row) { .Some(number_at(answer, row).to_u32()) } else { .None } }
+pub fn leader_battles_reads() -> Vec<facts.kit.Field> { all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in LEADER_READS], [field for field in BATTLE_READS]]) }
 /// The commander whose training a key counts. Below him stand which list it is and the place in it.
 priv fn learner_in(key: record.file.Key) -> u64 { (key.high << 31) | (key.low >> 33) }
 /// The commanders whose rows are asked for by their keys, if they are.

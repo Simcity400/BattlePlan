@@ -77,6 +77,8 @@ pub enum Dataset {
     LeaderChoices
     /// `land.leader-career`
     LeaderCareer
+    /// `land.leader-battles`
+    LeaderBattles
     /// `land.leader-trait-values`
     LeaderTraitValues
     /// `land.leader-skill-values`
@@ -441,6 +443,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
         .LandBattleDetails => land_battle_details_descriptor()
         .LeaderChoices => leader_choices_descriptor()
         .LeaderCareer => leader_career_descriptor()
+        .LeaderBattles => leader_battles_descriptor()
         .LeaderTraitValues => trait_values_descriptor()
         .LeaderSkillValues => skill_values_descriptor()
         .LeaderCommands => leader_commands_descriptor()
@@ -575,6 +578,7 @@ pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) 
         // Rows that a saved page asks for by their own numbers, whoever has them now.
         .LeaderChoices => facts.land.choice_slot(answer, row)
         .LeaderCareer => facts.land.career_slot(answer, row)
+        .LeaderBattles => facts.land.leader_battles_slot(answer, row)
         .DivisionChoices => facts.land.division_choice_slot(answer, row)
         .LeaderCommandNames => .None
         .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .LeaderTraitValues | .LeaderSkillValues | .LeaderCommands | .ServiceRecord => .None
@@ -715,6 +719,7 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .MenLostMonthTotals { .. } => facts.land.men_lost_reads()
         .LeaderChoices => facts.land.leader_choices_reads()
         .LeaderCareer => facts.land.career_reads()
+        .LeaderBattles => facts.land.leader_battles_reads()
         .LeaderTraitValues | .LeaderSkillValues => facts.land.leader_values_reads()
         .LeaderCommandNames => []
         .DivisionChoices => facts.land.division_choices_reads()
@@ -769,7 +774,7 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .DivisionEquipment => facts.land.division_equipment_name_reads()
         .TemplateEquipment => facts.land.template_equipment_name_reads()
         .TrainingQueue => facts.land.training_name_reads()
-        .LeaderChoices => []
+        .LeaderChoices | .LeaderBattles => []
         .LeaderCareer => facts.land.career_name_reads()
         .LeaderTraitValues | .LeaderSkillValues => facts.land.leader_values_reads()
         .DivisionChoices => facts.land.division_choices_name_reads()
@@ -821,7 +826,7 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .DivisionEquipment | .TemplateEquipment | .TrainingQueue => []
         .ArmyExperience | .Supply | .MenLostMonths | .MenLostMonthTotals { .. } => []
         .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .ServiceRecord => []
-        .LeaderChoices | .LeaderCareer | .LeaderTraitValues | .LeaderSkillValues | .LeaderCommands | .LeaderCommandNames | .DivisionChoices => []
+        .LeaderChoices | .LeaderCareer | .LeaderBattles | .LeaderTraitValues | .LeaderSkillValues | .LeaderCommands | .LeaderCommandNames | .DivisionChoices => []
         .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations => [field for field in facts.kit.HOLDING_READS]
         .ProducedModels | .EquipmentStockpile | .EquipmentLost { .. } => [field for field in facts.kit.HOLDING_READS]
         .CivilianUse | .EquipmentProduced { .. } | .ProducedTypes { .. } | .SpendingMonths { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => []
@@ -876,7 +881,7 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
         .LandBattleDetails => [.BattleCourses]
         .ServiceRecord => [.ServiceRecords]
         .LeaderCommands | .LeaderCommandNames => [.LeaderCommands]
-        .LeaderChoices | .LeaderCareer => [.Commanders]
+        .LeaderChoices | .LeaderCareer | .LeaderBattles => [.Commanders]
         .DivisionChoices => [.DivisionsSeen]
         .PowerSpending { .. } => [.PowerSpending]
         .EventChoices => [.EventChoices]
@@ -1159,7 +1164,7 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
         .MenLostMonthTotals { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .LeaderCommands => .CommandTraits(Box.new(facts.land.KnownTraits.nothing()))
         .LeaderCommandNames => .CommandNames(Box.new(facts.land.CommandNames.nothing()))
-        .LeaderChoices | .LeaderCareer => .Commanders(Box.new(facts.land.CommanderEntry.first()))
+        .LeaderChoices | .LeaderCareer | .LeaderBattles => .Commanders(Box.new(facts.land.CommanderEntry.first()))
         .DivisionChoices => .Divisions(Box.new(facts.land.DivisionEntry.first()))
         .Agencies | .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .OperativePairs | .Operatives | .RaidLog | .Raids => intelligence_begins(dataset, run, from, found)
         .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots | .Technologies => intelligence_begins(dataset, run, from, found)
@@ -1188,7 +1193,7 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
         .ArmyExperience | .Supply | .LeaderTraitValues | .LeaderSkillValues => []
         .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .ServiceRecord | .MenLostMonths | .MenLostMonthTotals { .. } => []
         .LeaderCommands | .LeaderCommandNames => []
-        .LeaderChoices | .LeaderCareer | .DivisionChoices => []
+        .LeaderChoices | .LeaderCareer | .LeaderBattles | .DivisionChoices => []
         .Agencies | .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .OperativePairs | .Operatives | .RaidLog | .Raids => []
         .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots | .Technologies => []
         .ProductionSpending { .. } => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]
@@ -1220,7 +1225,7 @@ pub fn Dataset.hands_on_tables(dataset: Dataset) -> bool {
     match dataset {
         .ProductionLines | .ProductionSpending { .. } | .ConstructionSpending | .EquipmentConversions | .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels
             | .EquipmentLost { .. } | .SpendingMonths { .. } | .SpendingMonthTotals { .. } | .EquipmentLossesMonths { .. } | .MenLostMonthTotals { .. }
-            | .LeaderChoices | .LeaderCareer | .DivisionChoices | .Politics(.Focus) | .AirBombingTotals | .AirLosses
+            | .LeaderChoices | .LeaderCareer | .LeaderBattles | .DivisionChoices | .Politics(.Focus) | .AirBombingTotals | .AirLosses
             | .Naval(.Losses { .. } | .RefitHistory | .SunkClasses { .. })
             | .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .Scoreboard | .WarContributions | .WarLabels => true
         _ => false
@@ -1235,7 +1240,7 @@ pub fn Dataset.handed_on_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .EquipmentProduced { .. } => facts.production.produced_handed_on_reads()
         .ProducedModels => facts.production.produced_models_handed_on_reads()
         .EquipmentLossesMonths { ledger, .. } => facts.land.losses_handed_on_reads(ledger)
-        .LeaderCareer => facts.land.career_handed_on_reads()
+        .LeaderCareer | .LeaderBattles => facts.land.career_handed_on_reads()
         .LeaderChoices => facts.land.choices_handed_on_reads()
         .EquipmentLost { .. } => facts.production.lost_handed_on_reads()
         .Politics(.Focus) => facts.politics.focus_handed_on_reads()
@@ -1253,6 +1258,7 @@ pub fn Dataset.entry_of(dataset: Dataset) -> Dataset {
         .EquipmentLost { .. } => .EquipmentLost { source: .Destruction }
         .SpendingMonths { .. } => .SpendingMonths { scope: .Land }
         .CasualtyPairs => .CasualtyTotals
+        .LeaderBattles => .LeaderCareer
         .Naval(.Losses { .. } | .SunkClasses { .. }) => .Naval(.Losses { period: .Running })
         other => other
     }
@@ -1375,10 +1381,10 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             let .Some(own) = commands_of(found, over.at.run) else { return .None }
             .Some(.CommandNames(Box.new(names.view().with(own, over.at.hour))))
         }
-        .LeaderChoices | .LeaderCareer => {
+        .LeaderChoices | .LeaderCareer | .LeaderBattles => {
             let .Commanders(entry) = before else { return .None }
             let .Some(own) = commanders_of(found, over.at.run) else { return .None }
-            .Some(.Commanders(Box.new(entry.view().handed_on(tables, over, own, dataset == .LeaderCareer))))
+            .Some(.Commanders(Box.new(entry.view().handed_on(tables, over, own, dataset != .LeaderChoices))))
         }
         .DivisionChoices => {
             let .Divisions(entry) = before else { return .None }
@@ -1515,7 +1521,7 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>], which: facts.kit.W
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed | .FeedMoments => .Never
         .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .DivisionEquipment | .TemplateEquipment | .TrainingQueue => .Never
         .MenLostMonthTotals { .. } | .DivisionLog | .LandBattlesLog | .LandBattleLinks | .LandBattleDetails | .ServiceRecord => .Never
-        .LeaderChoices | .LeaderCareer | .LeaderTraitValues | .LeaderSkillValues | .LeaderCommands | .LeaderCommandNames | .DivisionChoices => .Never
+        .LeaderChoices | .LeaderCareer | .LeaderBattles | .LeaderTraitValues | .LeaderSkillValues | .LeaderCommands | .LeaderCommandNames | .DivisionChoices => .Never
         .ArmyExperience | .Supply => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
         .MenLostMonths => .Drawn(.MenLostMonths(Box.new(facts.land.MenLostDrawing.new(facts.kit.Content.first_hour()))))
         .EquipmentProduced { count, refits, measure } => produced_over_time(facts.production.ProducedDrawing.new(count, refits, measure))

@@ -64,6 +64,7 @@ land.division-equipment	table	HourBefore	nothing	rows	none, the hour tells all	l
 land.division-log	log	HourBefore	Counts Local Windows	rows	none, each run its own	leaves		over time
 land.equipment-losses-months	table	BranchStart	nothing	rows	every run, by the months	leaves		rows and reason
 land.experience	series	HourBefore	rows	rows	none, the hour tells all	leaves		over time
+land.leader-battles	table	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table	reason
 land.leader-career	table	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table	reason
 land.leader-choices	table	BranchStart	Log None Hours	form	carried runs, by its state	takes	carry table	reason
 land.leader-command-names	table	BranchStart	Log Union Hours	form	every run, united	leaves		reason

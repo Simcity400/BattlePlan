@@ -10,13 +10,13 @@ namespace campaign.open
 /// for it. Until 28 December 2026 every dataset had a list of tables of its own: what the factories made was read again for five of them.
 @derive(Copy, Eq)
 enum Check { Air, Bombing, Made, Lines, Refits, RepairRates, Construction, Equipment, Power, Naval, Battles }
-priv const CHECKED: [(str, [Check; 3]); 20] = [
+priv const CHECKED: [(str, [Check; 3]); 21] = [
     ("air.losses", [Check.Air, .Air, .Air]), ("air.bombing", [Check.Bombing, .Bombing, .Bombing]), ("air.bombing-totals", [Check.Bombing, .Bombing, .Bombing])
     ("production.produced", [Check.Made, .Made, .Made]), ("production.produced-types", [Check.Made, .Made, .Made]), ("production.produced-models", [Check.Made, .Made, .Made])
     ("production.spending", [Check.Made, .Made, .Made]), ("wars.scoreboard", [Check.Made, .Made, .Made]), ("production.lines", [Check.Made, .Lines, .Lines]), ("production.conversions", [Check.Made, .Lines, .Lines])
     ("naval.refit-history", [Check.Made, .Lines, .Refits]), ("production.spending-months", [Check.Made, .RepairRates, .RepairRates]), ("production.spending-month-totals", [Check.Made, .RepairRates, .RepairRates])
     ("production.construction", [Check.Construction, .Construction, .Construction]), ("production.losses", [Check.Made, .Naval, .Equipment]), ("politics.power-spending", [Check.Power, .Power, .Power])
-    ("naval.losses", [Check.Naval, .Naval, .Naval]), ("naval.sunk-classes", [Check.Naval, .Naval, .Naval]), ("land.leader-choices", [Check.Battles, .Battles, .Battles]), ("land.leader-career", [Check.Battles, .Battles, .Battles])
+    ("naval.losses", [Check.Naval, .Naval, .Naval]), ("naval.sunk-classes", [Check.Naval, .Naval, .Naval]), ("land.leader-choices", [Check.Battles, .Battles, .Battles]), ("land.leader-battles", [Check.Battles, .Battles, .Battles]), ("land.leader-career", [Check.Battles, .Battles, .Battles])
 ]
 /// What has to go on for the counts of a dataset to go on, in the order in which it is looked at; one that stands there twice is asked once. Nothing for a dataset that nobody looks at a load for.
 fn checks_of(dataset: str) -> Option<[Check; 3]> {
