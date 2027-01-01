@@ -150,17 +150,44 @@ pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing:
 /// For somebody beside whom another one mounts the same game: what the installation holds is looked through once for both.
 pub fn mount_recorded_beside(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory, walks: Option<view Walks>) -> Mount needs { content.Reading } fails { content.Failure } {
     let hashed = HashStats {}
-    if walks is .Some(own) { own.begin() }
+    // Before the first look: what is quiet from here on nobody has to look at again.
+    let before: Vec<sys.heard.Ear> = if walks is .Some(own) { own.begin() } else { [] }
     defer if walks is .Some(own) { own.end() }
     let mount = mounted(identity, move pack, missing, options, stop, mut memory, mut hashed, .None, true, walks)?
     mount.hashed = hashed
+    if walks is .Some(own) { mount.trust(own.ears, before) }
     mount
+}
+/// The folders that the last mount of this recording's layers rested on, to be watched before the next one is made. None where nothing is kept of it: then they are known only behind the mount (`Mount.folders`).
+pub fn folders_before(identity: Identity, options: ResolveOptions) -> Vec<(str, bool)> needs { content.Reading } {
+    if options.cache_dir == "" || options.game_dir == "" { return [] }
+    let (.Ok(game_dir), .Ok(user_dir)) = (try canonical(options.game_dir), try canonical(options.user_dir)) else { return [] }
+    let all: Vec<(str, bool)> = []
+    for carries in [false, true] {
+        let (list, key) = list_of(joined(options.cache_dir, "layers"), true, key_stack(game_dir, user_dir, !carries, identity))
+        let .Some(bytes) = content.kept.read(list, key) else { continue }
+        let .Ok((sources, _, _)) = (try take_list(bytes)) else { continue }
+        for one in sources { match one { .Folder(root) => add_place(mut all, root, true), .Archive(path) => add_place(mut all, folder_above(path), false) } }
+    }
+    if all.is_empty() { return [] }
+    add_place(mut all, joined(user_dir, "mod"), false)
+    add_place(mut all, user_dir, false)
+    fewest(all)
+}
+/// What the kept list of a mount is known by.
+priv fn key_stack(game_dir: str, user_dir: str, is_installed: bool, identity: Identity) -> std.bytes.Bytes {
+    let stack = std.bytes.Bytes.new()
+    for text in [game_dir.clone(), user_dir.clone(), if is_installed { "installed" } else { "carried" }] { push_framed(mut stack, text) }
+    push_ids(mut stack, identity)
+    stack
 }
 /// The same layers with the files that are installed now in place of those that the recording carries. One that is not installed has none.
 /// Nothing is compared: whoever asks for a file's bytes reads them (`Answering.reads`).
 fn Mount.installed_now(mount: Mount, own: Recording) -> Mount needs { content.Reading } fails { content.Failure } {
     let (memory, hashed) = (Memory.new(), HashStats {})
+    let before = mount.heard_now()
     let installed = mounted(own.identity, .None, "", own.options, .None, mut memory, mut hashed, .Some(mount.packs[0]), false, .None)?
+    installed.trust_as(mount, before)
     // From here on it is an installation like any other, whose words are its own.
     installed.recording = .None
     for layer in mut installed.layers {
@@ -243,9 +270,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let install_backed = if beside is .Some(_) { true } else if kept is .Some(own) { own.install_backed } else { false }
     let wanted: Vec<Wanted> = if beside is .Some(own) { wanted_from(own) } else if kept is .Some(own) { wanted_from(own) } else { [] }
     if stop is .Some(asked) { asked.check()? }
-    let stack = std.bytes.Bytes.new()
-    for text in [game_dir.clone(), user_dir.clone(), if install_backed { "installed" } else { "carried" }] { push_framed(mut stack, text) }
-    push_ids(mut stack, identity)
+    let stack = key_stack(game_dir, user_dir, install_backed, identity)
     let shelf = open_shelf(options.cache_dir, true, .Some(stack), memory.doubted, stop, walks)
     if wanted.len() == 0 { wanted = wanted_without(identity, game_dir, fallback, mut seen, mut shelf, stop)? }
     let lines: Vec<str> = []
@@ -435,6 +460,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
         lines.push("Artwork, fonts and sounds come from the game installed now, not from the recording; names, numbers and the map are the recording's own, except text a chosen visual mod replaces on the map.")
         if unshown.len() > 0 { lines.push("Artwork of ${std.text.join(unshown, "; ")} is not installed, so placeholders are shown.") }
     }
+    seen.is_counted = !has_to_read(layers)
     let standing = Standing.new(seen)
     if waits { standing.put_off() }
     if move unsaved is .Some(book) { standing.held.with { mut held => held.unsaved = .Some((book.clone(), game_dir.clone(), user_dir.clone())) } }

@@ -73,6 +73,7 @@ app.turn.Old
 app.turn.Order
 app.turn.Ordered
 app.turn.OtherHours
+app.turn.OtherRead
 app.turn.OtherStill
 app.turn.OthersGiven
 app.turn.Owned
@@ -120,8 +121,10 @@ map.cards.Hostility
 map.cards.MoveWords
 map.cards.Place
 map.cards.RouteTeller
+map.counters.base.CounterPicture
 map.counters.naval.AirSearch
 map.counters.naval.CardGiven
+map.counters.naval.NavyAsk
 map.input.CardSeen
 map.input.JobsOf
 map.input.LiveMap

@@ -362,6 +362,10 @@ pub fn Files.folders(files: Files) -> Vec<(str, bool)> {
     if files.mounts.is_empty() || files.is_alone { return [] }
     files.mounts[0].folders()
 }
+/// Whoever watches `folders` was told of a change in this one. Say it before `check_folders`: the files' own ears may hear of it only a moment later, and until then would say that all is quiet.
+pub fn Files.hear(files: Files, folder: (str, bool)) { if !files.mounts.is_empty() { files.mounts[0].hears(folder) } }
+/// All of `folders` are watched from now on. The next `check_folders` looks at everything that may have changed before.
+pub fn Files.hear_all(files: Files) { if !files.mounts.is_empty() { files.mounts[0].stir() } }
 /// A notification may be about a neighbour of a layer. Only renew the files if the mount itself no longer stands.
 pub fn Files.check_folders(files: Files) needs { Reading } fails { content.Failure } {
     if !files.mounts.is_empty() { files.mounts[0].still_stands()? }

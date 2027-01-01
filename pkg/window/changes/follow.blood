@@ -4,7 +4,10 @@
 /// told that it is to end, whoever asked goes on at once, and it ends by itself when the system lets it go.
 namespace window.changes
 
-pub shareable extern service Callbacks { @c_symbol("window_changes") fn follows() -> std.ffi.CFn<fn(u64) -> u32> }
+pub shareable extern service Callbacks {
+    @c_symbol("window_changes") fn follows() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("window_ears") fn listens() -> std.ffi.CFn<fn(u64) -> u32>
+}
 /// What a task needs that watches a folder.
 pub bundle Following = { Callbacks, sys.threads.Native, Windows, Linux }
 
@@ -61,6 +64,63 @@ pub fn follows(key: u64) -> u32 {
     own.close()
     0
 }
+
+priv linear struct Listening { folder: str, below: bool, place: u64, ears: sys.heard.Ears }
+/// The thread of one place of `sys.heard.Ears`. It marks what it hears by itself.
+@c_fn("window_ears")
+pub fn listens(key: u64) -> u32 {
+    let Listening { folder, below, place, ears } = std.hot.box_into_inner<Listening>(key)
+    provide { std.sys.SystemFs, Windows, Linux, sys.files.Native } {
+        let which = sys.heard.folder_at(folder)
+        // What is written on another computer no system here tells of for certain. Such a folder is looked at by whoever rests on it.
+        if !tells_all(folder, below) { ears.loses(place) } else if move (try Watch.open(folder, below, true)) is .Ok(watch) {
+            if ears.opened(place, which, watch.stopped) {
+                while watch.next() is .Some(change) {
+                    if change is .Lost { break }
+                    ears.hears(place)
+                }
+            }
+            // Before its event is closed.
+            ears.loses(place)
+            watch.close()
+        } else { ears.loses(place) }
+    }
+    ears.release()
+    0
+}
+/// Whether the system hears of every change there: on a drive of this computer, and on Linux with nothing of another kind mounted below it.
+priv fn tells_all(folder: str, below: bool) -> bool needs { Linux, std.sys.Fs, sys.files.Native } {
+    if !sys.files.Drive.of_recording(folder).is_kept() || needs_rescan(folder) { return false }
+    if !below || !(std.os.target() is .Linux) { return true }
+    let top = sys.heard.folder_at(folder)
+    let waiting: Vec<str> = [folder.clone()]
+    while (try waiting.pop()).ok() is .Some(next) {
+        for entry in std.sys.Fs.list(next) ?? [] {
+            if !(entry.kind is .Dir) { continue }
+            let own = sys.files.join(next, entry.name)
+            let here = sys.heard.folder_at(own)
+            if here is .Some(there) && top is .Some(own_top) && there.0 != own_top.0 && needs_rescan(own) { return false }
+            waiting.push(own)
+        }
+    }
+    true
+}
+/// Watches those of these folders that nobody watches yet, and waits until the system does, at most `within` nanoseconds: one on a drive that doesn't answer vouches for nothing until it is open.
+pub fn listen_at(ears: sys.heard.Ears, folders: [(str, bool)], within: u64) needs { Callbacks, sys.threads.Native, std.sys.Clock, std.sys.Fs } {
+    ears.look_after()
+    for (folder, below) in folders {
+        let .Some(place) = ears.place_for(folder, below) else { continue }
+        if move sys.threads.alone(Callbacks.listens(), Listening { folder: folder.clone(), below, place, ears: ears.share() }) is .Some(left) {
+            let Listening { ears: own, .. } = move left
+            own.loses(place)
+            own.release()
+        }
+    }
+    let until = std.perf.now_ns() + within
+    while ears.are_opening() && std.perf.now_ns() < until { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+/// Ends all of these watchers and waits for nobody.
+pub fn end_listening(ears: sys.heard.Ears) needs { Windows, Linux } { ears.end { number => Stopper { event: number }.stop() } }
 
 /// A folder that is watched from a task, which gives its place to others while it waits.
 ///

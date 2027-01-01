@@ -4,17 +4,28 @@ namespace content.layers
 
 /// One for a program, lent to all who mount (`mount_recorded_beside`). Nothing stays in it once no mount is being made: whoever comes later finds the layers in the cache folder, and asks whether they
 /// are as they were. It has to be closed.
-pub struct Walks { priv turns: sys.turns.Turns, priv held: std.sync.Mutex<HeldWalks> }
+/// `ears`: what the watchers of the folders have heard, for all these mounts.
+pub struct Walks { priv turns: sys.turns.Turns, priv held: std.sync.Mutex<HeldWalks>, pub ears: sys.heard.Ears }
 /// `mounts`: how many are being made. `walked`: how many layers were walked through and how many taken over, for tests.
+/// `since`: what the ears had heard when the first of these mounts began: whatever one takes over from another is no older than that.
 /// `shelves`: validated warm shelves shared while concurrent mounts run; cleared as soon as no mount is in flight.
-priv struct HeldWalks { mounts: u64, found: Vec<(str, LookedThrough)>, walked: (u64, u64), shelves: Vec<(str, ShelfHit)>, shelf_hits: (u64, u64) }
-pub fn Walks.new() -> Walks { Walks { turns: sys.turns.Turns.new(), held: std.sync.Mutex.new(HeldWalks { mounts: 0, found: [], walked: (0, 0), shelves: [], shelf_hits: (0, 0) }) } }
+priv struct HeldWalks { mounts: u64, since: Vec<sys.heard.Ear> = [], found: Vec<(str, LookedThrough)>, walked: (u64, u64), shelves: Vec<(str, ShelfHit)>, shelf_hits: (u64, u64) }
+pub fn Walks.new() -> Walks { Walks { turns: sys.turns.Turns.new(), held: std.sync.Mutex.new(HeldWalks { mounts: 0, found: [], walked: (0, 0), shelves: [], shelf_hits: (0, 0) }), ears: sys.heard.Ears.new() } }
 pub fn Walks.close(move walks: Walks) {
-    let Walks { turns, held } = move walks
+    let Walks { turns, held, ears } = move walks
+    ears.release()
     turns.close()
     let _ = held.into_inner()
 }
-fn Walks.begin(walks: Walks) { walks.held.with { mut held => held.mounts += 1 } }
+/// What had been heard before anything was looked at that this mount may be given: its own looks, and those of the mounts that are being made already.
+fn Walks.begin(walks: Walks) -> Vec<sys.heard.Ear> needs { std.sys.Fs } {
+    walks.ears.look_after()
+    walks.held.with { mut held =>
+        held.mounts += 1
+        if held.mounts == 1 { held.since = walks.ears.now() }
+        held.since.clone()
+    }
+}
 fn Walks.end(walks: Walks) {
     let (left, left_shelves) = walks.held.with { mut held =>
         held.mounts -= 1

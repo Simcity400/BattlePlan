@@ -637,6 +637,8 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
             return Edition {}
         }
         let before_mount = std.perf.now_ns()
+        // The campaign's keeper has the folders watched in a few milliseconds. A mount that began before that would have to look at all of them once more.
+        if walks is .Some(own) { while !own.ears.are_settled() && !stop.requested() && std.perf.now_ns() < before_mount + WATCH_WAIT { let _ = try std.tasks.sleep(std.time.millis(1)) } }
         let mount = content.layers.mount_recorded_beside(campaign.content.mounted_as(identity), move one_pack(move held), missing, content.layers.ResolveOptions { is_for_map: true, ..ask.places.clone() }, .Some(stop), mut memory, walks)?
         if marks is .Some(own) { own.tell(before_mount, std.perf.now_ns(), 0, { => "still map: the mount" }) }
         let dressed = try dress_mount(mut mount, ask, identity, stop)

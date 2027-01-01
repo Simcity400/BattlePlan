@@ -3,9 +3,8 @@
 /// its layers; what the launcher enables, and DLC that come later, are for the next one.
 ///
 /// ```
-/// let folders = mount.folders()              // to be watched by whoever can (window.changes)
-/// mount.listen(folders)                      // from here on `mount.stir()` with every change that the watcher tells of
-/// mount.admit()?                             // looks again only if something stirred
+/// let before = ears.now()                    // who mounts beside watchers asks this before his first look (`mount_recorded_beside`)
+/// mount.admit()?                             // looks only at what no folder vouches for that has been quiet since
 /// ```
 ///
 /// A file that changed outside the recording's content identity changes no digest of the layers; only this tells of it.
@@ -46,6 +45,10 @@ struct Seen {
     doubted: Set<str> = Set.new()
     /// How often the mount had stirred when this began.
     since: u64 = 0
+    /// Files that no folder vouches for: archives, and those that have other names as well, through which they may be written without a word in this folder.
+    elsewhere: Set<str> = Set.new()
+    /// Whether it is known which files have other names. Until then no folder vouches for its files.
+    is_counted: bool = true
 }
 fn Seen.new() -> Seen { Seen { paths: Map.new(), links: Map.new() } }
 fn Seen.doubting(doubted: Set<str>) -> Seen { Seen { paths: Map.new(), links: Map.new(), doubted: doubted.clone() } }
@@ -56,6 +59,11 @@ fn Seen.note(mut seen: Seen, path: str, move witness: Witness) -> bool {
     known.push(witness)
     seen.paths.insert(path.clone(), known)
     true
+}
+/// The same of a file that no folder vouches for.
+fn Seen.note_elsewhere(mut seen: Seen, path: str, move witness: Witness) -> bool {
+    let _ = seen.elsewhere.insert(path.clone())
+    seen.note(path, move witness)
 }
 /// What stands there now in place of what was seen the same way. A path that nobody has looked at stays unknown.
 fn Seen.see_again(mut seen: Seen, path: str, witness: Witness) {
@@ -88,8 +96,11 @@ fn Seen.join(mut seen: Seen, other: Seen) {
     other.links.for_each { path, link => seen.link(path, link) }
     for (path, witness) in other.rows() { let _ = seen.note(path, witness.clone()) }
     for folder in other.broken { seen.broken.push(folder.clone()) }
+    other.elsewhere.for_each { path => { let _ = seen.elsewhere.insert(path.clone()) } }
 }
+/// A file that is named by itself: a descriptor, the game's program. These are few, and nobody has counted their names, so they are asked at every look.
 fn Seen.file(mut seen: Seen, path: str) needs { content.Files } {
+    let _ = seen.elsewhere.insert(path.clone())
     if seen.knows_file(path) { return }
     let own = try std.sys.Fs.stat(path)
     if own is .Ok(stat) && !(stat.kind is .Symlink) {
@@ -162,6 +173,17 @@ priv fn Seen.hears(seen: Seen, folder: str, watched: Watched) -> bool {
     let .Some(link) = seen.link_on(folder) else { return heard(folder, watched.sound) }
     heard(seen.truly(folder), watched.sound) && seen.hears(folder_above(link), watched)
 }
+/// Whether what was heard in one of these folders may have been of this path, by its own name or by where a link leads.
+priv fn Seen.lies_in(seen: Seen, path: str, folders: Vec<(str, bool)>) -> bool {
+    for place in [path.clone(), folder_above(path), seen.truly(path), folder_above(seen.truly(path))] { if heard(place, folders) { return true } }
+    // Each link on the way may have been led elsewhere.
+    let at = path.clone()
+    while seen.link_on(at) is .Some(link) {
+        at = folder_above(link)
+        if heard(at, folders) || heard(seen.truly(at), folders) { return true }
+    }
+    false
+}
 /// Whether the watcher tells of every change after which the path would not be as it was seen. If in doubt it does not, and the path is
 /// looked at every time.
 fn Seen.told(seen: Seen, path: str, witness: Witness, watched: Watched) -> bool {
@@ -173,6 +195,11 @@ fn Seen.told(seen: Seen, path: str, witness: Witness, watched: Watched) -> bool 
         .Names(.None) | .Files(.None) => seen.hears(folder_above(path), watched)
         .File(_) => seen.hears(folder_above(path), watched) && (if seen.links.get_cloned(path) is .Some(link) { heard(link.place.0, watched.sound) } else { true })
     }
+}
+/// Whether the path need not be looked at as long as the watcher is quiet: he tells of every change (`told`), and none can come from where he hears nothing, through another name of the file.
+fn Seen.is_vouched(seen: Seen, path: str, witness: Witness, watched: Watched) -> bool {
+    let is_sure = match witness { .Files(.Some(_)) => seen.is_counted, .File(_) => !seen.elsewhere.contains(path), _ => true }
+    is_sure && seen.told(path, witness, watched)
 }
 /// Whether somebody wrote the true name of a place, in whatever letters: then no link leads there.
 priv fn same_place(path: str, real: str) -> bool {
@@ -279,9 +306,14 @@ linear struct Standing {
 }
 struct Held {
     seen: Seen
-    /// What a watcher tells of, while one does, and what it does not tell of.
-    watched: Option<Watched>
+    /// The folders that are watched, each with how much had been heard there when all below it was last found as it was; and what their watchers do not tell of.
+    ears: Option<sys.heard.Ears>
+    vouching: Vec<sys.heard.Ear> = []
     outside: Vec<(str, Witness)>
+    /// Folders in which something was heard since. And what the looks under way were sent for, each by its number: until one has ended well whoever asks beside it looks at the same.
+    loud: Vec<(str, bool)> = []
+    under_way: Vec<(u64, Vec<(str, bool)>, bool)> = []
+    looks: u64 = 0
     /// What only the visual mods rest on that are shown now, and the links on the way there; and the folders and archives of such mods that
     /// something was read from.
     shown: Vec<(str, Witness)>
@@ -289,9 +321,9 @@ struct Held {
     shown_read: Set<str>
     /// What visual mods that are shown no longer rested on where something was read from them, and the links on the way there.
     kept: Seen
-    /// How often something stirred, and how often it had when all was last found as it was.
+    /// How often something stirred, and whether all has to be looked at, whoever vouches for it.
     stirred: u64
-    quiet: Option<u64>
+    owes_all: bool
     /// What was read, by its true place and a digest of its bytes, in layers whose files have none that could refuse them.
     read: Map<str, u64>
     /// How often somebody asked for the files of the mods, with or without success, by the names that their layers have for them, in small letters: who came later counts too, and whoever only compared what a file says doesn't (`Layers.look_into`).
@@ -325,24 +357,30 @@ struct Held {
     /// Layers whose digests were computed by `weigh` and are waiting for `keep_made` to write `layer-*.bin`.
     unsaved_layers: Option<(str, Vec<Layer>)> = .None
 }
-fn Standing.new(move seen: Seen) -> Standing { Standing { changed: std.sync.Shared.new_atomic(false), held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), kept: Seen.new(), stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: [], doubted: [], failed: 0 }) } }
+fn Standing.new(move seen: Seen) -> Standing { Standing { changed: std.sync.Shared.new_atomic(false), held: std.sync.Mutex.new(Held { seen, ears: .None, outside: [], shown: [], shown_links: [], shown_read: Set.new(), kept: Seen.new(), stirred: 0, owes_all: false, read: Map.new(), met: .None, stale: [], doubted: [], failed: 0 }) } }
 fn Standing.close(move standing: Standing) {
     let Standing { held, changed } = move standing
     std.sync.Shared.release_atomic(move changed)
-    let _ = held.into_inner()
+    let Held { ears, .. } = held.into_inner()
+    if move ears is .Some(own) { own.release() }
 }
 fn Standing.note_change(standing: Standing) { standing.changed.with { flag => flag.store(true, std.sync.Ordering.Release) } }
-/// Finds out anew what the watcher does not tell of.
-priv fn Held.sort_out(mut held: Held) {
+fn Held.watched(held: Held) -> Watched { watched_by([(one.folder.clone(), one.below) for one in held.vouching]) }
+/// Finds out anew what the watchers do not tell of.
+fn Held.sort_out(mut held: Held) {
     let outside: Vec<(str, Witness)> = []
-    if held.watched is .Some(watched) {
-        for (path, witness) in held.seen.rows() { if !held.seen.told(path, witness, watched) { outside.push((path.clone(), witness.clone())) } }
-        for (path, witness) in held.kept.rows() { if !held.kept.told(path, witness, watched) { outside.push((path.clone(), witness.clone())) } }
+    if !held.vouching.is_empty() {
+        let watched = held.watched()
+        for (path, witness) in held.seen.rows() { if !held.seen.is_vouched(path, witness, watched) { outside.push((path.clone(), witness.clone())) } }
+        for (path, witness) in held.kept.rows() { if !held.kept.is_vouched(path, witness, watched) { outside.push((path.clone(), witness.clone())) } }
     }
     held.outside = outside
 }
 /// For a reader that is about to look at more. What it notes comes back with `take`.
-fn Standing.begin(standing: Standing) -> Seen { standing.held.with { mut held => Seen { paths: Map.new(), links: held.seen.links.clone(), since: held.stirred, doubted: held.seen.doubted.clone() } } }
+fn Standing.begin(standing: Standing) -> Seen { standing.held.with { mut held =>
+    held.hark()
+    Seen { paths: Map.new(), links: held.seen.links.clone(), since: held.stirred, doubted: held.seen.doubted.clone() }
+} }
 fn Standing.doubted(standing: Standing) -> Set<str> { standing.held.with { mut held => held.seen.doubted.clone() } }
 /// Takes over what a reader has seen, and gives what is new of it. If something stirred meanwhile it may have been there, and whoever
 /// looked then did not know of it: the next `admit` looks again.
@@ -350,13 +388,19 @@ fn Standing.take(standing: Standing, seen: Seen) -> Vec<(str, Witness)> {
     standing.held.with { mut held =>
         seen.links.for_each { path, link => if !held.seen.links.contains(path) { held.seen.links.insert(path.clone(), link.clone()) } }
         for folder in seen.broken { held.seen.broken.push(folder.clone()) }
+        let is_other = false
+        seen.elsewhere.for_each { path => if held.seen.elsewhere.insert(path.clone()) { is_other = true } }
         let fresh: Vec<(str, Witness)> = []
+        let watched = held.watched()
         for (path, witness) in seen.rows() {
             if !held.seen.note(path, witness.clone()) { continue }
-            if held.watched is .Some(watched) && !held.seen.told(path, witness, watched) { held.outside.push((path.clone(), witness.clone())) }
+            if !held.vouching.is_empty() && !held.seen.is_vouched(path, witness, watched) { held.outside.push((path.clone(), witness.clone())) }
             fresh.push((path.clone(), witness.clone()))
         }
-        if fresh.len() > 0 && held.stirred != seen.since { held.stirred += 1 }
+        // A file that was vouched for until now may be one of them.
+        if is_other { held.sort_out() }
+        held.hark()
+        if fresh.len() > 0 && held.stirred != seen.since { held.owes_all = true }
         fresh
     }
 }
@@ -469,20 +513,24 @@ priv fn Mount.folders_for(mount: Mount, mods: bool) -> Vec<(str, bool)> {
         if !mods {
             for (_, witness) in held.seen.rows() { if witness is .Root(.Some(root)) { all.push((folder_above(root.0), false)) } }
         }
-        // One that lies in another is watched with it.
-        let kept: Vec<(str, bool)> = []
-        for at in 0..all.len() {
-            let covered = all[at].0 == ""
-            for other in 0..all.len() {
-                if other == at || covered { continue }
-                let (folder, below) = all[other]
-                let same = folder == all[at].0
-                covered = if same { below && !all[at].1 || below == all[at].1 && other < at } else { below && lies_below(all[at].0, folder) }
-            }
-            if !covered { kept.push(all[at].clone()) }
-        }
-        kept
+        fewest(all)
     }
+}
+/// Without those that are watched with another one in which they lie.
+fn fewest(all: Vec<(str, bool)>) -> Vec<(str, bool)> {
+    // One that lies in another is watched with it.
+    let kept: Vec<(str, bool)> = []
+    for at in 0..all.len() {
+        let covered = all[at].0 == ""
+        for other in 0..all.len() {
+            if other == at || covered { continue }
+            let (folder, below) = all[other]
+            let same = folder == all[at].0
+            covered = if same { below && !all[at].1 || below == all[at].1 && other < at } else { below && lies_below(all[at].0, folder) }
+        }
+        if !covered { kept.push(all[at].clone()) }
+    }
+    kept
 }
 /// A reader can still draw the previous edition while another one is
 /// checked. Do not invalidate it just because the editor saved a file.
@@ -533,54 +581,160 @@ priv fn link_rows(links: Map<str, Link>) -> Vec<(str, Link)> {
     rows.sort_by { a, b => a.0.cmp(b.0) }
     rows
 }
-/// Somebody watches these folders from now on and calls `stir` with every change. Watch first, then call this, and name only those that
-/// are watched: what no watcher tells of is looked at by every `admit`.
-pub fn Mount.listen(mount: Mount, folders: Vec<(str, bool)>) {
-    let watched = watched_by(folders)
+/// These folders were watched before anybody looked at what lies in them for this mount (`Ears.now`): what was quiet since is as it was found.
+fn Mount.trust(mount: Mount, ears: sys.heard.Ears, before: Vec<sys.heard.Ear>) {
     mount.standing.held.with { mut held =>
-        held.watched = .Some(watched.clone())
+        held.hold(ears)
+        held.vouching = before.clone()
         held.sort_out()
-        held.stirred += 1
     }
 }
-/// Something changed below a watched folder: the next `admit` looks.
-pub fn Mount.stir(mount: Mount) { mount.standing.held.with { mut held => held.stirred += 1 } }
-/// The watcher is gone: every `admit` looks.
-pub fn Mount.deafen(mount: Mount) { mount.standing.held.with { mut held => held.watched = .None } }
-/// How often something stirred, or nothing while nobody watches. Two equal answers: nothing changed between them.
-pub fn Mount.stirrings(mount: Mount) -> Option<u64> { mount.standing.held.with { mut held => if held.watched is .Some(_) { .Some(held.stirred) } else { .None } } }
+/// What is heard by now where this mount hears, for another one that is made of the same folders.
+fn Mount.heard_now(mount: Mount) -> Vec<sys.heard.Ear> needs { std.sys.Fs } {
+    mount.standing.look_after()
+    mount.standing.held.with { mut held => if held.ears is .Some(ears) { ears.now() } else { [] } }
+}
+/// See `Ears.look_after`. Nobody waits for the disk while he holds the standing.
+priv fn Standing.look_after(standing: Standing) needs { std.sys.Fs } {
+    let ears: Option<sys.heard.Ears> = standing.held.with { mut held => if held.ears is .Some(own) { .Some(own.share()) } else { .None } }
+    if move ears is .Some(own) {
+        own.look_after()
+        own.release()
+    }
+}
+/// It is known by now which files of the mount have other names.
+fn Standing.count_names(standing: Standing, several: [(str, FileStamp)]) {
+    standing.held.with { mut held =>
+        for (path, stamp) in several { let _ = held.seen.note_elsewhere(path, .File(.Some(stamp))) }
+        held.seen.is_counted = true
+        held.sort_out()
+    }
+}
+/// As `trust`, by the ears of the other mount.
+fn Mount.trust_as(mount: Mount, other: Mount, before: Vec<sys.heard.Ear>) {
+    if before.is_empty() { return }
+    other.standing.held.with { mut held => if held.ears is .Some(ears) { mount.trust(ears, before) } }
+}
+/// Those of its folders (`folders`) that no watcher tells of yet.
+pub fn Mount.unheard(mount: Mount) -> Vec<(str, bool)> {
+    let all = mount.folders()
+    mount.standing.held.with { mut held =>
+        let by = [(one.folder.clone(), one.below) for one in held.vouching]
+        all.retain({ one => !by.any({ own => own.0 == one.0 && (own.1 || !one.1) || own.1 && lies_below(one.0, own.0) }) })
+    }
+    all
+}
+/// Takes in the folders that are watched only now. Whatever happened there since the mount was made is looked for once, by the next `admit`.
+pub fn Mount.listen(mount: Mount, ears: sys.heard.Ears) {
+    mount.standing.held.with { mut held =>
+        held.hold(ears)
+        held.take_ears()
+    }
+}
+/// The same of those that the system has opened since, for on a full computer that may take longer than anybody waits for it.
+priv fn Held.take_ears(mut held: Held) {
+    let now: Vec<sys.heard.Ear> = if held.ears is .Some(ears) { ears.now() } else { [] }
+    let is_other = false
+    for one in now {
+        if held.vouching.any({ own => own.place == one.place }) { continue }
+        held.loud.push((one.folder.clone(), one.below))
+        held.vouching.push(one.clone())
+        held.stirred += 1
+        is_other = true
+    }
+    if is_other { held.sort_out() }
+}
+/// Somebody else was told of a change in this folder. The next `admit` looks there, for the mount's own ears may hear of it only a moment later.
+pub fn Mount.hears(mount: Mount, folder: (str, bool)) {
+    mount.standing.held.with { mut held =>
+        held.stirred += 1
+        held.loud.push((folder.0.clone(), folder.1))
+    }
+}
+/// The next `admit` looks at everything.
+pub fn Mount.stir(mount: Mount) {
+    mount.standing.held.with { mut held =>
+        held.stirred += 1
+        held.owes_all = true
+    }
+}
+priv fn Held.hold(mut held: Held, ears: sys.heard.Ears) { if move std.mem.replace(mut held.ears, .Some(ears.share())) is .Some(before) { before.release() } }
+/// Asks the watchers what they have heard since. One that has ended vouches for nothing any more.
+priv fn Held.hark(mut held: Held) {
+    let (told, is_other) = (Vec.new<Option<u64>>(), false)
+    if held.ears is .Some(ears) { for one in held.vouching { told.push(ears.times(one.place)) } }
+    let left: Vec<sys.heard.Ear> = []
+    for at in 0..told.len() {
+        let one = held.vouching[at].clone()
+        if told[at] == .Some(one.times) {
+            left.push(one)
+            continue
+        }
+        held.stirred += 1
+        if told[at] is .Some(times) {
+            held.loud.push((one.folder.clone(), one.below))
+            one.times = times
+            left.push(one)
+        } else { is_other = true }
+    }
+    held.vouching = left
+    if is_other { held.sort_out() }
+}
 
 /// Fails if any file or folder that the mount rests on is not as it was. After that the mount is over: mount anew.
 pub fn Mount.validate(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, true)? }
-/// The same, but does not look while a watcher is there and nothing stirred.
+/// The same, but looks only at what no watcher tells of, and below the folders in which something was heard.
 pub fn Mount.admit(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, false)? }
 /// The same for whoever writes what was made, who gives way to a newer save (`Mount.let_go_of_keeping`).
 fn Mount.admit_for_keeping(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, false, true)? }
 priv fn look_again(mount: Mount, all: bool, gives_way: bool = false) needs { content.Reading } fails { content.Failure } {
     // Whoever loads asks this when he has read everything.
     mount.rest()
-    let (met, stale, ticket, interrupted) = mount.standing.held.with { mut held => (held.met.clone(), !held.stale.is_empty(), held.stirred, held.interrupted.clone()) }
+    let (met, stale, interrupted) = mount.standing.held.with { mut held => (held.met.clone(), !held.stale.is_empty(), held.interrupted.clone()) }
     if interrupted is .Some(last) { fail content.Failure { cause: .System, why: last.1.clone() } }
     if met is .Some(why) { fail content.Failure.invalid(why) }
     if stale { fail content.Failure.invalid("content generation needs to be refreshed") }
-    let asked: Vec<(str, Witness)> = mount.standing.held.with { mut held =>
-        let quiet = !all && held.watched is .Some(_) && held.quiet == .Some(held.stirred)
-        if quiet { held.outside.clone() } else {
-            let rows = held.seen.rows()
-            for one in held.kept.rows() { rows.push(one.clone()) }
-            rows
+    if !all { mount.standing.look_after() }
+    // What is heard from here on is for the next one: it may have come behind this look.
+    let (asked, number): (Vec<(str, Witness)>, u64) = mount.standing.held.with { mut held =>
+        held.take_ears()
+        held.hark()
+        let (loud, owed) = (std.mem.replace(mut held.loud, []), std.mem.replace(mut held.owes_all, false))
+        for other in held.under_way {
+            for one in other.1 { loud.push(one.clone()) }
+            owed = owed || other.2
         }
+        held.looks += 1
+        held.under_way.push((held.looks, loud.clone(), owed))
+        if !all && !owed && !held.vouching.is_empty() && loud.is_empty() { return (held.outside.clone(), held.looks) }
+        let rows = held.seen.rows()
+        for one in held.kept.rows() { rows.push(one.clone()) }
+        if !all && !owed && !held.vouching.is_empty() {
+            let others = held.outside.clone()
+            rows.retain({ one => held.seen.lies_in(one.0, loud) || others.contains(one) })
+        }
+        (rows, held.looks)
     }
     let doubted = mount.standing.doubted()
     let answers = std.tasks.par_map(asked) { one => gives_way && mount.gives_way() || still(one.0, one.1, doubted) }
-    if gives_way && mount.gives_way() { fail content.Failure { cause: .Stopped, why: "a newer save came" } }
+    if gives_way && mount.gives_way() {
+        mount.standing.held.with { mut held =>
+            for own in held.under_way {
+                if own.0 != number { continue }
+                held.owes_all = held.owes_all || own.2
+                for one in own.1 { held.loud.push(one.clone()) }
+            }
+            held.under_way.retain({ own => own.0 != number })
+        }
+        fail content.Failure { cause: .Stopped, why: "a newer save came" }
+    }
     let changed: Vec<str> = [asked[at].0.clone() for at in 0..answers.len() if !answers[at]]
     if !changed.is_empty() {
         mount.standing.note_change()
         mount.standing.held.with { mut held => for path in changed { held.stale.push(path.clone()) } }
         fail content.Failure.invalid("content generation changed since resolution: ${changed[0]}")
     }
-    mount.standing.held.with { mut held => held.quiet = .Some(ticket) }
+    mount.standing.held.with { mut held => held.under_way.retain({ own => own.0 != number }) }
 }
 /// Whether nothing that is made from this mount may be kept: a file changed under it, or one could not be read.
 pub fn Mount.is_unsound(mount: Mount) -> bool { mount.standing.held.with { mut held => held.met is .Some(_) || !held.stale.is_empty() || held.interrupted is .Some(_) } }

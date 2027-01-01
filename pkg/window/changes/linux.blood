@@ -31,6 +31,8 @@ pub fn needs_rescan(folder: str) -> bool needs { Linux } {
 @repr(C) @derive(Copy)
 pub struct Waiting { file: i32, asked: i16, told: i16 }
 
+const MODIFY: u32 = 0x2
+const ATTRIB: u32 = 0x4
 const CLOSE_WRITE: u32 = 0x8
 const MOVED_FROM: u32 = 0x40
 const MOVED_TO: u32 = 0x80
@@ -43,13 +45,13 @@ const FOLDER: u32 = 0x4000_0000
 const ONLY_FOLDERS: u32 = 0x0100_0000
 const WATCHED: u32 = CLOSE_WRITE | MOVED_FROM | MOVED_TO | CREATE | DELETE | DELETE_SELF | MOVE_SELF
 
-priv fn open_on_linux(folder: str, below: bool) -> Watch needs { Linux, std.sys.Fs } fails { Failed } {
+priv fn open_on_linux(folder: str, below: bool, each_write: bool) -> Watch needs { Linux, std.sys.Fs } fails { Failed } {
     if !(std.os.target() is .Linux) { fail Failed { why: "not Linux" } }
     // Closed in programs we start, and never waits when there is nothing to read.
     let list = Linux.open(0x8_0000 | 0x800)
     if list < 0 { fail Failed { why: "inotify gave no list" } }
     let stopped = Linux.event(0, 0x8_0000 | 0x800)
-    let watch = Watch { folder: folder.clone(), below, handle: list.to_u64(), changed: 0, stopped: stopped.to_u64(), room: 0 }
+    let watch = Watch { folder: folder.clone(), below, each_write, handle: list.to_u64(), changed: 0, stopped: stopped.to_u64(), room: 0 }
     let refused: Option<str> = if stopped < 0 { .Some(folder.clone()) } else { watch.add_all() }
     if refused is .Some(place) {
         let Watch { .. } = move watch
@@ -67,7 +69,7 @@ priv fn Watch.add_all(watch: Watch) -> Option<str> needs { Linux, std.sys.Fs } {
     if !(std.os.target() is .Linux) { return .Some(watch.folder.clone()) }
     let waiting: Vec<str> = [watch.folder.clone()]
     while (try waiting.pop()).ok() is .Some(next) {
-        let added = provide { std.mem.Arena } { Linux.add(watch.handle.to_i32(), (try std.ffi.CStr.from_str(next)).ok() ?? c"", WATCHED | ONLY_FOLDERS) }
+        let added = provide { std.mem.Arena } { Linux.add(watch.handle.to_i32(), (try std.ffi.CStr.from_str(next)).ok() ?? c"", WATCHED | ONLY_FOLDERS | (if watch.each_write { MODIFY | ATTRIB } else { 0 })) }
         if added < 0 && (next == watch.folder || (std.sys.Fs.exists(next) ?? true)) { return .Some(next) }
         if !watch.below { break }
         for entry in std.sys.Fs.list(next) ?? [] {

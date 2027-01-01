@@ -596,6 +596,8 @@ priv fn keep_campaign(ask: OpeningAsk, stops: Stops, states: std.sync.Channel<Be
     // One, or none. They stay open while the recorder saves: reading them takes seconds, and beside a game that saves sooner than that nobody would ever get a name.
     let held = Vec.new_linear<HeldFiles>()
     let request = ask.clone()
+    inbox.walks.ears.enters()
+    defer if inbox.walks.ears.leaves() { window.changes.end_listening(inbox.walks.ears) }
     loop {
         request.reading = .Some(begun.known.revision)
         let scan = record.write.Stop.new()
@@ -655,6 +657,20 @@ fn Keeping.open(mut keeping: Keeping, ask: OpeningAsk, known: campaign.open.Know
         if keeping.waits_for_drive(orders, stops) { return move out }
     }
 }
+/// Has the folders watched in which the last mount of these files looked, before anybody looks there for the next one: what stays quiet from then on nobody has to look at again.
+fn watch_for(identity: content.layers.Identity, places: content.layers.ResolveOptions, inbox: Inbox, within: u64 = WATCH_WAIT) needs { content.Reading, window.changes.Callbacks, sys.threads.Native, std.sys.Clock } {
+    window.changes.listen_at(inbox.walks.ears, content.layers.folders_before(identity, places), within)
+    inbox.walks.ears.settle()
+}
+/// The folders that are known only behind the mount, as at a first opening. What happened there meanwhile is looked for once.
+fn watch_rest(mount: content.layers.Mount, inbox: Inbox, within: u64 = WATCH_WAIT) needs { window.changes.Callbacks, sys.threads.Native, std.sys.Clock, std.sys.Fs } {
+    let more = mount.unheard()
+    if more.is_empty() { return }
+    window.changes.listen_at(inbox.walks.ears, more, within)
+    mount.listen(inbox.walks.ears)
+}
+/// So long, in nanoseconds, a mount waits for the system to watch its folders. One that takes longer is looked at as if nobody watched.
+const WATCH_WAIT: u64 = 30_000_000
 /// Reusing an open mount also reuses its path, the pack (or its absence) and the decision to
 /// withhold names. A recording's merged identity alone cannot say what each session verified.
 fn is_same_game(one: Begun, other: Begun) -> bool {
@@ -686,6 +702,7 @@ priv fn keep_with(
                 if keeping.waits(orders, stops, { => inbox.is_reading_anew() }) { break }
                 continue
             }
+            watch_for(campaign.content.mounted_as(records.identity), keeping.places, inbox)
             let opened = campaign.content.Files.open_beside(on, records, keeping.places, stops.files, mut keeping.memory, mut unpacker, .Some(inbox.walks))
             if opened.is_unread() {
                 opened.close()
@@ -693,6 +710,7 @@ priv fn keep_with(
                 continue
             }
             opened.share_with(inbox.shelf)
+            if (try opened.mount()) is .Ok(mount) { watch_rest(mount, inbox) }
             held.push_linear(HeldFiles { own: campaign.content.Content.nothing(opened), telling: campaign.content.Telling.new(), files: move opened })
         }
         let since = keeping.heard
@@ -760,6 +778,7 @@ fn pause(stops: Stops, rests: () -> bool) needs { std.tasks.Tasks } { for _ in 0
 fn is_unread(failure: content.Failure) -> bool { failure.cause is .Unread }
 priv const NO_RECORDS: str = "The recording was opened for questions alone, so names and definitions are not read from it"
 priv fn report_mods(given: LaneGiven, folder: (str, bool), reported: Mutex<content.layers.ModsTold>) needs { Outside, window.changes.Callbacks } {
+    given.files.hear(folder)
     let .Ok(mount) = try given.files.mount() else { return }
     for check in move mount.check_mods(folder, given.stops.files) {
         reported.with { mut told => told.note(check) }
@@ -781,7 +800,7 @@ priv fn keep_beside(
     let over = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
     let (starting, pending) = (std.sync.Atomic.new(folders.len()), std.sync.Atomic.new(false))
     let reported = Mutex.new<content.layers.ModsTold>(content.layers.ModsTold.nothing())
-    sys.called.beside(texts) { => sys.called.beside(pictures) { => sys.called.beside(feeds) { => sys.called.beside(windows) { => sys.called.beside({ => if compares { compare(compare_go) } }) { => sys.called.beside({ => watch_layers(folders, over, starting, pending, orders) { folder => checks(folder, reported) } }) { =>
+    sys.called.beside(texts) { => sys.called.beside(pictures) { => sys.called.beside(feeds) { => sys.called.beside(windows) { => sys.called.beside({ => if compares { compare(compare_go) } }) { => sys.called.beside({ => watch_layers(folders, over, starting, pending, orders, { => given.files.hear_all() }) { folder => checks(folder, reported) } }) { =>
         done = try keep_round(given, records, mut own, mut line, mut keeping, work, pending, compares, .Some(compare_go))
         sys.threads.say(over)
         compare_go.close()
@@ -828,8 +847,8 @@ fn FolderLooks.look(looks: FolderLooks, place: u64, look: () -> ()) {
 }
 /// Watches all the folders from one task until `over` is said. `changed`: what is looked at in a folder in which something changed, by tasks of the pool, so that a slow drive holds up only those.
 ///
-/// One check closes the gap between mounting and the last watch starting. Real changes wake the keeper even while another drive is still opening.
-fn watch_layers(folders: [(str, bool)], over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, changed: ((str, bool)) -> ()) needs { window.changes.Following, std.tasks.Tasks } {
+/// One check closes the gap between mounting and the last watch starting: `begun` comes before it. Real changes wake the keeper even while another drive is still opening.
+fn watch_layers(folders: [(str, bool)], over: Mutex<sys.threads.Stop>, starting: std.sync.Atomic<u64>, pending: std.sync.Atomic<bool>, orders: std.sync.Channel<KeeperWork>, begun: () -> (), changed: ((str, bool)) -> ()) needs { window.changes.Following, std.tasks.Tasks } {
     let (due, looks) = (sys.called.Called.new<u64>(), FolderLooks.of(folders.len()))
     sys.called.beside({ => sys.called.hand_out(due, std.tasks.Tasks.width(), { number => due.take_all(number, { move place => looks.look(place) { =>
         changed(folders[place])
@@ -850,7 +869,10 @@ fn watch_layers(folders: [(str, bool)], over: Mutex<sys.threads.Stop>, starting:
             let (place, heard) = match watchers.next(.Some(over), next) { .Said(own) => own, .Quiet => continue, .Over => break }
             if !has_begun[place] {
                 has_begun[place] = true
-                if starting.fetch_sub(1, .AcqRel) == 1 && !pending.swap(true, .AcqRel) { let _ = orders.send(.News) }
+                if starting.fetch_sub(1, .AcqRel) == 1 {
+                    begun()
+                    if !pending.swap(true, .AcqRel) { let _ = orders.send(.News) }
+                }
             } else if heard is .Changed(_) && looks.asks(place) { let _ = due.send(place) }
             if heard is .Changed(.Listing) { continue }
             // A drive or its watch was lost. Its parent cannot hear a write inside it. Recheck on rearming, even if the folder looks unchanged.
