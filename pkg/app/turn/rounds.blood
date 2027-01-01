@@ -532,7 +532,7 @@ priv fn App.rounds_on(
     if !a.wants_held_steps() { hours.held.defer_holding() }
     for group in order { for step in group { a.own.maps.requested_parts[step.index()] = true } }
     // As the live map will be opened (`opened_live`); if the user has chosen otherwise by then, it makes its own.
-    let ahead = map.world.ViewAhead { passes, quality: quality_of(a.own.maps.shown.graphics), format, relief: parts.relief.clone(), flags: hours.flags.clone() }
+    let ahead = map.world.ViewAhead { passes, quality: quality_of(a.own.maps.shown.graphics), format, relief: parts.relief.clone(), first: hours.shown.clone() }
     let given = map.world.LoadGiven { basis, card: hand, shaders: shades.store, ask: own.ask, ahead: .Some(ahead), kernels: .Some(signs.kernels), beside: .Some(signs.ahead), marks: .Some(around.inbox.marks) }
     signs.lend_ground(parts)
     let raw = std.sync.Channel.unbounded<map.world.Arrival>()
@@ -710,7 +710,7 @@ priv fn App.go_rounds(
                         view_ = a.live_ask_now(with_.basis, hours, place)
                         windows = a.own.maps.live[0].open_windows()
                     }
-                    now = .Some(RevisionAsk { ask, refused: [own.0 for own in parts.refusals()], flags: hours.flags.clone(), view_, windows, is_seen: a.has_map_to_show() && !a.is_map_unseen() })
+                    now = .Some(RevisionAsk { ask, refused: [own.0 for own in parts.refusals()], first: hours.shown.clone(), view_, windows, is_seen: a.has_map_to_show() && !a.is_map_unseen() })
                 }
                 let _ = signs.revision_asks.send(now)
             }
@@ -1093,6 +1093,8 @@ fn keeps_at_rest(source: map.view.Source, looks: [PastDue], given: map.view.MapG
 fn App.is_play_beginning(a: App) -> bool { a.is_playing() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && a.own.maps.live[0].is_at_first_hour() }
 /// The same within a round, so that none has to end for it: what an hour lacks that somebody looks at, or a step without which the hour itself is missing. What lies further ahead comes when the hand is near it, and none of it while
 /// somebody waits for what he has clicked or for the first whole picture (`Maps.follow_first`). Behind a jump the view has opened its one hour itself, so nobody waits for those around it.
+/// Whether the picture on the screen looks in vain for a flag, a sprite, an icon or a portrait that nobody is reading yet. It comes into the still map between two rounds.
+fn App.lacks_on_screen(a: App, world: map.world.World) -> bool { map.input.lacks_pictures(world) || a.own.maps.portraits is .None && map.input.still_waits(world) }
 fn App.begin_hours_step(mut a: App, still: MapStill) {
     a.follow_click(still)
     let (.Some(signs), .Some(steps), .Some(lent), .Some(source)) = (still.signs, still.steps, still.lent, still.source) else { return }
@@ -1114,8 +1116,8 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     a.note_rest()
     let fills = a.fills_to(source.line)
     source.held.fill_at_rest(fills)
-    // The pictures of a moving view come first, as an answer does, and so does the hour to which somebody has gone.
-    if a.is_touched() || a.gives_hours_back() { still.let_step_give_way() }
+    // The pictures of a moving view come first, as an answer does, and so does the hour to which somebody has gone, and what the picture on the screen lacks.
+    if a.is_touched() || a.gives_hours_back() || a.lacks_on_screen(lent.given.world) { still.let_step_give_way() }
     if a.goes_elsewhere(source) { source.leave() }
     if wants_steps || fills is .Some(_) { a.own.maps.holds_for_play = true }
     if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.next_news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) { return }
@@ -1442,7 +1444,7 @@ priv fn put_done(mut a: App, mut parts: map.world.Parts, mut notes: Vec<str>, mo
     }
 }
 /// The counters' names go into the still map, and what portraits it lacks becomes a job of the next round.
-priv fn App.teach_still(mut a: App, with_: RoundGiven, mut parts: map.world.Parts, mut left: Vec<map.input.MapJob>) {
+priv fn App.teach_still(mut a: App, with_: RoundGiven, mut parts: map.world.Parts, mut left: Vec<map.input.MapJob>) needs { wgpu.Gpu } {
     if a.own.films.has_to_teach() { a.own.films.teach(mut parts, with_.basis) }
     if !a.own.maps.live.is_empty() && a.own.maps.live[0].has_to_teach() { a.own.maps.live[0].teach(mut parts, with_.basis) }
     a.own.maps.teach_beside(mut parts, with_.basis)
@@ -1562,7 +1564,7 @@ priv fn App.leaves_lent(mut a: App, still: MapStill, signs: MapSigns) -> bool {
     }
     // Where the hour rests its lanes finish what they are at: that belongs to the picture which somebody waits for, and stopped it would begin again in the next round. While time plays or somebody waits for a click they stop.
     // What was found of the shown hour is on the screen already, so for hours alone nobody stops what belongs to this one: it would begin again in the next round. Pictures and clicks wait for the round's end.
-    let lacks_pictures = signs.for_still.len() != 0 || still.lent is .Some(lent) && map.input.lacks_pictures(lent.given.world)
+    let lacks_pictures = signs.for_still.len() != 0 || still.lent is .Some(lent) && a.lacks_on_screen(lent.given.world)
     if lacks_pictures || has_left_hour || a.is_hour_moving() || a.own.maps.is_click_awaited || !a.wants_load(signs.load) { still.stop_lanes() }
     // Most lanes sleep, and are gone before a turn would have begun: whatever has come goes in at once and not a picture later.
     still.is_through() || begins && still.queue is .Some(queue) && queue.wait_idle(LANES_LEAVE)

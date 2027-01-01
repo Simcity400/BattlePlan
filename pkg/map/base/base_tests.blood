@@ -233,28 +233,6 @@ test "slopes keep their length in every smaller size" {
     }
 }
 
-test "the counters' small pictures share a sheet that a card takes, and a file's number of frames is only counted" {
-    assert fitting_sheet([[64, 64], [200, 32], [16, 16]], 16_384) == [true, true, true] && fitting_sheet([], 16_384).is_empty()
-    // Two that are no trouble each: one as wide as a card, one as high. Without the wide one the others stand side by side.
-    assert fitting_sheet([[16_384, 4], [4, 16_384], [8, 8]], 16_384) == [false, true, true]
-    assert fitting_sheet([[16_384, 4]], 16_384) == [true] && fitting_sheet([[16_385, 4], [4, 4]], 16_384) == [false, true]
-    // The reader's case: 1,024 names on two files.
-    let sizes: Vec<[u32; 2]> = [if at % 2 == 0 { [4_096u32, 4] } else { [4u32, 4_096] } for at in 0..1_024u64]
-    let many = fitting_sheet(sizes, 16_384)
-    let (count, wide, high): (u32, u32, u32) = (0, 0, 0)
-    for at in 0..1_024u64 { if many[at] {
-        count += 1
-        if at % 2 == 0 { wide = 4_096 } else { high = 4_096 }
-    } }
-    let across = cells_across(count)
-    assert count > 0 && across[0] * std.num.max(wide, 4) <= 16_384 && across[1] * std.num.max(high, 4) <= 16_384
-    let atlas = TypeAtlas {
-        size: [100, 50], cells: [TypeCells { first: 0, corner: [0.0, 0.0], size: [10.0, 5.0], step: [10.0, 0.0] }, TypeCells { first: 2_147_483_647, corner: [50.0, 0.0], size: [20.0, 25.0], step: [0.0, 25.0] }]
-        count: 2_147_483_649, icons: std.BTreeMap.new(), declared: std.BTreeSet.new(), uncertain: false
-    }
-    assert atlas.len() == 2_147_483_649 && atlas.uv(1) == [0.1f32, 0.0, 0.2, 0.1] && atlas.uv(2_147_483_648) == [0.5f32, 0.5, 0.7, 1.0] && atlas.frame_size(2_147_483_646) == [10.0, 5.0] && atlas.frame_size(2_147_483_647) == [20.0, 25.0]
-}
-
 test "a picture that no card takes is refused by name" {
     let flat = content.image.Texture.from_rgba(content.image.Rgba { width: 2, height: 3, pixels: Vec.filled(24, 0u8) })
     check_picture("sky", flat, .Srgb)?

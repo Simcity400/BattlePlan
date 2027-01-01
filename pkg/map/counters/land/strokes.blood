@@ -155,16 +155,20 @@ fn Brush.list(brush: Brush, own: Counter, abilities: [AbilityShown], portrait: O
 
 /// The small picture of its kind, in the colour of its side.
 priv fn Brush.put_kind(brush: Brush, mut out: Vec<Stroke>, own: Counter, child: Child) {
-    let (.Some(pick), .Some(picture)) = (own.kind_shown, brush.part.types_picture) else { return }
+    let .Some(pick) = own.kind_shown else { return }
     let .Some(cell) = pick.cell else { return }
     if !pick.is_declared { return }
-    let size = brush.part.types.frame_size(cell)
+    let .Some((picture, whole)) = brush.part.kind_picture(cell) else {
+        brush.part.ask_kind_again(cell)
+        return
+    }
+    let (size, uv) = brush.part.types.frame(cell, whole)
     // Without diplomacy the template still identifies the unit. Draw its
     // own sprite without applying an allegiance colour.
     let tint = if own.side is .Some(side) { brush.part.defines.type_colours.of(side) } else { PLAIN }
     out.push(Stroke {
         part: .Child(.TypeIcon), order: child.order, rank: child.rank, at: child.at
-        what: .Cell { picture, uv: brush.part.types.uv(cell), size: [size[0] * child.scale, size[1] * child.scale], colour: tint }
+        what: .Cell { picture, uv, size: [size[0] * child.scale, size[1] * child.scale], colour: tint }
     })
 }
 
@@ -381,9 +385,10 @@ priv struct HitFrame { hit: map.gui.files.Hit, texture: [f32; 2], grid: [i32; 2]
 priv fn Brush.frame_hit(brush: Brush, given: PartGiven, stroke: Stroke, part: Part) -> HitFrame fails { content.Refused } {
     let registry: view content.gui.native.resources.Registry = given.interface.registry
     if part == .TypeIcon {
-        let .Some(sheet) = brush.part.types.sheet(given.kind_name) else { fail content.Refused { why: "hover type source dimensions unavailable" } }
+        let .Some(face) = brush.part.types.face(given.kind_name) else { fail content.Refused { why: "hover type source dimensions unavailable" } }
+        let .Some((_, whole)) = brush.part.kind_picture(map.base.TypeCell { face, frame: 0 }) else { fail content.Refused { why: "hover type source dimensions unavailable" } }
         let .Some(hit) = hit_of_sprite(brush.sprites, registry, given.kind_name) else { fail content.Refused { why: "hover sprite metadata unavailable" } }
-        return HitFrame { hit, texture: [sheet.texture[0].to_f32(), sheet.texture[1].to_f32()], grid: sheet.grid }
+        return HitFrame { hit, texture: [whole[0].to_f32(), whole[1].to_f32()], grid: brush.part.types.grid(face) }
     }
     // A flag lies on a sheet of its own and not in the picture that the element names.
     if part is .Flag | .LargeFlag {
@@ -402,7 +407,10 @@ priv fn Brush.frame_hit(brush: Brush, given: PartGiven, stroke: Stroke, part: Pa
         name = layout.child(part).sprite
         if part == .Plate && brush.empty_plate is .Some(id) && brush.sprites.art.sheet(id) == .Some(sheet) { name = empty }
     }
-    let .Some(hit) = hit_of_sprite(brush.sprites, registry, name) else { fail content.Refused { why: "hover sprite metadata unavailable" } }
+    // A portrait that the recording names by its file has no sprite, and takes the pointer wherever it lies.
+    let found = hit_of_sprite(brush.sprites, registry, name)
+    if part == .Portrait && name.is_empty() { found = .Some(.Frame) }
+    let .Some(hit) = found else { fail content.Refused { why: "hover sprite metadata unavailable" } }
     HitFrame { hit, texture: [sheet.size[0].to_f32(), sheet.size[1].to_f32()], grid: [std.num.max(sheet.frames, 1).to_i32(), 1] }
 }
 

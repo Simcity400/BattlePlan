@@ -134,7 +134,8 @@ fn StackLooks.read(mut looks: StackLooks, hour: map.hour.Hour, relations: map.la
     if is_new { looks.version += 1 }
 }
 
-priv const TEMPLATE_COLUMNS: [record.file.Column; 4] = [PRIORITY.column, PRIORITY_NAME.column, CUSTOM_ICON.column, CUSTOM_ICON_NATO.column]
+/// What `kinds_of` reads of the divisions.
+pub const TEMPLATE_COLUMNS: [record.file.Column; 4] = [PRIORITY.column, PRIORITY_NAME.column, CUSTOM_ICON.column, CUSTOM_ICON_NATO.column]
 priv const MARKER_COLUMNS: [record.file.Column; 4] = [MARKER_COLOUR[0].column, MARKER_COLOUR[1].column, MARKER_COLOUR[2].column, MARKER_COLOUR[3].column]
 priv const ABILITY_COLUMNS: [record.file.Column; 3] = [ABILITY_PHASE.column, ABILITY_CASTER.column, ABILITY_TOKEN.column]
 priv const LINK_COLUMNS: [record.file.Column; 1] = [LINK_SLOT.column]
@@ -156,6 +157,21 @@ priv fn Stamp.add(mut stamp: Stamp, at: u64, hour: map.hour.Hour, named: record.
 }
 priv fn Stamp.is_as(stamp: Stamp, before: Option<MadeOf>) -> bool { stamp.is_known && before == .Some(stamp.made) }
 priv fn Stamp.told(stamp: Stamp) -> Option<MadeOf> { if stamp.is_known { .Some(stamp.made) } else { .None } }
+
+/// A kind of unit whose small picture counters may show, with the picture that a player chose for a template, as the recording has it.
+@derive(Eq)
+pub struct KindAsked { name: str, custom_icon: i32, custom_icon_nato: u8 }
+/// Those of an hour's divisions and railway guns, each once, for whoever reads the pictures before a counter is there.
+pub fn kinds_of(hour: map.hour.Hour) -> Vec<KindAsked> {
+    let (looks, kinds): (StackLooks, Vec<KindAsked>) = (StackLooks.nothing(), [])
+    let _ = try looks.read_templates(hour)
+    for own in looks.templates {
+        let kind = KindAsked { name: looks.names[own.name.to_u64()].clone(), custom_icon: own.custom_icon, custom_icon_nato: own.custom_icon_nato }
+        if !kinds.contains(kind) { kinds.push(kind) }
+    }
+    for name in map.layers.counters.gun_kinds_of(hour) { kinds.push(KindAsked { name: name.clone(), custom_icon: -1, custom_icon_nato: 0 }) }
+    kinds
+}
 
 /// Each answers whether the part is another one now.
 priv fn StackLooks.read_templates(mut looks: StackLooks, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {

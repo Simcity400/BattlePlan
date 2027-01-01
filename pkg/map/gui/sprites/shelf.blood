@@ -20,6 +20,8 @@ pub struct Shelf {
     wanted: std.BTreeSet<str>
     frame: u64
     pub warnings: Vec<str>
+    /// Its pictures are small and few, and stay once somebody has shown them.
+    stays: bool = false
 }
 /// What the game would do with a picture that is not here, if somebody can say it, and the reason.
 pub struct Unreadable {
@@ -31,6 +33,10 @@ pub struct Unreadable {
 priv struct Slot { found: Result<(map.gui.files.PictureId, [u32; 2]), Unreadable>, used: std.sync.Atomic<u64> }
 
 pub fn Shelf.new(what: str) -> Shelf { Shelf { what: what.clone(), slots: Map.new(), wanted: std.BTreeSet.new(), frame: 0, warnings: [] } }
+
+pub fn Shelf.staying(what: str) -> Shelf { Shelf { stays: true, ..Shelf.new(what) } }
+/// Whether one that is not here may still be read: nobody has tried, or the system did not let us.
+pub fn Shelf.may_come(shelf: Shelf, path: str) -> bool { if shelf.slots.get_view(path) is .Some(slot) { slot.is_for_now() } else { true } }
 
 /// Asks for a picture. One that the system did not let us read is read once more; one that is broken stays so.
 pub fn Shelf.want(mut shelf: Shelf, path: str) {
@@ -122,7 +128,11 @@ pub fn Shelf.take(mut shelf: Shelf, move own: ShelfDelivery, mut art: Art) needs
             continue
         }
         let found: Result<(map.gui.files.PictureId, [u32; 2]), Unreadable> = match own.read[at] {
-            .Ok(held) => .Ok((art.take_picture(held.0), held.1))
+            .Ok(held) => {
+                // One that was kept from us before is no limitation any more.
+                if is_broken { shelf.warnings.retain { line => !line.contains(" $path cannot") } }
+                .Ok((art.take_picture(held.0), held.1))
+            }
             .Err(why) => {
                 if !is_broken { shelf.warnings.push("Warning: ${shelf.what} $path cannot be decoded and is not drawn: ${why.why}") }
                 .Err(Unreadable { kind: why.kind, why: why.why.clone(), is_for_now: why.is_for_now })
@@ -132,6 +142,7 @@ pub fn Shelf.take(mut shelf: Shelf, move own: ShelfDelivery, mut art: Art) needs
         shelf.slots.insert(path, Slot { found, used: std.sync.Atomic.new(shelf.frame) })
     }
     if is_news { art.version += 1 }
+    if shelf.stays { return }
     let old: Vec<(str, map.gui.files.PictureId)> = []
     for path in shelf.slots.keys_view() { if shelf.slots.get_view(path) is .Some(slot) && slot.found is .Ok(held) && frame_of(slot.used) + PIN_FRAMES <= shelf.frame && art.pictures.unseen_for(held.0) >= PIN_FRAMES { old.push((path.clone(), held.0)) } }
     for (path, picture) in old {

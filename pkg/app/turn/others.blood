@@ -671,7 +671,7 @@ priv fn App.tell_own_still(mut a: App, own: OtherHours) {
     a.clock.is_due = true
 }
 /// As `App.teach_still`, for the maps that stand on it.
-priv fn App.teach_own_still(mut a: App, mut own: OtherHours, mut left: Vec<map.input.MapJob>) {
+priv fn App.teach_own_still(mut a: App, mut own: OtherHours, mut left: Vec<map.input.MapJob>) needs { wgpu.Gpu } {
     if own.still.is_empty() { return }
     for at in 0..a.own.maps.beside.len() {
         if a.own.maps.beside[at].key != .Some(own.key.clone()) || !a.own.maps.beside[at].live.has_to_teach() { continue }

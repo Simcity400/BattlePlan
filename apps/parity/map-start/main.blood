@@ -106,7 +106,6 @@ priv fn same_ground(basis: map.world.Basis) needs { All } fails { Broken } {
     same("borders", try map.lines.BorderGround.held(basis), try map.lines.BorderGround.of(basis))?
     same("rivers", try map.lines.RiverGround.held(basis, rules), try map.lines.RiverGround.of(basis, rules))?
     same("snow", try map.ground.SnowCells.held(basis), try map.ground.SnowCells.of(basis.provinces, basis.bitmaps.permanent_snow()))?
-    same("leaders", try map.counters.land.AuthoredPictures.held(basis), try map.counters.land.AuthoredPictures.of(basis.interface.stack(layers), basis.names.names))?
     same("neighbours", try map.base.sight.Topology.held(layers, basis.provinces), try map.base.sight.Topology.read(layers, basis.provinces))?
     same("sea-chart", try map.counters.naval.SeaChart.held(basis), try map.counters.naval.SeaChart.of_basis(basis))?
     let shown = basis.interface.stack(layers)

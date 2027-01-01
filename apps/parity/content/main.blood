@@ -288,7 +288,6 @@ priv fn again(name: str, bytes: [u8]) -> str needs { std.tasks.Tasks } {
         "snow" => written<map.ground.SnowCells>(bytes)
         "neighbours" => written<map.base.sight.Topology>(bytes)
         "sea" => written<map.counters.naval.SeaChart>(bytes)
-        "leaders" => written<map.counters.land.AuthoredPictures>(bytes)
         "ways" => written<content.map.province_graph.WaysMade>(bytes)
         _ => "not asked"
     }

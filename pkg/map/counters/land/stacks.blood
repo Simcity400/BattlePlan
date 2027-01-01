@@ -1093,7 +1093,7 @@ priv fn StackRoom.kind_name(room: StackRoom, ground: Ground, paints: Paints, own
     let nato = paints.settings.nato
     if own.is_hidden { return map.base.no_intel_icon(nato).sprite }
     let lead = room.lead_of(own)
-    let types: view map.base.TypeAtlas = paints.part.types
+    let types: view map.base.TypeIcons = paints.part.types
     if own.kind == .Gun { return if ground.guns is .Some(guns) { map.base.type_icon(guns.name_of(guns.guns[lead.at.to_u64()]), -1, nato, { name => types.declares(name) }).sprite } else { "" } }
     let .Some(counters) = ground.counters else { return "" }
     let .Some(plain) = lead.alternate_look else { return "" }
@@ -1262,6 +1262,8 @@ priv fn StackWindows.paint(
         let version = Mixed { own: own.version }
         version.add_two(opacity.to_bits(), if portrait is .Some(sheet) { sheet.picture.at } else { MISSING })
         version.add(if own.is_coarse { flags[1] } else { flags[0] })
+        // A counter that was painted before its kind was there is painted once more when it comes.
+        version.add(if !own.is_coarse && own.kind_shown is .Some(pick) && pick.cell is .Some(cell) && paints.part.kind_picture(cell) is .Some((picture, _)) { picture.at.to_u64() } else { MISSING.to_u64() })
         let is_lit = false
         let touched = windows.room.touch_of(sight, own)
         if touched is .Some(touch) { is_lit = windows.light(sight, files, own, touch, opacity, mut version, mut walk) }
@@ -1274,6 +1276,8 @@ priv fn StackWindows.paint(
         // What a counter is painted with was looked up before, so it is never refused.
         let _ = try batch.keep(map.gui.sprites.WindowKey { view_: views[if is_gun { 1u64 } else { 0u64 }], id }, version.own, drawn.at, { mut into =>
             let is_done = is_lit && paint_lit(brush, own, walk.layout(), corner, drawn.layer, opacity, mut into)
+            // Also where the picture of an unknown leader stands in for it.
+            if own.is_hq && !own.is_coarse && own.portrait is .Some(place) && counters is .Some(known) { paints.part.portraits.ask_again(known.looks.portraits[place.to_u64()].1) }
             brush.list(own, abilities, portrait, !is_done, mut strokes)
             brush.paint(own, strokes, corner, drawn.layer, opacity, mut number, mut into)
             Option<map.gui.sprites.Lacking>.None

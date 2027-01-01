@@ -218,35 +218,24 @@ priv fn recorded_texts(basis: map.world.Basis, english: content.texts.localisati
     out.lines("recorded labels", lines)
 }
 
+priv fn told_cell(cell: Option<map.base.TypeCell>) -> str { if cell is .Some(own) { "${own.face} ${own.frame}" } else { "none" } }
 priv fn sheet(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
     let sprites = content.graphics.gfx.read(basis.layers()) catch { failure => fail failed(failure) }
-    let read = map.base.TypeAtlas.read(basis.layers(), sprites, basis.decode)
-    let atlas: view map.base.TypeAtlas = read.atlas
-    let lines: Vec<str> = ["${atlas.size[0]} ${atlas.size[1]} ${atlas.len()}"]
-    for name in sprites.names() {
-        let .Some(own) = atlas.sheet(name) else { continue }
-        for frame in 0..own.frames {
-            let cell = own.first + frame
-            lines.push("$name $frame $cell ${float_bits(atlas.uv(cell))} ${float_bits(atlas.frame_size(cell))} ${own.texture[0]} ${own.texture[1]} ${own.grid[0]} ${own.grid[1]}")
-        }
-    }
+    let warnings: Vec<str> = []
+    let icons = map.base.TypeIcons.read(sprites, mut warnings)
+    let lines: Vec<str> = []
     for name in ["infantry", "armor", "nothing", "cavalry"] {
         for custom in [-1i32, 0, 1, 7, 300, 70000, 32767, 32768] {
             for nato in [false, true] {
-                let icon = map.base.type_icon(name, custom, nato, { own => atlas.declares(own) })
-                lines.push("${icon.sprite} ${icon.frame} ${maybe(atlas.cell(icon))}")
+                let icon = map.base.type_icon(name, custom, nato, { own => icons.declares(own) })
+                lines.push("${icon.sprite} ${icon.frame} ${told_cell(icons.cell(icon))}")
                 lines.push("${map.base.counter_custom_icon(custom, (custom % 2).to_u8(), nato)} ${maybe(map.base.custom_icon_index(custom))} ${map.base.no_intel_icon(nato).frame}")
             }
         }
     }
-    for name in sprites.names() {
-        let .Some(own) = atlas.sheet(name) else { continue }
-        for _ in 0..own.frames { for frame in [0u32, 1, 2, 9] { lines.push("$name $frame ${maybe(atlas.cell(map.base.TypeIcon { sprite: name.clone(), frame }))}") } }
-    }
-    for name in ["GFX_div_templ_12_small", "GFX_div_templ_012_small", "GFX_div_templ__small", "GFX_div_templ_32768_small", "GFX_div_templ_32767_small", "GFX_unit_x_icon_medium_white", "x"] { lines.push("$name ${map.base.is_counter_picture(name)} ${atlas.declares(name)}") }
-    for warning in read.warnings { lines.push(warning.clone()) }
+    for name in ["GFX_div_templ_12_small", "GFX_div_templ_012_small", "GFX_div_templ__small", "GFX_div_templ_32768_small", "GFX_div_templ_32767_small", "GFX_unit_x_icon_medium_white", "x"] { lines.push("$name ${map.base.is_counter_picture(name)} ${icons.declares(name)}") }
+    for warning in warnings { lines.push(warning.clone()) }
     out.lines("counter pictures", lines)
-    out.put("counter picture sheet", read.picture.pixels)
 }
 
 priv fn sites(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {

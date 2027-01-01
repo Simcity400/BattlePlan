@@ -276,7 +276,7 @@ priv fn opened_map(bench: Bench, on: record.file.Recording, basis: map.world.Bas
     let order: Vec<Vec<map.world.Step>> = [first.clone(), [step for step in shown if !first.contains(step)], map.world.later(shown)]
     let (hand, other, passes, events, stop, ring) = (card.again(), card.again(), shade.Passes.open(), content.events.LazyEvents.new(), content.layers.Stop.new(), wgpu.Ring.new())
     let graphics = shown_with.graphics
-    let ahead = map.world.ViewAhead { passes, quality: map.ground.Quality { samples: graphics.samples, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections }, format: .Bgra8Unorm, flags: start.flags(held) }
+    let ahead = map.world.ViewAhead { passes, quality: map.ground.Quality { samples: graphics.samples, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections }, format: .Bgra8Unorm, first: start.shown(held) }
     let of = Scene {
         bench, on, line, kept, rules, load: map.world.LoadGiven { basis, card: hand, shaders, ask, ahead: if bench.is_ahead { .Some(ahead) } else { .None }, kernels: .Some(bench.kernels), beside: bench.beside, marks: .Some(bench.marks) }, passes, events, stop
         wants: map.input.MapWants { options: viewer, settings: shown_with, camera, keymap, interface_scale: 1.0f32, is_muted: true }

@@ -36,14 +36,14 @@ struct TypePick {
     is_custom: bool
     /// Whether the files have a sprite of its name, and where that lies on the sheet.
     is_declared: bool
-    cell: Option<u32>
+    cell: Option<map.base.TypeCell>
 }
 
 /// What was looked up in the files by a name. The files do not change while a view lives.
 struct Memo { kinds: Map<u64, TypePick>, abilities: Map<u64, Option<map.gui.files.SpriteId>> }
 fn Memo.new() -> Memo { Memo { kinds: Map.new(), abilities: Map.new() } }
 
-fn Memo.kind(mut memo: Memo, types: map.base.TypeAtlas, name: str, custom: i32, nato: bool) -> TypePick {
+fn Memo.kind(mut memo: Memo, types: map.base.TypeIcons, name: str, custom: i32, nato: bool) -> TypePick {
     let key = Mixed.new()
     key.add_text(name)
     key.add_two(custom.to_u32(), if nato { 1 } else { 0 })
@@ -325,7 +325,10 @@ priv fn PlateGiven.version_of(given: PlateGiven, own: Counter, abilities: [Abili
         mixed.add_bar(own.organisation, given.bar_lengths[0])
         mixed.add_bar(own.strength, given.bar_lengths[1])
     }
-    if own.kind_shown is .Some(pick) { mixed.add_two(pick.cell ?? MISSING, if pick.is_declared { 1 } else { 0 }) }
+    if own.kind_shown is .Some(pick) { 
+        mixed.add_two(if pick.cell is .Some(cell) { cell.face } else { MISSING }, if pick.cell is .Some(cell) { cell.frame } else { MISSING })
+        mixed.add(if pick.is_declared { 1 } else { 0 })
+    }
     for at in own.first_ability.to_u64()..(own.first_ability + own.abilities).to_u64() { mixed.add(if abilities[at].sprite is .Some(sprite) { sprite.at.to_u64() } else { MISSING.to_u64() }) }
     mixed.own
 }
