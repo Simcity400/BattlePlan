@@ -120,6 +120,8 @@ pub linear struct App {
     ui: Ui
     page: dash.page.Page
     header_asks: Vec<HeaderAsk>
+    /// Which years the user has been told that the shown campaign lacks (`App.tell_lacking_years`).
+    years_told: Option<YearsTold>
     eras: u64
     next_hand: u64 = 1
     /// A closed campaign can still be playing a page when its slot is reused.
@@ -193,7 +195,7 @@ pub fn App.open(move ready: Ready, is_windowed: bool) -> App needs { Drawing } {
         dress, dressed_at: .None, is_ground_new: true, has_main_ground: false, ground_main: .None, are_ramps_new: true, is_windowed, lays_beside: is_windowed, native: .None, clock: Clock { gave_back_wall: std.sys.Clock.now() }, shell: Shell.of(size, scale), books, asked: Asked.new(), aircraft: AircraftHeld {}
         head: Heading {}, said: Said { unavailable, wants: WantsKept.nothing() }, ui: Ui.new(), page: dash.page.Page.new()
         own: Owned { held: Vec.new_linear(), opening: Vec.new_linear(), lending: Vec.new_linear(), awaiting: Vec.new_linear(), lacking: Vec.new_linear(), undressed: [], windows_done: Vec.new_linear(), screen: Vec.new_linear(), paper: Vec.new_linear(), waiting: Vec.new_linear(), popped: Vec.new_linear(), windows: app.details.DetailWindows.new(), maps: Maps.new(), stage: StageKept.new(), films: Films.new(), line: Vec.new_linear(), art: campaign.art.Shelf.new(), text: move text, kit: Vec.new_linear() }
-        header_asks: [], eras: 0, dev: if dev.is_nothing() { [] } else { [DevKept.of(dev)] }, prepared: [prepared], lost_cards: 0, paper: PaperState {}, missed_pictures: 0, has_begun: false, gone: [], counted: Counted {},
+        header_asks: [], years_told: .None, eras: 0, dev: if dev.is_nothing() { [] } else { [DevKept.of(dev)] }, prepared: [prepared], lost_cards: 0, paper: PaperState {}, missed_pictures: 0, has_begun: false, gone: [], counted: Counted {},
     }
     a.begin(move effects)
     for notice in notices { a.post(notice.about, notice.text, notice.dismissal) }

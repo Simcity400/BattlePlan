@@ -189,7 +189,7 @@ fn Rows.after(move before: Rows, mut marks: record.hour.LastReads, mut following
             }
             // Columns that move and can't be read refuse only whoever asks for them.
             .Err(refused) => match refused {
-                .Unavailable { reason, .. } | .Unread { reason, .. } => rows.set_state_at(place, .Unavailable { reason: reason.clone() })
+                .Unavailable { reason, .. } | .Damaged { reason, .. } | .Unread { reason, .. } => rows.set_state_at(place, .Unavailable { reason: reason.clone() })
                 .NotRecorded { capture, .. } => rows.set_state_at(place, .NotRecorded { capture })
                 .Truncated { missing, .. } => {
                     rows.set_state_at(place, .Truncated { missing })

@@ -28,6 +28,8 @@ priv fn Part.known(part: Part) -> Known {
 @derive(Eq)
 pub enum TableRefused {
     Unavailable { table: str, reason: str }
+    /// It was recorded, and the file is damaged there. `reason` has the words.
+    Damaged { table: str, reason: str }
     Truncated { table: str, missing: u32 }
     NotRecorded { table: str, capture: record.file.CaptureMode }
     /// It may be there the next time: the drive doesn't answer, or the recorder wrote the file anew. `reason` has the words.
@@ -36,7 +38,7 @@ pub enum TableRefused {
 
 pub fn TableRefused.told_at(refused: TableRefused, hour: i32) -> str {
     match refused {
-        .Unavailable { table, reason } | .Unread { table, reason, .. } => "hour $hour $table is unavailable: $reason"
+        .Unavailable { table, reason } | .Damaged { table, reason } | .Unread { table, reason, .. } => "hour $hour $table is unavailable: $reason"
         .Truncated { table, missing } => "hour $hour $table is truncated ($missing missing rows)"
         .NotRecorded { table, capture } => "hour $hour $table is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
     }
@@ -189,7 +191,7 @@ priv fn Known.unavailable(schema: Known, reason: str) -> TableRefused { .Unavail
 @cold
 priv fn Known.unreadable(schema: Known, damage: Damage, hour: i32) -> TableRefused {
     let reason = damage.told_of(schema.name, hour)
-    if damage.why is .Some(why) && !why.is_damage() { .Unread { table: schema.name.clone(), reason, why: why.clone() } } else { schema.unavailable(reason) }
+    if damage.why is .Some(why) && !why.is_damage() { .Unread { table: schema.name.clone(), reason, why: why.clone() } } else { .Damaged { table: schema.name.clone(), reason } }
 }
 
 priv fn rows_of(run: record.file.Run, schema: Known, move own: Keyed, mut hours: Held) -> TableRows fails { TableRefused } {

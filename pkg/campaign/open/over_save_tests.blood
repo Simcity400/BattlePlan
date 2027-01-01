@@ -107,7 +107,7 @@ priv fn told_by(opened: Campaign) -> str {
     let .Scoreboard(held) = opened.entries[place].brought else { return "another kind" }
     let told: view facts.kit.Banked<u32> = held.view()
     let words: Vec<str> = ["$country:${told.before(country, 0)}" for country in told.keys()]
-    match opened.entries[place].years { .Nothing => {}, .SomeOfThem => words.push("some left behind"), .Unclear => words.push("nobody knows what came before"), .All => words.push("its own alone") }
+    match opened.lacks_years() { .Nothing => {}, .SomeOfThem => words.push("some left behind"), .Unclear => words.push("nobody knows what came before"), .All => words.push("its own alone") }
     if opened.unsure.contains(.Scoreboard) { words.push("asks again") }
     std.text.join(words, " ")
 }

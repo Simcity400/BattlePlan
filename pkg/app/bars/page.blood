@@ -191,6 +191,8 @@ pub const ABOUT_CHECK: str = "Recording Check Failed"
 /// The beginning of one about a file that was saved, and the end of one about a task.
 pub const ABOUT_UNCONFIRMED: str = "Saved, but not confirmed on disk"
 pub const ABOUT_JOB: str = "job"
+/// A campaign whose totals begin with the shown recording, because an earlier one is missing or can't be read.
+pub const ABOUT_YEARS: str = "years before"
 /// Said of flags and art while a folder isn't known. There is a line about the folder then, so these are left out.
 pub const NO_GAME_FOLDER: str = "Game folder not found."
 pub const NO_USER_FOLDER: str = "Paradox user folder not found."
@@ -208,12 +210,13 @@ pub fn notice_title(about: settings.machine.About) -> str {
         .Fact(what) => fact_title(what)
     }
 }
-const FACTS: [(str, str); 19] = [
+const FACTS: [(str, str); 20] = [
     (ABOUT_DEVICE, "Graphics Device Reset"), (ABOUT_DASHBOARD, "Dashboard Not Drawn"), (ABOUT_WATCHER, "Recordings Folder Not Watched"), (ABOUT_REFUSED, CHANGE_REFUSED),
     (ABOUT_FRAME, "Window Not Drawn"), (ABOUT_DETAIL, "Detail Window Unavailable"), (ABOUT_FLAGS, "Art Could Not Be Loaded"), (ABOUT_CAMPAIGN_FLAGS, "Art Could Not Be Loaded"),
     (ABOUT_DETECTION, "Folders Not Found"), (ABOUT_BACKDROP, "Backdrop Unavailable"), (ABOUT_CLEAR_BACKDROP, "Clear Backdrop Unavailable"), (ABOUT_THEME, "Theme Unavailable"),
     (ABOUT_EXPORT, "Export Failed"), (ABOUT_COUNTRY, "Country Unavailable"), (settings.app.CHECK_FAILED_NOTICE, "Update Check Failed"), (settings.app.DOWNLOAD_FAILED_NOTICE, "Update Not Downloaded"),
     (ABOUT_STYLES, "Styles Not Reloaded"), (ABOUT_SESSION, "Styles Not Reloaded"), (ABOUT_LAST_STOP, "Closed Unexpectedly"),
+    (ABOUT_YEARS, "Earlier Years Missing From Totals"),
 ]
 fn fact_title(what: str) -> str {
     for own in FACTS { if own.0 == what { return own.1.clone() } }

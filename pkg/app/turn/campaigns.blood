@@ -875,6 +875,36 @@ fn App.follow_campaigns(mut a: App) needs { Drawing } {
         a.follow_compare(at, [])
         a.look_at_file(at)
     }
+    a.tell_lacking_years()
+}
+/// `begins`: the first hour that the totals of this history (`line`) count.
+@derive(Copy, Eq)
+struct YearsTold { role: settings.campaigns.Role, line: u64, years: facts.all.YearsLacking, begins: i32 }
+/// Says once for the whole campaign that its totals begin with this recording, and takes it back when they don't any more or another campaign is shown. In a frame: a look at some dozen entries.
+priv fn App.tell_lacking_years(mut a: App) needs { Drawing } {
+    let now: Option<YearsTold> = .None
+    if a.state.campaigns().shown_role() is .Some(role) && a.place_of(role) is .Some(at) {
+        // While its parts are with the tasks that make them nobody can ask it.
+        if a.own.held[at].is_away() { return }
+        let years = a.own.held[at].campaign.lacks_years()
+        if years != .Nothing && a.line_shown(at) is .Some(line) {
+            let own: view record.hour.Line = a.own.held[at].campaign.lines[line]
+            now = .Some(YearsTold { role, line: own.id, years, begins: own.stretches[0].first })
+        }
+    }
+    if now == a.years_told { return }
+    a.years_told = now
+    let _ = a.act(if now is .Some(told) && lacking_years(told.years, told.begins) is .Some(text) { .Notice(.Post(settings.machine.Notice.fact(app.bars.ABOUT_YEARS, text))) } else { .Notice(.End(.Fact(app.bars.ABOUT_YEARS))) })
+}
+/// What the user reads of it, and what may bring the years back.
+fn lacking_years(years: facts.all.YearsLacking, begins: i32) -> Option<str> {
+    let day = value.date.format_day(begins)
+    match years {
+        .Nothing => .None
+        .All => .Some("This campaign\u{2019}s totals begin on $day. The recording before this one can\u{2019}t be read. Once it can, the totals go on from it.")
+        .Unclear => .Some("This campaign\u{2019}s totals begin on $day. It has another recording, and BattlePlan can\u{2019}t tell how the two belong together: a file may be missing, damaged or a copy.")
+        .SomeOfThem => .Some("Some of this campaign\u{2019}s totals begin on $day. Their countries or kinds can\u{2019}t be found again in the recording before this one.")
+    }
 }
 priv fn App.follow_line(mut a: App, at: u64) needs { Drawing } {
     let .Some(line) = a.line_shown(at) else { return }

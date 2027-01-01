@@ -433,6 +433,7 @@ pkg/map/hour/check.blood Hour.differences: a check of the tools, which names the
 # A turn of the app: they send for what they need or take what has come, and read no recording themselves.
 pkg/app/turn/aircraft.blood App.ask_hangar App.do_aircraft App.follow_aircraft App.stop_hangar: they only send, and read_hangar answers
 pkg/app/turn/campaigns.blood App.take_retiring: it takes what the keeper has read, with its reasons
+pkg/app/turn/campaigns.blood App.tell_lacking_years: it reads nothing and only posts a notice; what the totals could not read stands in YearsLacking
 pkg/app/turn/elsewhere.blood App.close_simulator: it gives back what was held
 pkg/app/turn/films.blood App.retire_held App.tidy_retiring: they keep a campaign or give it back
 pkg/app/turn/laying_beside.blood App.dress App.takes_laid: they show a page that was laid out beside

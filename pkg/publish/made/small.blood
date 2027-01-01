@@ -11,6 +11,8 @@ pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: 
     pub goes_on: bool = false
     /// The unit counter at FIRST, or none for a clock without counters.
     pub units: Option<i32> = .Some(0)
+    /// The campaign's own first hour, where the recording tells it.
+    pub campaign_start: Option<i32> = .None
     /// Use 65,537 to share the low two bytes of the first key.
     pub last_province: u32 = 39
     /// Two more tables that not every hour reads: LexicalTokens, once a session, and PreferredTactics, once a day. `is_read_now` says when.
@@ -68,6 +70,7 @@ priv fn an_hour(stretch: Stretch, hour: i32, name: str) -> record.frame.HourGive
     if stretch.units is .Some(units) { clock.unit = .Some(units + (hour - FIRST) * 10) }
     let campaign: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
     campaign.id = std.bytes.of_str(name)
+    if stretch.campaign_start is .Some(start) { campaign.start = .Value(.Some(start)) }
     let players: Vec<record.tables.domains.world.PlayerRow> = []
     for id in 0..stretch.players {
         let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.from_u32(id))?
