@@ -3,7 +3,7 @@
 
 #define HAS(word, bit) (((word) >> (bit)) & 1u)
 
-int32_t glyph_processor_fuses(void) {
+__attribute__((externally_visible)) int32_t glyph_processor_fuses(void) {
     unsigned a, b, c, d;
     if (!__get_cpuid(1, &a, &b, &c, &d)) return 0;
     if (!(HAS(c, 12) && HAS(c, 13) && HAS(c, 22) && HAS(c, 23) && HAS(c, 26) && HAS(c, 27) && HAS(c, 28) && HAS(c, 29))) return 0;

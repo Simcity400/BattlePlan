@@ -8,7 +8,7 @@ Package {
         common: Link {
             c_sources: ["native/shaper.cc", "native/processor.c"]
             include_dirs: ["native/harfbuzz/src"]
-            c_flags: ["-w"]
+            c_flags: ["-w", "-fwhole-program"]
         }
         linux: Link { include_dirs: ["native/glibc"], libs: ["stdc++"] }
     }

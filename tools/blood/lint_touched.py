@@ -117,7 +117,7 @@ def judge(said, packages, base):
     """Prints what GitHub would refuse of the packages, for each system. 0 when nothing is."""
     found = graph.packages(ROOT)
     names = {found_package.name for found_package in found.values() if found_package.folder in packages}
-    ours = lambda counted: type(counted)({key: count for key, count in counted.items() if graph.owner(found, key[0]) in names})
+    ours = lambda counted: type(counted)({key: count for key, count in counted.items() if graph.owner(found, key[0]) in names or not (ROOT / key[0]).is_file()})
     listed = lint_warnings.counts(lint_warnings.LIST.read_text(encoding="utf-8"))
     prior, listed, wrong = ours(lint_warnings.listed_at(base, listed)), ours(listed), 0
     for target in TARGETS:

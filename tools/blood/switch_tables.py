@@ -80,18 +80,29 @@ def linux(data, program):
     return code, frames, linux_runtime.verified_ranges(data, sections)
 
 
-def instructions(program, hits):
-    """Keep every suspect instruction outside a proven jump table or verified runtime function."""
-    if not hits:
-        return hits
+def read(program):
+    """The code, the function ranges in order and the verified ones of a finished program; None for anything else."""
     data = Path(program).read_bytes()
     if data.startswith(b"MZ"):
         code, frames, verified = windows(data)
     elif data.startswith(glibc.ELF_MAGIC) and int.from_bytes(data[16:18], "little") in (ET_EXEC, ET_DYN):
         code, frames, verified = linux(data, program)
     else:
+        return None
+    return code, sorted(frames), verified
+
+
+def functions(program):
+    """Where the functions of a finished program begin, in order; none for anything else."""
+    known = read(program)
+    return sorted({begin for begin, _ in known[1]}) if known else []
+
+
+def instructions(program, hits):
+    """Keep every suspect instruction outside a proven jump table or verified runtime function."""
+    if not hits or not (known := read(program)):
         return hits
-    frames.sort()
+    code, frames, verified = known
     seen, kept = {}, []
     for line in hits:
         address = int(line.partition(":")[0], 16)

@@ -275,11 +275,12 @@ class Runners(unittest.TestCase):
         job = next(job for job in ci.load_pipeline(text).jobs if job.name == "ship")
         with tempfile.TemporaryDirectory() as folder:
             runner, seen = ci.Runner(Path(folder), {}), []
-            for failing, expected in ((None, ["cli", "battleplan", "schema"]), ("cli", ["cli"])):
+            for failing, expected in ((None, ["schema"]), ("cli", []), ("battleplan", [])):
                 seen.clear()
                 with patch.object(runner, "execute", side_effect=lambda command, log: seen.append(command) or log.touch() or (3 if command[-1] == failing else 0)):
                     outcome = runner.run(ci.Decision(job, "run"))
-                self.assertEqual(([command[-1] for command in seen], outcome.state), (expected, "fail" if failing else "pass"))
+                names = [command[-1] for command in seen]
+                self.assertEqual((sorted(names[:2]), names[2:], outcome.state), (["battleplan", "cli"], expected, "fail" if failing else "pass"))
         self.assertTrue(ci.compiles(job))
 
     def test_a_part_that_a_job_could_not_run_here_is_named(self):

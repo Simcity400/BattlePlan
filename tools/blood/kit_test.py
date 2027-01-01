@@ -159,7 +159,7 @@ class TestProgram(unittest.TestCase):
             self.assertEqual(lint_warnings.check(["lint"], "base"), 0)
             self.assertIn(f"{self.file}:15:8: warning unused_local: unused", output.getvalue())
             for issue in ("refused", "unseen"):
-                run.return_value = subprocess.CompletedProcess([], 1, json.dumps({**report, issue: ["fault"]}))
+                run.return_value = subprocess.CompletedProcess([], 1, json.dumps({**report, issue: [["steps_missing", "pkg/a.blood:1:2", "a word", "that isn't known"]]}))
                 self.assertEqual(lint_warnings.check(["lint"], "base"), 1)
             run.return_value = subprocess.CompletedProcess([], 76, "")
             self.assertEqual(lint_warnings.check(["lint"], "base"), 76)
@@ -171,14 +171,22 @@ class TestProgram(unittest.TestCase):
             return 1 if rules else 0, json.dumps(dict(findings=[dict(file="pkg/a/one.blood", line=at, column=1, severity="warning", rule=rule, message="said", suggestion="") for at, rule in enumerate(rules, 1)], refused=[], unseen=[])), ""
 
         listing = self.root / "warnings.txt"
+        for place in ("pkg/a/one.blood", "pkg/b/two.blood"):
+            (self.root / place).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / place).touch()
         listing.write_text("pkg/a/one.blood known 1\npkg/b/two.blood known 3\n", encoding="utf-8")
         found = {name: lint_touched.graph.Package(name, f"pkg/{name}", frozenset(), False) for name in "ab"}
         known, more = report("known"), report("known", "fresh")
         for windows, expected, words in ((known, 0, ""), (more, 1, "pkg/a/one.blood:2:1: warning fresh: said"), (report(), 1, ""), ((76, "", "no verdict"), 1, "")):
             with self.subTest(windows=windows), patch.object(lint_warnings, "LIST", listing), patch.object(subprocess, "check_output", return_value=b""), \
-                    patch.object(lint_touched.graph, "packages", return_value=found), contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
+                    patch.object(lint_touched.graph, "packages", return_value=found), patch.object(lint_touched, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(lint_touched.judge({"linux": known, "windows": windows}, ["pkg/a"], "base"), expected)
             self.assertIn(words, output.getvalue())
+        (self.root / "pkg/b/two.blood").unlink()
+        with patch.object(lint_warnings, "LIST", listing), patch.object(subprocess, "check_output", return_value=b""), patch.object(lint_touched, "ROOT", self.root), \
+                patch.object(lint_touched.graph, "packages", return_value=found), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(lint_touched.judge({"linux": known, "windows": known}, ["pkg/a"], "base"), 1)
+        self.assertIn("pkg/b/two.blood: known: remove from the list (3)", said.getvalue())
 
 
 if __name__ == "__main__":
