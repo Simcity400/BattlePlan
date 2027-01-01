@@ -1680,7 +1680,7 @@ fn saved_map_hours(own: campaign.open.Campaign, maps: Maps) -> StillHours needs 
     let options = map.input.options_of(maps.options, maps.shown, .Full, true, false)
     let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
     let (held, first) = map.view.Held.at_first(hand.recording, options, heights, CUTOFFS, moment_near(line, line.through()))
-    StillHours { hand: move hand, line, held, first: [first], flags: [], capture: .Full, partial: .None, place: settings.map.Place { x: 0.0, z: 0.0, height: heights.height }, heights }
+    StillHours { hand: move hand, line, held, first: [first], shown: map.world.FirstShown.default(), capture: .Full, partial: .None, place: settings.map.Place { x: 0.0, z: 0.0, height: heights.height }, heights }
 }
 test "live recording: the hours of an open map go on to a save, and until then it keeps its hour" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }

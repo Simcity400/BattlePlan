@@ -27,13 +27,37 @@ pub struct LandCounters {
     /// The small pictures of kinds of divisions, and those of them that some counter has shown.
     pub types: map.base.TypeIcons
     kinds: map.gui.sprites.Shelf
+    /// The icons of the first hour, on the card already, until `take_brought` puts them among the others. One delivery, or none.
+    brought: Vec<map.gui.sprites.ShelfDelivery> = []
     pub abilities: content.units.abilities.AbilitySprites
     portraits: Portraits
 }
 
 priv const MAPICONS_GUI: str = "interface/mapicons.gui"
+priv const ICON: str = "Counter unit-type icon"
 
-pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { LandCounters.read(given.basis, mut notes)? }
+pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let part = LandCounters.read(given.basis, mut notes)?
+    // The map's first picture has the icons of its divisions, as it has their flags. Whatever shows later is read when it is drawn.
+    if given.ahead is .Some(view_) {
+        let wanted = map.gui.sprites.Shelf.staying(ICON)
+        for own in view_.first.kinds { part.want_kind(own, given.ask.opening.options.graphics.nato_counters ?? false, mut wanted) }
+        let mounted = given.basis.layers()
+        if wanted.is_waiting() { part.brought = [wanted.read(given.basis.interface.stack(mounted), given.basis.decode, given.card)?] }
+    }
+    part
+}
+/// The icon of its kind, and the one that a player chose: which of them a counter shows hangs on what its country lets us see.
+priv fn LandCounters.want_kind(part: LandCounters, own: KindAsked, nato: bool, mut wanted: map.gui.sprites.Shelf) {
+    for custom in [-1i32, map.base.counter_custom_icon(own.custom_icon, own.custom_icon_nato, nato)] {
+        let icon = map.base.type_icon(own.name, custom, nato, { spelled => part.types.declares(spelled) })
+        if part.types.face(icon.sprite) is .Some(face) { wanted.want(part.types.faces[face.to_u64()].path) }
+    }
+}
+/// Between two pictures, once the interface's are here.
+fn LandCounters.take_brought(mut part: LandCounters, mut art: map.gui.sprites.Art) needs { wgpu.Gpu } {
+    for own in move std.mem.replace(mut part.brought, []) { part.kinds.take(move own, mut art) }
+}
 
 /// Only the presence of the ability grid changes which counter data is loaded.
 pub fn uses_abilities(interface: map.gui.files.Interface) -> bool { Layouts.read(interface.guis()).abilities.is_some() }
@@ -60,7 +84,7 @@ fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounter
             .Err(failure) => notes.push("common/abilities cannot be read (${failure.why}); the counter ability grid is not drawn")
         }
     }
-    LandCounters { defines, types, kinds: map.gui.sprites.Shelf.staying("Counter unit-type icon"), abilities, portraits }
+    LandCounters { defines, types, kinds: map.gui.sprites.Shelf.staying(ICON), abilities, portraits }
 }
 
 /// The interface's shaders draw it.
@@ -82,8 +106,8 @@ fn Layouts.tell(layouts: Layouts, registry: content.gui.native.resources.Registr
     }
 }
 
-/// It holds nothing on the card itself: its pictures belong to the interface's.
-pub fn LandCounters.release(part: LandCounters) needs { wgpu.Gpu } {}
+/// It holds nothing on the card itself but what nobody has taken: its pictures belong to the interface's.
+pub fn LandCounters.release(part: LandCounters) needs { wgpu.Gpu } { for own in part.brought { own.discard() } }
 
 /// The sprites that counters draw by name and that no window of the map shows: plates, bars, signs, the empty plate of headquarters, the pictures
 /// of abilities, and the grounds of battles. M12's `wanted_at_first` calls it.
@@ -111,13 +135,14 @@ pub fn counter_font(interface: map.gui.files.Interface) -> Option<str> {
 /// Finds out what the portraits of an hour's headquarters are: once for each name, then a look for each headquarters. Between two pictures, after an
 /// hour with other leaders. Until it was called a counter shows none. It reads no file: that is asked for by the first counter that shows it.
 pub fn LandCounters.want_portraits(mut part: LandCounters, looks: StackLooks, interface: map.gui.files.Interface) {
-    for own in looks.portraits { if name_in(own.1) is .Some(name) { part.portraits.know(name, interface) } }
+    for own in looks.portraits { if name_in(own.1) is .Some((name, source)) { part.portraits.know(name, source, interface) } }
 }
 /// The same for the portrait of an operative, by the name that a recording has for it. Nobody has to have shown it before.
 pub fn LandCounters.want_portrait(mut part: LandCounters, name: [u8], interface: map.gui.files.Interface) {
     let own = name.to_vec()
-    part.portraits.know(own, interface)
-    if part.portraits.known.get_view(own) is .Some(found) { ask_for(found) }
+    let source = source_of_name(name)
+    part.portraits.know(own, source, interface)
+    if part.portraits.known[source].get_view(own) is .Some(found) { ask_for(found) }
 }
 priv fn ask_for(found: NamedPictures) { found.is_asked.store(1u32, .Relaxed) }
 
@@ -143,20 +168,29 @@ fn LandCounters.wants_kind(part: LandCounters) -> bool {
     false
 }
 
+/// Which icons and portraits that somebody has shown can't be drawn, and why.
+pub fn LandCounters.told(part: LandCounters) -> Vec<str> {
+    let lines = part.kinds.warnings.clone()
+    for line in part.portraits.shelf.warnings { lines.push(line.clone()) }
+    lines
+}
+
 /// What counters looked for in vain since the last time. Between two pictures: a look at each name that was ever shown.
 pub fn LandCounters.take_asked(mut part: LandCounters) -> PortraitsAsked {
     part.portraits.shelf.next_frame()
-    let out = PortraitsAsked { shelf: map.gui.sprites.Shelf.new("HQ portrait"), kinds: map.gui.sprites.Shelf.staying("Counter unit-type icon") }
+    let out = PortraitsAsked { shelf: map.gui.sprites.Shelf.new("HQ portrait"), kinds: map.gui.sprites.Shelf.staying(ICON) }
     // Every picture of the map asks until its icon is here, also while that is being read.
     for at in 0..part.types.faces.len() { if take_ask(part.types.faces[at].is_asked) && part.kinds.may_come(part.types.faces[at].path) { out.kinds.want(part.types.faces[at].path) } }
-    for name in part.portraits.known.keys_view() {
-        let .Some(own) = part.portraits.known.get_view(name) else { continue }
-        if !take_ask(own.is_asked) { continue }
-        // The first picture that can be drawn counts; the others are read only when it cannot.
-        for picture in own.pictures { if part.portraits.shelf.look(picture.path) == .Pending {
-            out.shelf.want(picture.path)
-            break
-        } }
+    for source in [OF_SPRITE, OF_FILE] {
+        for name in part.portraits.known[source].keys_view() {
+            let .Some(own) = part.portraits.known[source].get_view(name) else { continue }
+            if !take_ask(own.is_asked) { continue }
+            // The first picture that can be drawn counts; the others are read only when it cannot.
+            for picture in own.pictures { if part.portraits.shelf.may_come(picture.path) {
+                out.shelf.want(picture.path)
+                break
+            } }
+        }
     }
     out
 }
@@ -179,7 +213,7 @@ pub fn LandCounters.arrive(mut part: LandCounters, move read: PortraitsRead, mut
 
 /// The portrait of an operative by the name that a recording has for it (M18, M21). None until it was read, and for a name without a picture.
 pub fn LandCounters.operative_portrait(part: LandCounters, name: [u8]) -> Option<map.gui.files.Texture> {
-    let .Sheet { sheet, .. } = part.portraits.look(name.to_vec()) else { return .None }
+    let .Sheet { sheet, .. } = part.portraits.look(name.to_vec(), source_of_name(name)) else { return .None }
     let frames = std.num.max(sheet.frames, 1)
     .Some(map.gui.files.Texture { picture: sheet.picture, uv: [0.0f32, 0.0f32, 1.0f32 / frames.to_f32(), 1.0f32], size: [(sheet.size[0] / frames).to_i32(), sheet.size[1].to_i32()] })
 }

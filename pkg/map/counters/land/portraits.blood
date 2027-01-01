@@ -13,8 +13,8 @@ struct Portraits {
     shelf: map.gui.sprites.Shelf
     /// The sprites that may not be shown, because an unproven layer may have changed them.
     refused: std.BTreeSet<str>
-    /// The names that recordings had so far.
-    known: Map<Vec<u8>, NamedPictures>
+    /// The names that recordings had so far: of sprites, and of files. A mod may call one of either as it likes.
+    known: [Map<Vec<u8>, NamedPictures>; 2]
     /// Another number whenever a picture has come or a name was looked up.
     version: u64
 }
@@ -33,22 +33,23 @@ fn asset_path(path: str) -> str {
     for piece in path.split("/") { for own in piece.split("\\") { if !own.is_empty() { parts.push(own.clone()) } } }
     std.text.join(parts, "/")
 }
-priv fn is_sprite_name(name: str) -> bool { name.starts_with("GFX_") }
+/// Of an operative a recording has the name alone, and the game's sprites begin so.
+fn source_of_name(name: [u8]) -> u64 { if std.bytes.starts_with(name, b"GFX_") { OF_SPRITE } else { OF_FILE } }
 
 /// `sprites`: of the interface, for those that may not be shown.
 fn Portraits.of(sprites: content.graphics.gfx.SpriteSet) -> Portraits {
     let refused: std.BTreeSet<str> = std.BTreeSet.new()
     for (name, _) in sprites.refused_names() { let _ = refused.insert(name.clone()) }
-    Portraits { shelf: map.gui.sprites.Shelf.new("HQ portrait"), refused, known: Map.new(), version: 0 }
+    Portraits { shelf: map.gui.sprites.Shelf.new("HQ portrait"), refused, known: [Map.new(), Map.new()], version: 0 }
 }
 
 /// Finds out once what a name stands for. It reads no file.
-fn Portraits.know(mut portraits: Portraits, name: Vec<u8>, interface: map.gui.files.Interface) {
-    if portraits.known.contains(name) { return }
+fn Portraits.know(mut portraits: Portraits, name: Vec<u8>, source: u64, interface: map.gui.files.Interface) {
+    if portraits.known[source].contains(name) { return }
     let pictures: Vec<PictureRef> = []
     let read = try std.text.from_utf8_slice(name)
     if read is .Ok(text) && text != map.reads.counters.UNKNOWN_LEADER {
-        if is_sprite_name(text) {
+        if source == OF_SPRITE {
             let is_refused = portraits.refused.contains(text) || portraits.refused.contains(std.text.ascii_lower_str(text))
             if !is_refused && interface.registry.sprite(name) is .Some(facts) && (try content.gui.native.sprites.usable(facts)) is .Ok((_, .Some(path), frames)) { pictures.push(PictureRef { path: asset_path(path), frames, name: name.clone() }) }
         } else {
@@ -56,14 +57,14 @@ fn Portraits.know(mut portraits: Portraits, name: Vec<u8>, interface: map.gui.fi
             pictures.push(PictureRef { path: asset_path(text), frames: 1, name: name.clone() })
         }
     }
-    portraits.known.insert(name.clone(), NamedPictures { pictures, is_asked: std.sync.Atomic.new(0u32) })
+    portraits.known[source].insert(name.clone(), NamedPictures { pictures, is_asked: std.sync.Atomic.new(0u32) })
     portraits.version += 1
 }
 
 /// The picture of a name if it is here. One that is not is asked for. From any thread, and in every picture: two or three looks into lists.
-fn Portraits.look(portraits: Portraits, name: Vec<u8>) -> PortraitShown {
+fn Portraits.look(portraits: Portraits, name: Vec<u8>, source: u64) -> PortraitShown {
     // Nobody has looked yet what it stands for: that comes with `want_portraits`.
-    let .Some(own) = portraits.known.get_view(name) else { return .Pending }
+    let .Some(own) = portraits.known[source].get_view(name) else { return .Pending }
     for at in 0..own.pictures.len() {
         let frames = own.pictures[at].frames
         match portraits.shelf.look(own.pictures[at].path) {
@@ -77,14 +78,22 @@ fn Portraits.look(portraits: Portraits, name: Vec<u8>) -> PortraitShown {
     }
     .Nothing
 }
+/// Asks once more for one that the system didn't let us read. Whoever paints a counter without its portrait calls it, which is seldom.
+fn Portraits.ask_again(portraits: Portraits, own: map.reads.counters.Portrait) {
+    let .Some((name, source)) = name_in(own) else { return }
+    if portraits.known[source].get_view(name) is .Some(found) && found.pictures.any({ picture => portraits.shelf.may_come(picture.path) }) { ask_once(found.is_asked) }
+}
 priv fn ask_once(cell: std.sync.Atomic<u32>) { cell.store(1u32, .Relaxed) }
 fn take_ask(cell: std.sync.Atomic<u32>) -> bool { cell.swap(0u32, .Relaxed) != 0 }
 
-/// By which name the recording has it. None for one of which nobody knows what the game shows.
-fn name_in(own: map.reads.counters.Portrait) -> Option<view Vec<u8>> from { own } {
+/// The places in `Portraits.known`.
+const OF_SPRITE: u64 = 0
+const OF_FILE: u64 = 1
+/// By which name the recording has it, and of what that is the name. None for one of which nobody knows what the game shows.
+fn name_in(own: map.reads.counters.Portrait) -> Option<(view Vec<u8>, u64)> from { own } {
     match own {
-        .Sprite { name, .. } => .Some(name)
-        .File { path, .. } => .Some(path)
+        .Sprite { name, .. } => .Some((name, OF_SPRITE))
+        .File { path, .. } => .Some((path, OF_FILE))
         .Unrecorded(_) => .None
     }
 }
@@ -92,10 +101,10 @@ priv fn has_stand_in(own: map.reads.counters.Portrait) -> bool { match own { .Sp
 
 /// The portrait of a headquarters. The picture of an unknown leader stands in where the game shows it.
 fn Portraits.portrait(portraits: Portraits, art: map.gui.sprites.Art, own: map.reads.counters.Portrait) -> Option<map.gui.sprites.Sheet> {
-    let .Some(name) = name_in(own) else { return .None }
+    let .Some((name, source)) = name_in(own) else { return .None }
     let unknown: [u8] = map.reads.counters.UNKNOWN_LEADER
     if name.view_of() != unknown {
-        match portraits.look(name) {
+        match portraits.look(name, source) {
             .Sheet { sheet, .. } => return .Some(sheet)
             .Pending => return .None
             .Nothing => if !has_stand_in(own) { return .None }
@@ -104,10 +113,12 @@ fn Portraits.portrait(portraits: Portraits, art: map.gui.sprites.Art, own: map.r
     let id = art.find(unknown)?
     art.sheet(id)
 }
-/// By which name the files have the picture that `portrait` answers. It makes a text: for whoever points at it.
+/// By which sprite the files have the picture that `portrait` answers; nothing for one that is a file by itself. It makes a text: for whoever points at it.
 fn Portraits.shown_name(portraits: Portraits, own: map.reads.counters.Portrait) -> Vec<u8> {
     let unknown: [u8] = map.reads.counters.UNKNOWN_LEADER
-    if name_in(own) is .Some(name) && name.view_of() != unknown && portraits.look(name) is .Sheet { at, .. } && portraits.known.get_view(name) is .Some(found) { return found.pictures[at].name.clone() }
+    if name_in(own) is .Some((name, source)) && name.view_of() != unknown && portraits.look(name, source) is .Sheet { at, .. } && portraits.known[source].get_view(name) is .Some(found) {
+        return if source == OF_FILE { [] } else { found.pictures[at].name.clone() }
+    }
     unknown.to_vec()
 }
 

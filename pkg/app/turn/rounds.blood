@@ -532,7 +532,7 @@ priv fn App.rounds_on(
     if !a.wants_held_steps() { hours.held.defer_holding() }
     for group in order { for step in group { a.own.maps.requested_parts[step.index()] = true } }
     // As the live map will be opened (`opened_live`); if the user has chosen otherwise by then, it makes its own.
-    let ahead = map.world.ViewAhead { passes, quality: quality_of(a.own.maps.shown.graphics), format, relief: parts.relief.clone(), flags: hours.flags.clone() }
+    let ahead = map.world.ViewAhead { passes, quality: quality_of(a.own.maps.shown.graphics), format, relief: parts.relief.clone(), first: hours.shown.clone() }
     let given = map.world.LoadGiven { basis, card: hand, shaders: shades.store, ask: own.ask, ahead: .Some(ahead), kernels: .Some(signs.kernels), beside: .Some(signs.ahead), marks: .Some(around.inbox.marks) }
     signs.lend_ground(parts)
     let raw = std.sync.Channel.unbounded<map.world.Arrival>()
@@ -710,7 +710,7 @@ priv fn App.go_rounds(
                         view_ = a.live_ask_now(with_.basis, hours, place)
                         windows = a.own.maps.live[0].open_windows()
                     }
-                    now = .Some(RevisionAsk { ask, refused: [own.0 for own in parts.refusals()], flags: hours.flags.clone(), view_, windows, is_seen: a.has_map_to_show() && !a.is_map_unseen() })
+                    now = .Some(RevisionAsk { ask, refused: [own.0 for own in parts.refusals()], first: hours.shown.clone(), view_, windows, is_seen: a.has_map_to_show() && !a.is_map_unseen() })
                 }
                 let _ = signs.revision_asks.send(now)
             }
@@ -1442,7 +1442,7 @@ priv fn put_done(mut a: App, mut parts: map.world.Parts, mut notes: Vec<str>, mo
     }
 }
 /// The counters' names go into the still map, and what portraits it lacks becomes a job of the next round.
-priv fn App.teach_still(mut a: App, with_: RoundGiven, mut parts: map.world.Parts, mut left: Vec<map.input.MapJob>) {
+priv fn App.teach_still(mut a: App, with_: RoundGiven, mut parts: map.world.Parts, mut left: Vec<map.input.MapJob>) needs { wgpu.Gpu } {
     if a.own.films.has_to_teach() { a.own.films.teach(mut parts, with_.basis) }
     if !a.own.maps.live.is_empty() && a.own.maps.live[0].has_to_teach() { a.own.maps.live[0].teach(mut parts, with_.basis) }
     a.own.maps.teach_beside(mut parts, with_.basis)

@@ -409,7 +409,7 @@ priv fn Brush.frame_hit(brush: Brush, given: PartGiven, stroke: Stroke, part: Pa
     }
     // A portrait that the recording names by its file has no sprite, and takes the pointer wherever it lies.
     let found = hit_of_sprite(brush.sprites, registry, name)
-    if found is .None && part == .Portrait && !is_sprite_name(std.text.from_utf8_lossy(name)) { found = .Some(.Frame) }
+    if part == .Portrait && name.is_empty() { found = .Some(.Frame) }
     let .Some(hit) = found else { fail content.Refused { why: "hover sprite metadata unavailable" } }
     HitFrame { hit, texture: [sheet.size[0].to_f32(), sheet.size[1].to_f32()], grid: [std.num.max(sheet.frames, 1).to_i32(), 1] }
 }

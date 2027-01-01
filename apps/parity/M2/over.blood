@@ -129,6 +129,7 @@ fn arrived(bench: Bench, slot: map.view.HourSlot, mut parts: map.world.Parts, mu
         }
         parts.sprites[0].arrive(move read, mut notes)
     }
+    parts.land_counters[0].take_brought(mut parts.sprites[0].art)
     let asked = parts.land_counters[0].take_asked()
     if asked.is_empty() { return any }
     let read = asked.read(bench.basis, parts.sprites[0], card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }

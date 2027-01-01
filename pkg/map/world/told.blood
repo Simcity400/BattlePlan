@@ -29,6 +29,7 @@ pub fn World.told(world: World) -> Vec<str> {
         for note in world.parts.notes[at] { out.push(note.clone()) }
         if world.parts.faults[at] is .Some(_) { out.push(world.missing(Step.of(at)).why.clone()) }
     }
+    for part in world.parts.land_counters { for line in part.told() { out.push(line.clone()) } }
     for line in ALWAYS_TOLD { out.push(line.clone()) }
     out
 }

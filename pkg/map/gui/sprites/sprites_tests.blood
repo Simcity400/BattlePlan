@@ -932,3 +932,20 @@ test "icons that were reached over other hours are drawn in the same order, the 
         assert drawn_by(order, { _ => 0.5f32 }) == [10u32, 20, 30]
     }
 }
+
+test "a picture that the system keeps from us may still come, a broken one not, and each is told once" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let (art, shelf) = (Art.empty(), Shelf.staying("Counter unit-type icon"))
+        assert shelf.may_come("kept.dds") && shelf.look("kept.dds") is .Pending
+        for _ in 0u32..2 {
+            shelf.take(ShelfDelivery { paths: ["kept.dds", "broken.dds"], read: [.Err(Unreadable { kind: .None, why: "in use", is_for_now: true }), .Err(Unreadable { kind: .None, why: "cut short" })] }, mut art)
+        }
+        assert shelf.may_come("kept.dds") && !shelf.may_come("broken.dds") && shelf.look("kept.dds") is .Failed
+        assert shelf.warnings.len() == 2 && shelf.warnings[0].contains("icon kept.dds") && shelf.warnings[1].contains("cut short")
+        shelf.want("broken.dds")
+        let is_quiet = !shelf.is_waiting()
+        shelf.want("kept.dds")
+        assert is_quiet && shelf.is_waiting()
+        art.release()
+    }
+}

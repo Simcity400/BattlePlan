@@ -860,8 +860,9 @@ fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portraits: 
 }
 /// The portraits that counters have looked for in vain. Between two rounds, for only then the still map may be changed: put it into the next round, and its answer goes to `arrive`. None: nothing
 /// is missing. Not while the one before it has not arrived (`still_waits`). A look at each name that was ever shown.
-pub fn still_job(mut parts: map.world.Parts) -> Option<MapJob> {
+pub fn still_job(mut parts: map.world.Parts) -> Option<MapJob> needs { wgpu.Gpu } {
     if parts.sprites.is_empty() || parts.land_counters.is_empty() { return .None }
+    parts.land_counters[0].take_brought(mut parts.sprites[0].art)
     let asked = parts.land_counters[0].take_asked()
     if asked.is_empty() { return .None }
     .Some(MapJob { lane: .Making, ticket: std.perf.now_ns(), what: .Portraits(move asked) })
