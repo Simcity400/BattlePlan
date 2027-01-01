@@ -135,6 +135,15 @@ fn has_bits(cells: Vec<std.sync.Atomic<u32>>) -> bool {
 /// Whether a sprite is declared whose picture was not read yet, so that it can be here later.
 pub fn Art.is_awaited(art: Art, sprite: map.gui.files.SpriteId) -> bool { sprite.at.to_u64() < art.places.len() && art.places[sprite.at.to_u64()] == ABSENT }
 
+/// Notes all whose name begins so and that were not read yet, for whoever reads for windows that are still closed. Goes through all names: not in a frame.
+pub fn Art.ask_later(art: Art, beginnings: [str]) {
+    let starts = [std.bytes.of_str(own) for own in beginnings]
+    for at in 0..std.num.min(art.places.len(), art.names.len()) {
+        if art.places[at] != ABSENT { continue }
+        let name: [u8] = art.names[at]
+        if starts.any({ own => name.starts_with(own) }) { note_bit(art.asked_later[at / 32], 1u32 << (at % 32).to_u32()) }
+    }
+}
 /// The sprites that were looked for in vain since the last time.
 pub fn Art.take_asked(art: Art) -> Vec<map.gui.files.SpriteId> {
     let out: Vec<map.gui.files.SpriteId> = []

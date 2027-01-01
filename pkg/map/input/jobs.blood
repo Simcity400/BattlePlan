@@ -94,6 +94,8 @@ fn AheadKind.steps(kind: AheadKind) -> Vec<map.world.Step> {
         .Naval => battle_steps(true)
     }
 }
+/// Pictures that a window names only for some hours or places. One window of each kind is written ahead and brings its own; these few were what the first click still lacked, and each cost it a round.
+priv const SOMETIMES_IN_A_STATE: [str; 4] = ["GFX_trigger_no", "GFX_trigger_yes", "GFX_no_building", "GFX_building_intel_icon"]
 const AHEAD_KINDS: [AheadKind; 5] = [AheadKind.State, AheadKind.Sea, AheadKind.Air, AheadKind.Land, AheadKind.Naval]
 /// Any one of the kind that there is at the hour. None: no battle is fought, say.
 fn AheadKind.any(kind: AheadKind, world: map.world.World, seen: JobSeen, on: record.file.Recording, kept: record.hour.Kept) -> Option<map.reads.combat.Selection> needs { record.file.Reading, std.tasks.Tasks } {
@@ -520,7 +522,19 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             if files.marks is .Some(own) { own.at({ => "map window ahead: ${bench.took()}" }) }
             if map.base.gives_way(files.way) { return MapDone.with(ticket, .Ahead(false)) }
             let brought = Vec.new_linear<map.gui.sprites.SpriteArrival>()
-            if files.takes_both && move made.lacked() is .Some(more) {
+            let lacked = made.lacked()
+            if (try given.world.sprites()) is .Ok(sprites) {
+                if kind == .State {
+                    // The ground too, as the content has it: `map.windows.regions` shows each kind of land by a picture of its own, and by another one with snow.
+                    let names = SOMETIMES_IN_A_STATE.to_vec()
+                    for land in given.world.basis().terrain.categories { if !land.naval { names.push("GFX_terrain_${std.text.from_utf8_lossy(land.name)}") } }
+                    sprites.art.ask_later(names)
+                }
+                // Behind the state: there is a region of the sea at every hour, and not always a battle.
+                let has_flags = kind == .Sea && lacked is .None && sprites.lacks_large_flags()
+                if lacked is .None && (has_flags || sprites.is_asked_later()) { lacked = .Some(map.gui.sprites.Wanted { large_flags: has_flags, ..map.gui.sprites.Wanted.nothing() }) }
+            }
+            if files.takes_both && move lacked is .Some(more) {
                 more.for_later = true
                 // A few at a time: this can't be broken off. With each delivery the window is written again and brings the next ones (`LiveMap.ask_ahead`).
                 bench.bring_some(given, files, move more, mut brought)
@@ -630,7 +644,7 @@ fn MapDone.and_pictures(move done: MapDone, move brought: Vec<map.gui.sprites.Sp
 priv fn MapBench.bring_pictures(mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, move more: map.gui.sprites.Wanted, mut brought: Vec<map.gui.sprites.SpriteArrival>) needs { map.world.Loading } {
     let sprites = given.world.sprites() catch { _ => return }
     let wants = if more.for_later { sprites.is_asked_later() } else { sprites.is_asked() }
-    if sprites.is_reading() || !wants && more.sprites.is_empty() && more.fonts.is_empty() && more.textures.is_empty() { return }
+    if sprites.is_reading() || !wants && more.sprites.is_empty() && more.fonts.is_empty() && more.textures.is_empty() && !more.large_flags { return }
     if !more.for_later { files.tell_asked(sprites) }
     let own = sprites.read_asked(files.load.basis, files.load.shaders, files.load.card, move more, true) catch {
         content.Failure { .. } => return
@@ -644,9 +658,13 @@ priv const SPRITES_AHEAD: u64 = 8
 /// The first few of them. The others are looked for again at once, so nobody takes them for sprites that no file has.
 priv fn MapBench.bring_some(mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, move more: map.gui.sprites.Wanted, mut brought: Vec<map.gui.sprites.SpriteArrival>) needs { map.world.Loading } {
     let sprites = given.world.sprites() catch { map.hour.Withheld { .. } => return }
-    for sprite in sprites.art.take_asked_later() { let _ = more.sprites.insert(sprites.art.name(sprite).to_vec()) }
     let (now, later): (map.gui.sprites.Wanted, Vec<Vec<u8>>) = (map.gui.sprites.Wanted.nothing(), [])
+    // What the window itself names goes before what others may name.
     more.sprites.for_each { name => if now.sprites.len() < SPRITES_AHEAD { let _ = now.sprites.insert(name.clone()) } else { later.push(name.clone()) } }
+    for sprite in sprites.art.take_asked_later() {
+        let name = sprites.art.name(sprite).to_vec()
+        if now.sprites.len() < SPRITES_AHEAD { let _ = now.sprites.insert(name.clone()) } else { later.push(name.clone()) }
+    }
     more.sprites = now.sprites
     bench.bring_pictures(given, files, move more, mut brought)
     for name in later { if sprites.art.find(name) is .Some(sprite) { let _ = sprites.art.sprite_later(sprite) } }

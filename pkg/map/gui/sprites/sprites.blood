@@ -279,6 +279,10 @@ priv fn SpriteArrival.light(mut own: SpriteArrival, part: Sprites, card: wgpu.Ca
 pub fn Sprites.is_asked(part: Sprites) -> bool { has_bits(part.art.asked) || part.small_flags.is_asked() || part.medium_flags.is_asked() || part.large_flags.is_asked() }
 /// Whether a speculative background write looked for a sprite that is not here yet.
 pub fn Sprites.is_asked_later(part: Sprites) -> bool { has_bits(part.art.asked_later) }
+/// Whether a large flag is not here yet whose small one is (`Wanted.large_flags`). Goes through all small ones that are here: not in a frame.
+pub fn Sprites.lacks_large_flags(part: Sprites) -> bool { !part.large_flags.unread_beside(part.small_flags, 1).is_empty() }
+/// How many of them come with one delivery.
+priv const FLAGS_AHEAD: u64 = 32
 /// A picture of any map waits for its marks, then for the reading that took them, until `arrive`. A closed window never takes marks.
 pub fn Sprites.is_waiting(part: Sprites) -> bool { part.is_asked() || bits_of(part.readings[0]) != 0 }
 /// Whether somebody reads some of them just now: only one may at a time.
@@ -348,8 +352,10 @@ fn Sprites.read_from(part: Sprites, from: ArtGiven, move more: Wanted) -> Sprite
     let overlay: view Option<Vec<u8>> = part.overlay
     // Those of countries that an hour may show, by their names: the marks of a picture that is being drawn stay for whoever reads for it.
     if more.for_later {
+        let large = part.large_flags.unread_of(more.countries)
+        if more.large_flags { for place in part.large_flags.unread_beside(part.small_flags, FLAGS_AHEAD) { if !large.contains(place) { large.push(place) } } }
         return SpriteArrival {
-            read, small: part.small_flags.read_at(from.layers, part.small_flags.unread_of(more.countries), { mut _ => () }), large: part.large_flags.read_at(from.layers, part.large_flags.unread_of(more.countries), { mut _ => () })
+            read, small: part.small_flags.read_at(from.layers, part.small_flags.unread_of(more.countries), { mut _ => () }), large: part.large_flags.read_at(from.layers, large, { mut _ => () })
             medium: part.medium_flags.read_at(from.layers, part.medium_flags.unread_of(more.countries), { mut pixels => if overlay is .Some(own) { lay_over(mut pixels, own) } }), for_later: true
         }
     }
