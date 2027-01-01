@@ -1211,10 +1211,11 @@ priv fn App.goes_elsewhere(a: App, source: map.view.Source) -> bool { source.is_
 priv fn App.expects_sought(a: App) -> bool { a.own.maps.stands() is .Some(_) && a.own.maps.live[0].expects_sought() }
 /// Whether the hour to which somebody has gone is being worked out.
 priv fn App.awaits_sought(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].awaits_sought() }
-/// What somebody clicks ends the work for other hours. Nothing of it is lost: a step gives what it has.
+/// What somebody clicks ends the work for other hours, and none begins until it is there: on the map, or on the time line, where the hour itself is what he waits for. Nothing of it is lost: a step gives what it has.
 priv fn App.follow_click(mut a: App, still: MapStill) {
-    let is_awaited = a.awaits_click()
-    if still.signs is .Some(signs) { signs.click.ask(is_awaited && !a.is_hour_moving() || a.awaits_sought()) }
+    let is_clicked = a.awaits_click()
+    if still.signs is .Some(signs) { signs.click.ask(is_clicked && !a.is_hour_moving() || a.awaits_sought()) }
+    let is_awaited = is_clicked || a.expects_sought()
     if is_awaited && !a.own.maps.is_click_awaited && still.signs is .Some(signs) && signs.is_reading() { still.leave_step() }
     a.own.maps.is_click_awaited = is_awaited
 }

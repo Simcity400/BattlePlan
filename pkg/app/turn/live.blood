@@ -1056,7 +1056,7 @@ priv fn App.asks_sought(mut a: App, still: MapStill, queue: map.input.MapQueue, 
     a.own.maps.asks_along(given, source, mut job)
     // The figures of the hour that is left would hold this one up.
     signs.click.ask(true)
-    if a.state.playback() is .Scrubbing(_) && signs.is_reading() { still.leave_step() }
+    if signs.is_reading() { still.leave_step() }
     queue.put(move job)
     true
 }
