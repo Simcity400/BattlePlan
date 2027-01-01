@@ -20,6 +20,13 @@ const CHOICE: str = "
 		iconType = { name = back spriteType = GFX_plain }
 		gridboxType = { name = grid position = { x = 10 y = 20 } size = { width = 40 height = 40 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 2 add_horizontal = yes }
 	}
+	containerWindowType = { name = Deck size = { width = 200 height = 100 } clipping = no
+		gridboxType = { name = below size = { width = 40 height = 40 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 1 }
+		containerWindowType = { name = menu size = { width = 100 height = 60 } clipping = no
+			background = { name = plate quadTextureSprite = GFX_plain }
+			gridboxType = { name = within position = { x = 50 y = 0 } size = { width = 40 height = 40 } slotsize = { width = 20 height = 15 } max_slots_horizontal = 1 }
+		}
+	}
 	windowType = { name = Old size = { x = 30 y = 40 } }"
 
 /// The place with that name among all that the pointer can hit.
@@ -233,5 +240,28 @@ test "the background of a window takes another sprite, as the entry of an admira
             drawn.push(sprites)
         }
         assert drawn[0].len() == 1 && drawn[1].len() == 1 && drawn[0] != drawn[1]
+    }
+}
+
+test "a menu hides the rows that are painted right before it, and not its own" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.of(CHOICE)?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        for is_open in [false, true] {
+            form.begin(given, "Deck", WindowView {})
+            form.lay(given)
+            for (grid, name) in [("below", "a"), ("menu/within", "b")] {
+                form.rows(given, grid, [RowAsk { name: name.clone(), of: .Window("Line") }]) { _, mut row =>
+                    row.press("one", Press { act: .Close })
+                    row.hover_all(given, Hover { title: "words" })
+                }
+            }
+            if is_open { form.cover("menu") }
+            assert form.finish(given)? == .New
+            assert whole_of(form).regions.any({ own => own.path.starts_with("a/") }) != is_open
+            assert whole_of(form).regions.any({ own => own.path.starts_with("b/") })
+        }
     }
 }
