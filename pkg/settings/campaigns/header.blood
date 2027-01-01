@@ -50,10 +50,22 @@ pub enum HeaderEvent {
     @game.json.Serde(skip: true) At(Moment)
     @game.json.Serde(fields: true) Resolved(Resolved)
     @game.json.Serde(skip: true) Reset
+    /// What the header of another recording of the same campaign had chosen. Its place there says nothing here, for a mod can give every country another one, so the next hour that is shown is asked for its tag.
+    @game.json.Serde(skip: true) Bring(Option<Pick>)
+    @game.json.Serde(skip: true) Found { token: settings.machine.Token, slot: Option<u32> }
 }
-pub fn HeaderEvent.reply(event: HeaderEvent) -> Option<settings.machine.Token> { if event is .Resolved(e) { .Some(e.token) } else { .None } }
+pub fn HeaderEvent.reply(event: HeaderEvent) -> Option<settings.machine.Token> {
+    match event {
+        .Resolved(e) => .Some(e.token)
+        .Found { token, .. } => .Some(token)
+        _ => .None
+    }
+}
+/// The place of a country of which only the tag is known.
+const NO_SLOT: u32 = std.u32.MAX
+/// `Find`: in which place the country with this tag stands.
 @derive(Eq)
-pub enum HeaderEffect { Resolve { token: settings.machine.Token, slot: u32, at: Moment }, Dropped { tag: str } }
+pub enum HeaderEffect { Resolve { token: settings.machine.Token, slot: u32, at: Moment }, Find { token: settings.machine.Token, tag: str, at: Moment }, Dropped { tag: str } }
 const NO_HOUR: str = "Choose a country once the recording shows an hour."
 fn not_chosen(tag: str) -> str { "$tag isn\u{2019}t in the list for the hour shown, so it wasn\u{2019}t chosen. Choose again from the list." }
 
@@ -116,9 +128,9 @@ priv fn Header.look_up(mut header: Header, at: Moment) -> Vec<HeaderEffect> {
         _ => return []
     }
     let token = header.mint.next()
-    let slot = pick.slot
+    let (slot, tag) = (pick.slot, pick.tag.clone())
     header.state = if is_gone { .Gone { pick, check: .Asking(token) } } else { .Picked { pick, check: .Asking(token) } }
-    [.Resolve { token, slot, at }]
+    if slot == NO_SLOT { [.Find { token, tag, at }] } else { [.Resolve { token, slot, at }] }
 }
 priv fn Header.resolved(mut header: Header, holder: Option<str>) -> Vec<HeaderEffect> fails { settings.machine.Undone } {
     match header.state.clone() {
@@ -162,6 +174,16 @@ pub fn Header.step(mut header: Header, event: HeaderEvent) -> Vec<HeaderEffect> 
         .Follow | .Reset => {
             if header.state is .Player { fail .Unchanged }
             header.state = .Player
+            []
+        }
+        .Bring(before) => {
+            let .Some(pick) = before else { return header.step(.Follow)? }
+            header.state = .Gone { pick: Pick { tag: bare_tag(pick), slot: NO_SLOT }, check: .Settled }
+            []
+        }
+        .Found { slot, .. } => {
+            let .Gone { pick, .. } = header.state.clone() else { fail .NotNow }
+            header.state = if slot is .Some(own) { .Picked { pick: Pick { slot: own, ..pick }, check: .Settled } } else { .Gone { pick, check: .Settled } }
             []
         }
         .Pick(_) => fail .NotNow

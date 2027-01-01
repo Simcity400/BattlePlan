@@ -148,7 +148,7 @@ pub fn Countries.last_tag_before(countries: Countries, slot: u32, hour: i32) -> 
 }
 
 /// The only slot that a tag as saved stands for.
-priv fn Countries.slot_of(countries: Countries, tag: str, hour: i32) -> Option<u32> {
+pub fn Countries.slot_of(countries: Countries, tag: str, hour: i32) -> Option<u32> {
     let mark: Option<u64> = .None
     for at in 0..tag.len() { if tag.byte(at) == '#' { mark = .Some(at) } }
     if mark is .Some(at) {

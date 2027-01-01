@@ -88,7 +88,11 @@ fn App.go_over(mut app: App, mut effects: Vec<AppEffect>) {
     }
     if !is_open { return }
     app.toward = .Some(way.end.clone())
+    let brings: Option<Brought> = if app.campaigns.shown_role() is .Some(from) && app.headed_at(from) is .Some(at) {
+        .Some(Brought { from, into: way.to, chosen: if app.headers[at].header.pick() is .Some(pick) { .Some(pick.to_owned()) } else { .None } })
+    } else { .None }
     let gone = try app.route(AppEvent.Launch(way.launch.clone()))
+    if gone.is_ok() { app.brings = move brings }
     if gone.is_ok() && way.plays { app.plays_on = .Some(way.to) }
     add(mut effects, move gone)
 }

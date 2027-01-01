@@ -12,7 +12,9 @@ fn Underway.give_up(move under: Underway) needs { std.sys.Fs, wgpu.Gpu } {
     for piece in move early { piece.discard() }
 }
 /// What the header asked for before the countries were known.
-struct HeaderAsk { role: settings.campaigns.Role, token: settings.machine.Token, slot: u32, at: settings.campaigns.Moment }
+struct HeaderAsk { role: settings.campaigns.Role, token: settings.machine.Token, sought: Sought, at: settings.campaigns.Moment }
+/// Who stands in a place, or where a tag stands.
+enum Sought { Slot(u32), Tag(str) }
 
 /// How often a recording that is still written is looked at, in seconds.
 const LOOK_EVERY: f64 = 1.0
@@ -1134,15 +1136,20 @@ pub fn App.change_content(mut a: App) needs { Drawing } {
 // The country in the header.
 
 /// Who held this slot at this hour. Known at once, or as soon as the keeper has said which countries there are; nobody where there is no campaign.
-fn App.resolve_header(mut a: App, role: settings.campaigns.Role, token: settings.machine.Token, slot: u32, at: settings.campaigns.Moment, mut queue: Vec<settings.app.AppEvent>) {
-    let ask = HeaderAsk { role, token, slot, at }
+fn App.resolve_header(mut a: App, move ask: HeaderAsk, mut queue: Vec<settings.app.AppEvent>) {
+    let role = ask.role
     if a.place_of(role) is .None { return queue.push(resolved(ask, .None)) }
     forget_asks(mut a.header_asks, role)
-    a.header_asks.push(ask)
+    a.header_asks.push(move ask)
     a.answer_headers(role, mut queue)
 }
 priv fn forget_asks(mut asks: Vec<HeaderAsk>, role: settings.campaigns.Role) { asks.retain({ one => one.role != role }) }
-priv fn resolved(ask: HeaderAsk, holder: Option<str>) -> settings.app.AppEvent { .Header(ask.role, .Resolved(settings.campaigns.Resolved { token: ask.token, holder: holder.clone() })) }
+priv fn resolved(ask: HeaderAsk, countries: Option<view dash.countries.Countries>) -> settings.app.AppEvent {
+    match ask.sought {
+        .Slot(slot) => .Header(ask.role, .Resolved(settings.campaigns.Resolved { token: ask.token, holder: if countries is .Some(own) { own.holder(slot, ask.at.hour) } else { .None } }))
+        .Tag(tag) => .Header(ask.role, .Found { token: ask.token, slot: if countries is .Some(own) { own.slot_of(tag, ask.at.hour) } else { .None } })
+    }
+}
 fn App.answer_headers(mut a: App, role: settings.campaigns.Role, mut queue: Vec<settings.app.AppEvent>) {
     let .Some(place) = a.place_of(role) else { return }
     let waiting = std.mem.replace(mut a.header_asks, [])
@@ -1150,7 +1157,7 @@ fn App.answer_headers(mut a: App, role: settings.campaigns.Role, mut queue: Vec<
         // Another history's countries would name somebody else.
         let line = a.own.held[place].campaign.line_of(record.hour.BranchId { number: ask.at.branch })
         let is_known = ask.role == role && !a.own.held[place].listed.is_empty() && line is .Some(own) && a.own.held[place].listed_of == .Some(a.own.held[place].campaign.lines[own.index].id)
-        if is_known { queue.push(resolved(ask, a.own.held[place].listed[0].holder(ask.slot, ask.at.hour))) } else { a.header_asks.push(ask) }
+        if is_known { queue.push(resolved(ask, .Some(a.own.held[place].listed[0]))) } else { a.header_asks.push(ask) }
     }
 }
 /// The countries of the campaigns are read once more, for the button that says so.

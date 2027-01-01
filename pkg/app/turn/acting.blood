@@ -153,7 +153,11 @@ priv fn unpacked(code: str) -> Result<naval.setup.Shared, naval.setup.ShareError
 fn App.do_effect(mut a: App, move effect: settings.app.AppEffect, mut queue: Vec<settings.app.AppEvent>) -> Outcome needs { Drawing } {
     match move effect {
         .Campaign(role, own) => a.do_campaign(role, move own, mut queue)
-        .Header(role, own) => if own is .Resolve { token, slot, at } { a.resolve_header(role, token, slot, at, mut queue) }
+        .Header(role, own) => match own {
+            .Resolve { token, slot, at } => a.resolve_header(HeaderAsk { role, token, sought: .Slot(slot), at }, mut queue)
+            .Find { token, tag, at } => a.resolve_header(HeaderAsk { role, token, sought: .Tag(tag.clone()), at }, mut queue)
+            .Dropped { .. } => {}
+        }
         .Map(surface, own) => a.do_map(surface, own, mut queue)
         .PopOut(own) => a.do_popout(own, mut queue)
         .Files(own) => a.do_file(move own)

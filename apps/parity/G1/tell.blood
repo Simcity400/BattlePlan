@@ -98,6 +98,7 @@ fn effect_text(effect: settings.app.AppEffect) -> str {
         .Campaign(role, own) => "campaign ${role.number} ${campaign_text(own)}"
         .Header(role, own) => match own {
             .Resolve { token, slot, at } => "header ${role.number} resolve ${j(token)} $slot ${at.branch} ${at.hour}"
+            .Find { token, tag, at } => "header ${role.number} find ${j(token)} $tag ${at.branch} ${at.hour}"
             .Dropped { tag } => "header ${role.number} dropped $tag"
         }
         .Map(surface, own) => "map ${j(surface)} ${map_text(own)}"
