@@ -918,16 +918,8 @@ test "helpers find zero, few and many differences in a turn, and every piece mat
             if hour == 5 { for i in 1_000u64..1_025 { put(at + i * 64, 30_000 + i) } }
             pass.begins(1)
             pass.shows(mut picture)
-            pass.runs_shared({ jobs =>
-                assert jobs.len() >= 2 && jobs.len() <= 8
-                if hour % 2 == 1 {
-                    for job in jobs[1..] { do_share(job) }
-                    do_share(jobs[0])
-                } else {
-                    do_share(jobs[0])
-                    for job in jobs[1..] { do_share(job) }
-                }
-            })
+            // In every other hour a helper is there before whoever reads has begun, and leaves him nothing.
+            pass.runs_beside({ => if hour % 2 == 1 { assert Comparing.help() >= 2 } })
             pass.takes(mut picture)
             let walked: u64 = 0
             for i in 0..count {
