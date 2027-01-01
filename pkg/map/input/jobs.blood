@@ -423,7 +423,7 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
     let claimed: Option<view map.gui.sprites.Sprites> = if job.opens && files.takes_both && (try given.world.sprites()) is .Ok(own) { .Some(own) } else { .None }
     if claimed is .Some(sprites) { sprites.claim() }
     let way = job.read_limit(files.way)
-    let done = (move job).work_in_turn(mut bench, given, MapFiles { way, ..files })
+    let done = (move job).look_and_work(mut bench, given, MapFiles { way, ..files })
     if claimed is .Some(sprites) { sprites.unclaim() }
     done.question = question
     done.check_reads(mut bench, reads_hours, try files.source.on.container.answered(since), files.load.basis.mount.unanswered_since(before))
@@ -440,17 +440,11 @@ fn MapJob.read_limit(job: MapJob, queued: Option<view map.base.GiveWay>) -> Opti
 }
 /// Whether it answers what a hand has just done on the screen.
 fn MapJob.is_for_hand(job: MapJob) -> bool { !job.peeks && (job.opens || job.what is .Click { .. } | .Targets { .. }) }
-/// What a hand has asked for goes before everything: it gets a processor as soon as the picture itself does, also on a computer that is full.
-priv fn MapJob.work_in_turn(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
-    let level: Option<sys.process.Standing> = if job.is_for_hand() { files.level } else { .None }
-    let .Some(raised) = level else { return (move job).look_and_work(mut bench, given, files) }
-    let ticket = job.ticket
-    let own: Vec<MapJob> = [move job]
-    let made = Vec.new_linear<MapDone>()
-    raised.lend({ => if (try own.pop()) is .Ok(one) { made.push_linear((move one).look_and_work(mut bench, given, files)) } })
-    let done = made.pop_linear() catch { std.NotFound {} => MapDone.new(ticket) }
-    made.drain_with { move left => left.discard() }
-    done
+/// At which level it is done. What a hand has asked for goes before everything: it gets a processor as soon as the picture itself does, also on a computer that is full. So does the hour that a picture waits for. None: at the lane's own.
+priv fn MapJob.level(job: MapJob, files: MapFiles) -> Option<sys.process.Standing> {
+    let own = files.level?
+    if job.is_for_hand() { return .Some(own) }
+    if job.what is .NextHour(next) { .Some(if next[0].is_awaited(files.source) { own } else { own.lowered() }) } else { .None }
 }
 /// The counter already names the units. Selection only needs rows for sounds and the card
 /// looks up its members by key. Neither has to build the entire hour from nothing: that costs forty times what the next one costs out of this one.
@@ -562,7 +556,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             MapDone.with(ticket, .Names(move index))
         }
         .NextHour(next) => {
-            if files.level is .Some(own) { (if next[0].is_awaited(files.source) { own } else { own.lowered() }).lend({ => prepare_hour(mut next[0], ahead, mut bench, given, files) }) } else { prepare_hour(mut next[0], ahead, mut bench, given, files) }
+            prepare_hour(mut next[0], ahead, mut bench, given, files)
             MapDone.with(ticket, .NextHour(move next))
         }
         .Scripts(asked) => {
@@ -1043,7 +1037,13 @@ priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.Map
     // A job that got no answer from the file leaves a new bench.
     benches[at].whose = .Some(whose)
 }
+/// The answer goes out before the level is given back: on a full computer a thread that steps down loses its processor at once, and whoever waited for the answer waited up to 100 ms more for one that was there.
 priv fn do_with(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, still: Option<u64>, mut hand: wgpu.Card, done: (move MapDone) -> ()) needs { MapWorking } {
+    let .Some(raised) = job.level(files) else { return do_and_answer(move job, mut bench, given, files, still, mut hand, done) }
+    let own: Vec<MapJob> = [move job]
+    raised.lend({ => if (try own.pop()) is .Ok(one) { do_and_answer(move one, mut bench, given, files, still, mut hand, done) } })
+}
+priv fn do_and_answer(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, still: Option<u64>, mut hand: wgpu.Card, done: (move MapDone) -> ()) needs { MapWorking } {
     let .Some(own) = files.marks else {
         let made = sent_ahead(job.run(mut bench, given, files), mut hand)
         made.still = still
