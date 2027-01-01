@@ -80,6 +80,37 @@ pub const UnitSupplyInputs.AMOUNTS: engine.memory.Shape<UnitSupplyInputs> = engi
 ])
 pub const UnitSupplyInputsOrigin.SAID: engine.memory.Shape<UnitSupplyInputsOrigin> = ORIGIN
 
+/// A unit out of a copy that has `AMOUNTS`, the head of its list of origins (16 bytes) and `SAID` for each origin, one behind the other. Its origins are pushed. `.None`, and nothing is pushed, for a copy that lacks any of this: then `capture_units` over the same copy says what could be read.
+pub fn UnitSupplyInputs.from_copy(copied: [u8], mut origins: Vec<UnitSupplyInputsOrigin>) -> Option<UnitSupplyInputs> {
+    let amounts = UnitSupplyInputs.AMOUNTS.stride()
+    let first = amounts + 16
+    if copied.len() < first { return .None }
+    let list = engine.memory.List.from_header(copied[amounts..first], UnitSupplyInputsOrigin.STRIDE)?
+    let stride = UnitSupplyInputsOrigin.SAID.stride()
+    if copied.len() != first + list.count.to_u64() * stride { return .None }
+    let inputs = UnitSupplyInputs {
+        asked: amount_in(copied, UnitSupplyInputs.ASKED)?
+        received: amount_in(copied, UnitSupplyInputs.RECEIVED)?
+        from_state: amount_in(copied, UnitSupplyInputs.FROM_STATE)?
+        air_drops: amount_in(copied, UnitSupplyInputs.AIR_DROPS)?
+        disruption: amount_in(copied, UnitSupplyInputs.DISRUPTION)?
+        division_demand: UnitSupplyInputsDemand { count: count_in(copied, UnitSupplyInputs.DIVISION_COUNT)?, value: amount_in(copied, UnitSupplyInputs.DIVISION_DEMAND)? }
+        airplane_demand: UnitSupplyInputsDemand { count: count_in(copied, UnitSupplyInputs.AIRPLANE_COUNT)?, value: amount_in(copied, UnitSupplyInputs.AIRPLANE_DEMAND)? }
+        ship_demand: UnitSupplyInputsDemand { count: count_in(copied, UnitSupplyInputs.SHIP_COUNT)?, value: amount_in(copied, UnitSupplyInputs.SHIP_DEMAND)? }
+        origins_len: .Ok(list.count.to_u64())
+    }
+    let (province, requested, received) = (UnitSupplyInputsOrigin.SAID.place(UnitSupplyInputsOrigin.PROVINCE.offset, 4)?, UnitSupplyInputsOrigin.SAID.place(UnitSupplyInputsOrigin.REQUESTED.offset, 8)?, UnitSupplyInputsOrigin.SAID.place(UnitSupplyInputsOrigin.RECEIVED.offset, 8)?)
+    for i in 0..list.count.to_u64() {
+        let at = first + i * stride
+        origins.push(UnitSupplyInputsOrigin { province: std.bytes.load_u32_le(copied, at + province).to_i32(), requested: std.bytes.load_i64_le(copied, at + requested), received: std.bytes.load_i64_le(copied, at + received) })
+    }
+    .Some(inputs)
+}
+@inline
+priv fn amount_in(copied: [u8], field: engine.memory.Field<UnitSupplyInputs, i64>) -> Option<i64> { .Some(std.bytes.load_i64_le(copied, UnitSupplyInputs.AMOUNTS.place(field.offset, 8)?)) }
+@inline
+priv fn count_in(copied: [u8], field: engine.memory.Field<UnitSupplyInputs, i32>) -> Option<i32> { .Some(std.bytes.load_u32_le(copied, UnitSupplyInputs.AMOUNTS.place(field.offset, 4)?).to_i32()) }
+
 /// One unit. Its origins are pushed, or none of them when `origins_len` is a failure.
 pub fn UnitSupplyInputs.capture(pointer: u64, mut origins: Vec<UnitSupplyInputsOrigin>) -> UnitSupplyInputs needs { engine.memory.Game } fails { UnitSupplyInputsFailure } {
     let units: Vec<UnitSupplyCapture> = []

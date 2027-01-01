@@ -247,6 +247,32 @@ test "a supply that was read only half is read again in the next hour, though no
     }
 }
 
+test "whoever was lost for an hour, or is another one in the same place, has the supply that lies there, though nothing of it has changed" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        for is_lost in [true, false] {
+            let world = dressed_world()
+            world.i64(collector.divisions.A2 + engine.army.UnitSupplyInputs.DISRUPTION.offset, 35_000)
+            let reader = collector.divisions.CensusReader.new()
+            let panels = Panels.new()
+            for hour in 10i32..14 {
+                if hour == 13 { if is_lost { panels.parts[0].lose() } else { world.u64(collector.divisions.A2 + engine.army.Unit.HANDLE.offset, 77 << 32 | 51) } }
+                let at = collector.divisions.at_hour(hour)
+                provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+                    panels.each_picture() { mut picture => picture.compare_by_reading() }
+                    let census = reader.read_alone(at)
+                    panels.read_alone(at, census, BLIND, true)
+                }
+                // From the second hour on its bytes are known to be the same.
+                assert hour == 10 || panels.asker.supplies.others.is_empty()
+                panels.works_out(hour)
+                panels.each_picture() { mut picture => picture.settled() }
+            }
+            let supply: view Vec<Supply> = panels.parts[0].kept[1].supply
+            assert supply.len() == 1 && supply[0].inputs is .Some(inputs) && inputs.disruption == 35_000
+        }
+    }
+}
+
 /// The head of a list says something else from the second look on, as when a late hour is read while the game moves the list.
 priv layer engine.memory.Memory.Moving(head: u64): engine.memory.Memory needs { engine.memory.Memory } {
     let looks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)

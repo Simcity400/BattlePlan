@@ -39,6 +39,26 @@ pub fn StatusRow.takes_climate(mut row: StatusRow, pointer: u64, reader: Climate
         camouflage = (try colours_of(climate, reader.memo)).ok()
         weather_factor = if !climate.is_there() { .Some(100_000) } else if (try factor_of(climate.category)) is .Ok(factor) { .Some(game.land.movement_factor(climate.weight, climate.maximum, factor)) } else { .None }
     }
+    row.is_used_to(camouflage, weather_factor)
+}
+/// The same out of a copy that has the division's own data, its list and, where a climate is there now, what stands at that one's `factor_place`, one behind the other. `.None` for a copy that lacks any of this: then `takes_climate` over the same copy says what could be read.
+pub fn StatusRow.takes_climate_from(mut row: StatusRow, copied: [u8], reader: ClimateReader) -> Option<ClimateNews> {
+    if copied.len() < OWN_DATA { return .None }
+    let stride = engine.parts.AcclimatizationEntry.STRIDE
+    let entries = engine.memory.List.from_header(copied[engine.parts.AcclimatizationData.DATA.offset..OWN_DATA], stride)?
+    let end = OWN_DATA + entries.count.to_u64() * stride
+    let has_active = std.bytes.load_u64_le(copied, engine.parts.AcclimatizationData.ACTIVE.offset) != 0
+    if copied.len() != end + (if has_active { 8 } else { 0 }) { return .None }
+    // Another object lies there: nothing of it is known.
+    if reader.memo.vtable != .Some(std.bytes.load_u64_le(copied, 0)) { return .Some(row.is_used_to(.None, .None)) }
+    let strongest = game.land.Strongest.new<u64>()
+    offer_all(mut strongest, copied[OWN_DATA..end])
+    let climate = climate_from(copied[..OWN_DATA], strongest.winner())
+    .Some(row.is_used_to((try colours_of(climate, reader.memo)).ok(), .Some(if climate.is_there() { game.land.movement_factor(climate.weight, climate.maximum, std.bytes.load_i64_le(copied, end)) } else { 100_000 })))
+}
+/// So much of a division's own data is copied.
+priv const OWN_DATA: u64 = 64
+priv fn StatusRow.is_used_to(mut row: StatusRow, camouflage: Option<ArmyCamouflage>, weather_factor: Option<i64>) -> ClimateNews {
     let news: ClimateNews = if row.camouflage != camouflage { .Looks } else if row.weather_factor != weather_factor { .Weather } else { .Nothing }
     row.camouflage = camouflage
     row.weather_factor = weather_factor
@@ -59,10 +79,17 @@ priv fn climate_of(data: [u8; 64], vtable: Option<u64>) -> Climate needs { engin
     while first < entries.count {
         let some = std.num.min(entries.count - first, 32).to_u64()
         if !engine.memory.read_bytes(entries.element(first, stride) ?? 0, mut bytes[..some * stride]) { return refused("division acclimatization entries unreadable")? }
-        for i in 0..some { strongest.offer(std.bytes.load_u64_le(bytes, i * stride + engine.parts.AcclimatizationEntry.CATEGORY.offset), std.bytes.load_i64_le(bytes, i * stride + engine.parts.AcclimatizationEntry.WEIGHT.offset)) }
+        offer_all(mut strongest, bytes[..some * stride])
         first += some.to_u32()
     }
-    let (category, weight) = strongest.winner() ?? (0, 0)
+    climate_from(data, strongest.winner())
+}
+priv fn offer_all(mut strongest: game.land.Strongest<u64>, entries: [u8]) {
+    let stride = engine.parts.AcclimatizationEntry.STRIDE
+    for i in 0..entries.len() / stride { strongest.offer(std.bytes.load_u64_le(entries, i * stride + engine.parts.AcclimatizationEntry.CATEGORY.offset), std.bytes.load_i64_le(entries, i * stride + engine.parts.AcclimatizationEntry.WEIGHT.offset)) }
+}
+priv fn climate_from(data: [u8], strongest: Option<(u64, i64)>) -> Climate {
+    let (category, weight) = strongest ?? (0, 0)
     Climate { category, weight, active: std.bytes.load_u64_le(data, engine.parts.AcclimatizationData.ACTIVE.offset), maximum: std.bytes.load_i64_le(data, engine.parts.AcclimatizationData.MAXIMUM.offset) }
 }
 
