@@ -106,7 +106,11 @@ pub fn Mount.used_file(mount: Mount, piece: str, path: str) -> bool {
 /// for the next edit. Keep the witnesses of the new mount itself.
 pub fn Mount.retain_queries(mount: Mount, before: Mount, piece: str) {
     if before.known_as(piece) is .Some(known) {
-        mount.pieces.held.with { mut held => held.known.insert(piece.clone(), [PieceKnown { is_own: false, ..own.clone() } for own in known]) }
+        let told: Map<str, (str, Vec<ToldWords>)> = before.pieces.held.with { mut held => held.told.clone() }
+        mount.pieces.held.with { mut held =>
+            held.known.insert(piece.clone(), [PieceKnown { is_own: false, ..own.clone() } for own in known])
+            told.for_each { name, own => if own.0 == piece { held.told.insert(name.clone(), (own.0.clone(), [ToldWords { is_own: false, ..way.clone() } for way in own.1])) } }
+        }
     }
 }
 
@@ -193,7 +197,11 @@ pub fn Mount.has_not_read(mount: Mount, now: Mount, path: str) -> bool {
 /// What was made of the mount before stands, and hangs on the files that it hung on. Behind whatever was compared or checked of this one.
 pub fn Mount.go_on_from(mount: Mount, before: Mount) {
     let all: Map<str, Vec<PieceKnown>> = before.pieces.held.with { mut held => held.known.clone() }
-    mount.pieces.held.with { mut held => all.for_each { piece, known => if !held.known.contains(piece) { held.known.insert(piece.clone(), [PieceKnown { holds: .None, is_own: false, ..own.clone() } for own in known]) } } }
+    let told: Map<str, (str, Vec<ToldWords>)> = before.pieces.held.with { mut held => held.told.clone() }
+    mount.pieces.held.with { mut held =>
+        all.for_each { piece, known => if !held.known.contains(piece) { held.known.insert(piece.clone(), [PieceKnown { holds: .None, is_own: false, ..own.clone() } for own in known]) } }
+        told.for_each { name, own => if !held.told.contains(name) { held.told.insert(name.clone(), (own.0.clone(), [ToldWords { marks: .None, is_own: false, ..way.clone() } for way in own.1])) } }
+    }
     let read: Map<str, u32> = before.standing.held.with { mut held => held.mods_read.clone() }
     mount.standing.held.with { mut held => held.mods_read = read }
 }

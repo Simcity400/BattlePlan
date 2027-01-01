@@ -71,7 +71,7 @@ pub struct BuildingSteps { steps: std.BTreeMap<Vec<u8>, Vec<(str, i32)>> }
 /// It says which technology comes next, so it needs all of them: fails where they are not those of the campaign.
 pub fn BuildingSteps.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database) -> BuildingSteps needs { content.Reading } fails { content.Failure } {
     if layers.name_doubts().differs(["common/technologies"]) is .Some(why) { fail content.Failure.content(why) }
-    layers.kept_after("building-steps", "1", ["names"], { stack => match (try Catalog.read(stack, names, equipment)) { .Ok(catalog) => .Ok(BuildingSteps.of(catalog)), .Err(failure) => .Err(failure) } })?
+    layers.kept_after("building-steps", "1", [content.names.key_name_products.KEY_NAMES], { stack => match (try Catalog.read(stack, names, equipment)) { .Ok(catalog) => .Ok(BuildingSteps.of(catalog)), .Err(failure) => .Err(failure) } })?
 }
 pub fn BuildingSteps.of(catalog: Catalog) -> BuildingSteps {
     let steps: std.BTreeMap<Vec<u8>, Vec<(str, i32)>> = std.BTreeMap.new()

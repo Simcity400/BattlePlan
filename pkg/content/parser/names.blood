@@ -42,6 +42,14 @@ pub fn Coverage.gap(mut coverage: Coverage, path: str, move cause: str) { covera
 /// Nobody adds a name any more. Where every file could be read, all answers are the same without the names.
 pub fn Coverage.finish(mut coverage: Coverage) { if coverage.gaps.is_empty() { coverage.defined = Map.new() } }
 
+/// The same whichever files the names came from, as long as every one could be read: then no answer hangs on that.
+pub fn Coverage.without_places(coverage: Coverage) -> Coverage {
+    if !coverage.gaps.is_empty() { return coverage.clone() }
+    let defined: Map<str, u64> = Map.new()
+    for name in coverage.defined.keys_view() { defined.insert(name.clone(), 0) }
+    Coverage { at: 0, defined, gaps: [] }
+}
+
 priv fn Coverage.first(coverage: Coverage, token: str) -> Option<u64> { coverage.defined.get_cloned(token) }
 /// The last gap of the files `low..=high`.
 priv fn Coverage.last(coverage: Coverage, low: u64, high: u64) -> Option<view Gap> from { coverage } {

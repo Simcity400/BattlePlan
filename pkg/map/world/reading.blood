@@ -128,7 +128,7 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             if rules.as_installed() is .Some(own) { out.installed_rules.push(own) }
             if layers.presentation_defines() is .Some(_) { out.art_rules.push(content.defines.graphics_for(if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, layers)) }
             if given.ahead is .Some(ahead) && out.art_rules.is_empty() { early_sight(given, ahead, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }) }
-            let names = facts.kept_after("names", "5", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, .Ok(rules.clone())) })?
+            let names = content.names.key_name_products.KeyNameProducts.kept(facts, .Ok(rules.clone()))?
             // Of the units themselves: what lies below their folder, the equipment, is asked for by its own readers.
             if names.names.sub_units is .Some(units) {
                 let own = units.clone()
@@ -138,9 +138,8 @@ priv fn read_into(given: BasisGiven, shaders: shade.Store, reader: Reader, mut o
             names.equipment.withhold(facts.unsure(["common/units/equipment"]))
             // A thousand files: behind the picture of the provinces they were what everything else waited for.
             let start = given.ask.start
-            // The start is read anew behind each save, and most saves of units and equipment change no name.
-            let (version, after): (str, Vec<str>) = if start is .Some(_) { ("${states_version(start)}-${names.tag()}", ["rules"]) } else { (states_version(start), ["rules", "names"]) }
-            let states = try facts.kept_after("states", version, after, { stack => try early_states(stack, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, names, start) })
+            content.map.states.tell_levels(facts, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, start)
+            let states = try facts.kept_after("states", states_version(start), [content.map.states.LEVELS, content.names.key_name_products.KEY_NAMES], { stack => try early_states(stack, if out.installed_rules.is_empty() { rules } else { out.installed_rules[0] }, names, start) })
             out.early_states.push(states)
             out.names.push(names)
             out.rules.push(rules)
@@ -303,7 +302,7 @@ fn read_behind(given: BasisGiven, what: Behind, first: Found, handed: Handed) ->
 priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, handed: Handed, mut out: Found) needs { Loading } fails { content.Failure } {
     let facts = given.layers.recorded_only()
     match what {
-        .Colors => out.colors.push(facts.for_drawing().kept_after("colours", "1", ["names"], { stack => try content.map.read_country_colors(stack, first.names[0].names) })?)
+        .Colors => out.colors.push(facts.for_drawing().kept_after("colours", "1", [content.names.key_name_products.KEY_NAMES], { stack => try content.map.read_country_colors(stack, first.names[0].names) })?)
         .States => {
             let (states, notes) = settle_states(facts, first, handed, given.ask.start)?
             states.hold_names(facts.unsure(["history/states"]))
@@ -323,9 +322,12 @@ priv fn read_behind_into(given: BasisGiven, what: Behind, first: Found, handed: 
     }
 }
 
+/// What a piece names in its `after` that is made of the rules of the straits.
+pub const STRAITS: str = "rules of the straits"
 /// What is made of them needs only what the files say, so what is in doubt for this campaign goes behind that.
 priv fn strait_rules(layers: content.layers.Layers, first: Found) -> Vec<content.map.adjacency_rules.AdjacencyRule> needs { content.Reading } fails { content.Failure } {
-    let rules = layers.followed("strait-rules", { stack => try rules_in_files(stack, first.names[0].names) })?
+    let rules = layers.followed_after("strait-rules", [content.names.key_name_products.KEY_NAMES], { stack => try rules_in_files(stack, first.names[0].names) })?
+    layers.tells_value(STRAITS, "strait-rules", rules, false)
     content.map.adjacency_rules.vouch(mut rules, layers, first.land[0].files)?
     rules
 }
@@ -347,7 +349,7 @@ priv fn settle_states(facts: content.layers.Layers, first: Found, handed: Handed
         if provinces == first.ground[0].definitions.len() { return (states, notes) }
     }
     // Under a name of their own, or each opening would throw the other ones away. What is made of the states names the first ones, which rest on the same files, and the picture beside them.
-    facts.kept_after("states-by-picture", states_version(start), ["rules", "provinces", "names"], { stack => try read_states(stack, first, start) })?
+    facts.kept_after("states-by-picture", states_version(start), [content.map.states.LEVELS, "provinces", content.names.key_name_products.KEY_NAMES], { stack => try read_states(stack, first, start) })?
 }
 priv fn states_version(start: Option<i32>) -> str { if start is .Some(hour) { "11-$hour" } else { "4" } }
 priv fn early_states(layers: content.layers.Layers, rules: content.defines_values.Defines, names: content.names.key_name_products.KeyNameProducts, start: Option<i32>) -> EarlyStates needs { Loading } fails { content.Failure } {

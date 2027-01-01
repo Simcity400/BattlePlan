@@ -94,9 +94,9 @@ priv fn has_words(path: [u8]) -> bool {
     true
 }
 /// The words of all files among these questions, rising, each once: for a reader whose files `saw` passed over. A file that was only looked for counts as read. None where no answer rests on words.
-/// `known`: those of the files that somebody asked for before. No answer if one of the files can't be read now: what was made of it may rest on a word that nobody has seen here, so it is not kept.
-fn Mount.words_of(mount: Mount, asked: [Asked], mut known: std.BTreeMap<Asked, Vec<u32>>) -> Option<Vec<u32>> needs { content.Reading } {
-    if !asked.any({ one => one.question is .Grammar }) { return .Some([]) }
+/// `looks_up`: what he makes hangs on words that another piece tells (`Layers.tells`), so they count also where he asked nothing of the game's own. `known`: those of the files that somebody asked for before. No answer if one of the files can't be read now: what was made of it may rest on a word that nobody has seen here, so it is not kept.
+fn Mount.words_of(mount: Mount, asked: [Asked], looks_up: bool, mut known: std.BTreeMap<Asked, Vec<u32>>) -> Option<Vec<u32>> needs { content.Reading } {
+    if !looks_up && !asked.any({ one => one.question is .Grammar }) { return .Some([]) }
     let answering = mount.layers().for_load().answering()
     let words: Set<u32> = Set.new()
     for one in asked {
@@ -148,13 +148,18 @@ priv const WORD_START: u32 = 0x811c9dc5
 priv fn word_step(hash: u32, byte: u8) -> u32 { (hash ^ content.parser.small(byte).to_u32()) * 0x01000193u32 }
 @inline
 priv fn is_word_byte(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '_' }
-/// Whether the word may stand in files with these words. One with other letters may stand anywhere.
-priv fn may_hold(words: [u32], word: str) -> bool {
+/// How a word is known among those of a file. None for one with a sign that parts them there.
+fn word_hash(word: [u8]) -> Option<u32> {
     let hash = WORD_START
-    for byte in std.bytes.of_str(word) {
-        if !is_word_byte(byte) { return true }
+    for byte in word {
+        if !is_word_byte(byte) { return .None }
         hash = word_step(hash, byte)
     }
+    .Some(hash)
+}
+/// Whether the word may stand in files with these words. One with other signs may stand anywhere.
+priv fn may_hold(words: [u32], word: str) -> bool {
+    let .Some(hash) = word_hash(std.bytes.of_str(word)) else { return true }
     let at = std.slice.partition_point(words, { own => own < hash })
     at < words.len() && words[at] == hash
 }

@@ -410,6 +410,61 @@ test "a piece that is made of another one hangs on what that one holds, and not 
         }
     }
 }
+test "a piece that looks words up is made anew for those alone that stand in its own files, whether they were there before or not" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-by-words")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let common = "$root/steamapps/common/Game/common"
+        put("$common/other.txt", "Known = { later = x }")?
+        // What is named, and whether what is made of it is made anew. The first opening doesn't know the words of the game's program.
+        let steps: [(str, bool); 9] = [
+            ("known=1", true), ("known=1 elsewhere=1", false), ("known=1 elsewhere=2", false), ("known=2 elsewhere=2", true), ("known=2 elsewhere=2 later=1", true)
+            ("known=2 later=1", false), ("known=2 later=1 with.sign=1", true), ("known=2 later=1 with.sign=1 known.sign=1", true), ("later=1 with.sign=1 known.sign=1", true)
+        ]
+        for at in 0..steps.len() {
+            let (names, is_new) = steps[at]
+            put("$common/names.txt", names)?
+            let mount = keeping(root, "1", 1)?
+            if at == 0 { mount.keep_later("$root/cache/pieces", "1") }
+            let got = try looked_up(mount.layers())
+            let made = mount.made()
+            let faults = mount.keep_made()
+            let _ = mount.close()
+            assert got? == "${meaning_in(names, "known")}${meaning_in(names, "later")}" && made == (if is_new { ["named", "found"] } else { ["named"] }) && faults.is_empty()
+        }
+    }
+}
+/// What two words of a file mean by another one, which also says what nobody here asks for.
+fn looked_up(layers: Layers) -> str needs { content.Reading } fails { content.Failure } {
+    let named = layers.kept("named", "1", { stack => try text_at(stack, "common/names.txt") })?
+    let marks = WordMarker.new()
+    for own in named.split(" ") { marks.word(0, std.bytes.of_str(own.split("=")[0]), std.bytes.of_str(own.split("=")[1])) }
+    layers.tells("meanings", "named", marks.finish(), false)
+    layers.kept_after("found", "1", ["meanings"], { stack => match (try stack.read("common/other.txt")) { .Ok(_) => .Ok("${meaning_in(named, "known")}${meaning_in(named, "later")}"), .Err(failure) => .Err(failure) } })?
+}
+fn meaning_in(names: str, word: str) -> str {
+    for own in names.split(" ") { if own.split("=")[0] == word { return own.split("=")[1].clone() } }
+    "-"
+}
+test "what two readers of one mount ask for is made once, before it is on the disk" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        for is_first in [true, false] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-once")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            let mount = keeping(root, "1", 1)?
+            defer { let _ = mount.close() }
+            if is_first { mount.keep_later("$root/cache/pieces", "1") }
+            let (first, second) = (ideas_of(mount, "1")?, ideas_of(mount, "1")?)
+            assert first.1 && !second.1 && first.0 == second.0 && mount.made() == ["ideas"]
+            // Another form is another piece.
+            assert ideas_of(mount, "2")?.1
+        }
+    }
+}
 test "a piece hangs on every way in which the one that it is made of was read: on what a visual mod shows as well as on what was recorded" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-both-ways")?

@@ -72,6 +72,27 @@ pub fn KeyNames.at(names: KeyNames, point: Point) -> KeyNames {
     early
 }
 
+/// All that a reader of scripts can learn of the words in his files, by word. A field that is new here has to be marked as well.
+pub fn KeyNames.mark(names: KeyNames, mut marks: content.layers.WordMarker) {
+    let KeyNames { scripted, scripted_effects, counts, countries, aliases, characters, province_buildings, effects, sub_units, template_columns } = names.clone()
+    let content.script.trigger_keys.CountTriggerNames { buildings, provincial, ideologies, ideology_types, ideologies_gap, resources, resources_gap } = counts
+    let content.script.effect_names.EffectNames { terrains, terrains_gap, equipment, equipment_gap, equipment_upgrades, equipment_upgrades_gap, modifiers, modifiers_gap, early_modifiers, early_modifiers_gap } = effects
+    let kind: u8 = 0
+    for list in [scripted, scripted_effects, countries, aliases, characters, buildings, ideologies, ideology_types, resources, terrains, equipment, equipment_upgrades, modifiers, early_modifiers] {
+        list.for_each { name => marks.word(kind, name, []) }
+        kind += 1
+    }
+    for list in [provincial, province_buildings] {
+        list.for_each { name, own => marks.word(kind, name, if own is .Some(stands) { if stands { b"1" } else { b"0" } } else { b"?" }) }
+        kind += 1
+    }
+    for gap in [ideologies_gap, resources_gap, terrains_gap, equipment_gap, equipment_upgrades_gap, modifiers_gap, early_modifiers_gap] { marks.all(std.bytes.of_str(if gap is .Some(why) { "!$why" } else { "" })) }
+    let all = std.bytes.Bytes.new()
+    content.kept.Keep.put(template_columns, mut all)
+    marks.all(all)
+    if sub_units is .Some(units) { units.mark(kind, mut marks) } else { marks.all([]) }
+}
+
 /// Whether the key names a scope of this content.
 pub fn KeyNames.step(names: KeyNames, text: [u8], quoted: bool) -> content.script.trigger_keys.ScopeStep<str> {
     let read = std.text.from_utf8_slice(text) catch { std.Malformed {} => return .Unknown("key ${content.script.native.lossy(text)} is not UTF-8, so whether it is a scope is not read") }

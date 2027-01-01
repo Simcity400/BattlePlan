@@ -107,6 +107,18 @@ pub fn SubUnits.in_content_order(units: SubUnits) -> Vec<Vec<u8>> {
     for own in named { names.push(own.0.clone()) }
     names
 }
+/// What a reader of scripts learns of a word here, under the kinds from `kind` on: whether it is a unit, whether that one is support (`support_today`), and whether it is a category. Whoever asks for more than these three
+/// hangs on all units.
+fn SubUnits.mark(units: SubUnits, kind: u8, mut marks: content.layers.WordMarker) {
+    units.indices.for_each { name, named => marks.word(kind, name, named.0) }
+    units.categories.for_each { name => marks.word(kind + 1, name, []) }
+    units.units.for_each { name, facts =>
+        let all = std.bytes.Bytes.new()
+        content.kept.Keep.put(facts.support, mut all)
+        marks.word(kind + 2, name, all)
+    }
+    marks.all(std.bytes.of_str(if units.uncertain is .Some(why) { "!$why" } else { "1" }))
+}
 /// Whether the game's word is the name of a unit or of a category of units.
 pub fn SubUnits.names_unit(units: SubUnits, folded: [u8]) -> bool {
     let found = false

@@ -547,11 +547,17 @@ pub fn States.source(states: States, id: u32) -> Option<[u8]> from { states } { 
 /// What a person should hear of the state.
 pub fn States.diagnostics(states: States, id: u32) -> Vec<str> { states.diagnostics.get_cloned(id) ?? [] }
 
+/// What a piece names in its `after` that is made of states and of no other rule (`tell_levels`).
+pub const LEVELS: str = "most levels of a building"
+pub fn tell_levels(layers: content.layers.Layers, defines: content.defines_values.Defines, start: Option<i32>) { layers.tells_value(LEVELS, "rules", try most_levels_in(defines, start), false) }
+/// Who wants a start asks for an installation, and there the rules are those of today.
+priv fn most_levels_in(defines: content.defines_values.Defines, start: Option<i32>) -> i32 fails { content.Failure } { if start.is_some() { defines.int32("NBuildings", "MAX_BUILDING_LEVELS")? } else { defines.int32_here("NBuildings", "MAX_BUILDING_LEVELS")? } }
+
 /// Every state as it is before the first day, with what the game or this reader could not take. `provinces`
 /// are the map's definitions.
 pub fn read<P>(layers: content.layers.Layers, defines: content.defines_values.Defines, provinces: std.BTreeMap<u32, P>, names: content.script.key_names.KeyNames, start: Option<i32> = .None) -> (States, Vec<Diagnostic>) needs { content.Reading } fails { content.Failure } {
     // It only cuts what is built on the first day. Whoever asks for no day wants the states' names and provinces: a number that nobody can vouch for doesn't take those away.
-    let most_levels = if start.is_some() { defines.int32("NBuildings", "MAX_BUILDING_LEVELS")? } else { defines.int32_here("NBuildings", "MAX_BUILDING_LEVELS")? }
+    let most_levels = most_levels_in(defines, start)?
     let resources = read_resources(layers)?
     let dlcs = if start.is_some() { layers.dlc_names()? } else { std.BTreeSet.new<str>() }
     let context = Context { words: layers.words(), names, resources, most_levels, provinces: provinces.len().to_u32(), start, dlcs }

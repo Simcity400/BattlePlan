@@ -140,7 +140,7 @@ pub fn Counters.read(basis: map.world.Basis, mut notes: Vec<str>) -> Counters ne
     if moving is .Ok(own) { for province in 0..land.len() { if own.map.terrain(province.to_u32()) is .Some(ground) { land[province] = ground.flags & 1 != 0 } } }
     let standing: Vec<Option<[f32; 3]>> = Vec.from_fn(kinds.len()) { at => basis.stacks.at(at.to_u32(), map.base.STANDSTILL) }
     let areas = Areas.of(basis.regions, kinds)
-    let CountersPlaces { sites, ports, middles, unplaced } = layers.kept_after("counters-places", "1", ["provinces", "land", "regions", "states", "names", "models", "stacks"], { stack => try read_counters_places(basis, stack, areas, kinds.len()) })?
+    let CountersPlaces { sites, ports, middles, unplaced } = layers.kept_after("counters-places", "1", ["provinces", "land", "regions", "states", content.names.key_name_products.BUILDINGS, "models", "stacks"], { stack => try read_counters_places(basis, stack, areas, kinds.len()) })?
     if !basis.stacks.lacking.is_empty() { notes.push("${basis.stacks.lacking.len()} provinces have neither a Standstill unit stack in map/unitstacks.txt nor pixels for the engine's centroid default; a unit counter in one of them is not drawn.") }
     if !unplaced.is_empty() { notes.push("${unplaced.len()} strategic regions have no provinces or a province without pixels, so they have no icon position and a faction-theatre pin averaging one is not drawn; the first is ${unplaced[0]}.") }
 

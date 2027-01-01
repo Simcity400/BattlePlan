@@ -661,15 +661,20 @@ priv fn group_identities(words: content.script.Vocabulary, input: [u8], names: c
     groups
 }
 
-/// The ideas, the advisors that the groups of `officers` define, and what a person should hear.
 /// The ideas and what they say of advisors, from the app's cache folder where it can be (`content.layers.Layers.kept`). `names`, `officers`: made of what was
 /// kept as `names` and followed as `rules`.
 pub fn kept(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, officers: [str]) -> (IdeaContent, content.names.characters.Characters) needs { content.Reading } fails { content.Failure } {
-    let IdeasKept { ideas, advisors } = layers.kept_in_place_after("ideas", "3", ["names", "rules"], { stack => try without_warnings(stack, names, rules, officers) })?
+    layers.tells_value(OFFICERS, "rules", [own.clone() for own in officers], false)
+    let IdeasKept { ideas, advisors, roles } = layers.kept_in_place_after("ideas", "4", [content.names.key_name_products.KEY_NAMES, OFFICERS], { stack => try without_warnings(stack, names, rules, officers) })?
+    layers.tells(ADVISORS, "ideas", content.layers.WordMarks.of_all(roles), false)
     (ideas, advisors)
 }
+/// What a piece names in its `after` that is made of the advisors among the ideas and of nothing else of them.
+pub const ADVISORS: str = "advisors of the ideas"
+/// The only rules that they hang on. Somebody has them where they are those of today, for who can't vouch for them has none.
+priv const OFFICERS: str = "advisors in the officers' menu"
 @derive(content.kept.Keep)
-priv struct IdeasKept { ideas: IdeaContent, advisors: content.names.characters.Characters }
+priv struct IdeasKept { ideas: IdeaContent, advisors: content.names.characters.Characters, roles: [u8; 32] }
 impl content.kept.InPlace for IdeasKept {
     fn lift(mut x: Self) -> content.kept.Held { x.ideas.ideas.lift() }
     fn lay(mut x: Self, move held: content.kept.Held) { x.ideas.ideas.lay(held) }
@@ -678,8 +683,10 @@ priv fn without_warnings(layers: content.layers.Layers, names: content.script.ke
     // The rules are another list of the same program: whoever asks for its words rests on all of its lists.
     let _ = layers.words()
     let (ideas, advisors, _) = read(layers, names, rules, officers)?
-    IdeasKept { ideas, advisors }
+    let roles = advisors.digest()
+    IdeasKept { ideas, advisors, roles }
 }
+/// The ideas, the advisors that the groups of `officers` define, and what a person should hear.
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, officers: [str]) -> (IdeaContent, content.names.characters.Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
     let database = Database.new()
     let coverage = content.parser.Coverage.default()

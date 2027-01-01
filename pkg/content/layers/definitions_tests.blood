@@ -38,6 +38,45 @@ test "a kept reader of today's numbers cannot decide a past campaign's rule" {
     }
 }
 
+test "what a campaign's doubts decided is kept beside what others have, and what they did not decide is kept for all" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-rule-told")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let path = "$root/steamapps/workshop/content/394360/111/common/defines/test.lua"
+        put(path, "NDefines = { Group = { amount = 1 } }")?
+        let old = remembered_in(root)?
+        put(path, "NDefines = { Group = { amount = 2 } }")?
+        let now = recorded_in(root)?
+        // Whose campaign is opened, and what has to be made for it.
+        let steps: [(bool, [bool; 2]); 5] = [(false, [true, true]), (true, [true, false]), (false, [false, false]), (true, [false, false]), (false, [false, false])]
+        for (earlier, wanted) in steps {
+            let (said, made) = told_at_opening(root, if earlier { old } else { now }, earlier)?
+            assert said == (if earlier { (-1, 0, 2) } else { (2, 3, 2) })
+            assert [made.contains(name) for name in ["derived", "here"]] == wanted.to_vec() && made.contains("behind") == wanted[0]
+        }
+    }
+}
+/// What is made of a rule as the campaign has it, what is made of that, and what is made of the rule as it is today; and which of them had to be made.
+priv fn told_at_opening(root: str, campaign: (content.layers.Identity, Vec<u8>), is_doubted: bool) -> ((i32, i32, i32), Vec<str>) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let mount = mounted_again(root, campaign.0, campaign.1)?
+    defer { let _ = mount.close() }
+    mount.keep_in("$root/kept", "app")
+    let layers = mount.layers()
+    let rules = layers.followed("rules", { stack => try content.defines.read(stack) })?
+    let (amount, today) = ((try rules.int32("Group", "amount")).ok(), (try rules.int32_here("Group", "amount")).ok())
+    layers.tells_value("amount", "rules", amount, is_doubted)
+    layers.tells_value("amount here", "rules", today, false)
+    let derived = layers.kept_after("derived", "1", ["amount"], { _ => .Ok(amount ?? -1) })?
+    let behind = layers.kept_after("behind", "1", ["derived"], { _ => .Ok(derived + 1) })?
+    let here = layers.kept_after("here", "1", ["amount here"], { _ => .Ok(today ?? -1) })?
+    let made = mount.made()
+    let faults = mount.keep_made()
+    if !faults.is_empty() { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    ((derived, behind, here), made)
+}
+
 test "only files that were mounted for no recording are those of the map before any campaign" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-for-start")?

@@ -379,7 +379,7 @@ pub fn read_national(layers: content.layers.Layers, names: content.script.key_na
 }
 /// The same from the app's cache folder where it can be (`content.layers.Layers.kept`). `names`: those that were kept as `names`.
 pub fn kept_static(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> StaticFocuses needs { content.Reading } fails { content.Failure } {
-    layers.kept_after(match database { .National => "focuses", .Continuous => "continuous-focuses" }, "1", ["names"], { stack => try read_static(stack, database, names) })?
+    layers.kept_after(match database { .National => "focuses", .Continuous => "continuous-focuses" }, "1", [content.names.key_name_products.KEY_NAMES], { stack => try read_static(stack, database, names) })?
 }
 pub fn read_static(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> StaticFocuses needs { content.Reading } fails { content.Failure } {
     let (store, _) = read_store(layers, database, names, true)?

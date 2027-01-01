@@ -170,6 +170,15 @@ pub fn Characters.gap(mut characters: Characters, path: str, cause: str) {
     characters.advisor_coverage.gap(path, cause.clone())
     characters.character_coverage.gap(path, cause.clone())
 }
+/// Names all that they say, for what is made of them.
+pub fn Characters.digest(characters: Characters) -> [u8; 32] {
+    let own = characters.clone()
+    own.advisor_coverage = characters.advisor_coverage.without_places()
+    own.character_coverage = characters.character_coverage.without_places()
+    let all = std.bytes.Bytes.new()
+    content.kept.Keep.put(own, mut all)
+    std.hash.blake3(all)
+}
 pub fn Characters.merge(mut characters: Characters, move other: Characters) {
     let Characters { advisors, advisor_spellings, leaders, leader_sets, names, unconditional_startup, portraits, built, unplaced, .. } = move other
     advisor_spellings.for_each { identity, spelling => if !characters.advisor_spellings.contains(identity) { characters.advisor_spellings.insert(identity.clone(), spelling.clone()) } }
@@ -253,7 +262,7 @@ pub fn Characters.to_static_lookup(characters: Characters) -> StaticCharacters {
 }
 /// Read once for a stack of mods, as `Cast.held`.
 pub fn StaticCharacters.held(layers: content.layers.Layers, names: content.script.key_names.KeyNames, advisors: Characters) -> StaticCharacters needs { content.Reading } fails { content.Failure } {
-    layers.kept_after("characters", "1", ["names", "ideas"], { stack => match (try read(stack, names, advisors.clone())) { .Ok(found) => .Ok(found.0.to_static_lookup()), .Err(failure) => .Err(failure) } })?
+    layers.kept_after("characters", "1", [content.names.key_name_products.KEY_NAMES, content.politics.ideas.ADVISORS], { stack => match (try read(stack, names, advisors.clone())) { .Ok(found) => .Ok(found.0.to_static_lookup()), .Err(failure) => .Err(failure) } })?
 }
 pub fn StaticCharacters.advisor(characters: StaticCharacters, idea_token: str) -> Result<Option<view StaticAdvisor>, content.parser.Gap> from { characters } {
     let identity = content.parser.fold_token(idea_token)

@@ -145,6 +145,7 @@ priv fn signs_at_opening(root: str, campaign: (content.layers.Identity, Vec<u8>)
     let names = content.script.sample_names()
     let layers = mount.layers()
     let _ = layers.followed("names", { _ => .Ok(1u64) })?
+    for name in [content.names.key_name_products.KEY_NAMES, content.names.key_name_products.BUILDINGS] { layers.tells_value(name, "names", 1u64, false) }
     let equipment = content.names.equipment.read(layers, names)?
     let nothing = content.names.buildings.Buildings.default()
     let own = signs(layers, names, equipment, nothing)?

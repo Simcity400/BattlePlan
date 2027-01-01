@@ -1,7 +1,7 @@
 /// `adjacency_rules.txt`: who may pass a strait or a canal.
 namespace content.map.adjacency_rules
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct AdjacencyRule {
     pub name: str
     /// The name's bytes, by which `adjacencies.csv` names it.
@@ -20,7 +20,7 @@ pub struct AdjacencyRule {
     pub unproven: Option<str> = .None
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct IconPlacement {
     pub province: u32
     pub offset: [f32; 3]

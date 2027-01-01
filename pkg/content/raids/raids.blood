@@ -697,7 +697,7 @@ priv struct Sign { kind: str, icon: str }
 /// The signs of the kinds that `read` has in `types`. All files of the raids would be read for these few names at each start, before the first picture, so those of the files are kept; what is in doubt for this campaign
 /// goes behind that. The names, the equipment and the buildings are made of what was kept as `names`.
 pub fn signs(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, buildings: content.names.buildings.Buildings) -> Vec<str> needs { content.Reading } fails { content.Failure } {
-    let all = layers.kept_after("raid-signs", "2", ["names"], { stack => signs_in_files(stack, names, equipment, buildings) })?
+    let all = layers.kept_after("raid-signs", "2", [content.names.key_name_products.KEY_NAMES, content.names.key_name_products.BUILDINGS], { stack => signs_in_files(stack, names, equipment, buildings) })?
     let doubts = layers.name_doubts().catalogue(["common/raids"])
     [sign.icon.clone() for sign in all if (try doubts.key(sign.kind)).is_ok()]
 }
