@@ -179,6 +179,15 @@ priv fn Hands.goes_over(mut hands: Hands, on: record.file.Recording) needs { rec
 priv const NOBODY: str = "nobody works any more, and the hour at the hand is not shown"
 /// Goes to the hour if the memory has it within so many steps, and holds what is shown against the file. None: it stayed where it was. What is wrong otherwise, or nothing.
 priv fn Hands.looks(mut hands: Hands, on: record.file.Recording, at: record.file.RunHour, waits: u64) -> Option<str> needs { record.file.Reading, std.tasks.Tasks } {
+    let (is_shown, why) = hands.goes_to(on, at, waits)
+    if why != "" { return .Some(why) }
+    if is_shown { return .Some(if hands.room.shown.moment() == .Some(a_moment(on, at)) { hands.compares(on, hands.held.all.clone()) } else { "another hour is shown than the one that was asked for" }) }
+    // It stays where it was, and a step is under way for the hour that it waits for.
+    let _ = hands.works(on, true)
+    .None
+}
+/// Whether the hour is shown now. Or why nobody works for it any more.
+priv fn Hands.goes_to(mut hands: Hands, on: record.file.Recording, at: record.file.RunHour, waits: u64) -> (bool, str) needs { record.file.Reading, std.tasks.Tasks } {
     let before = hands.at
     hands.at = at
     hands.held.tell_at(at, before, hands.held.heights_now(), true, false, 0)
@@ -198,14 +207,11 @@ priv fn Hands.looks(mut hands: Hands, on: record.file.Recording, at: record.file
             // Only behind a step may it know that the hand is in another session.
             if hands.held.is_left_behind() { hands.goes_over(on) }
         }
-        if steps == 0 { return if hands.rests == 0 && hands.late.is_empty() { .Some("$NOBODY: ${std.text.join(hands.room.spare.awaited(on, hands.held.history, chosen), ", ")}") } else { .None } }
+        if steps == 0 { return if hands.rests == 0 && hands.late.is_empty() { (false, "$NOBODY: ${std.text.join(hands.room.spare.awaited(on, hands.held.history, chosen), ", ")}") } else { (false, "") } }
         left -= steps
         pause *= 2
     }
-    if has_gone { return .Some(if hands.room.shown.moment() == .Some(moment) { hands.compares(on, all) } else { "another hour is shown than the one that was asked for" }) }
-    // It stays where it was, and a step is under way for the hour that it waits for.
-    let _ = hands.works(on, true)
-    .None
+    (has_gone, "")
 }
 /// Whether the rows of a table are known, without which no cell of it can be compared.
 priv fn Hands.is_counted(hands: Hands, table: u64) -> bool {
@@ -316,6 +322,7 @@ priv fn Hands.settles(mut hands: Hands, on: record.file.Recording) -> str needs 
     let steps: u64 = 0
     while hands.works(on, false) {
         steps += 1
+        if hands.held.is_left_behind() { hands.goes_over(on) }
         if steps > MOST_STEPS { return "it never comes to rest" }
     }
     let wrong = hands.looks(on, hands.at, 0) ?? NOBODY
@@ -508,4 +515,82 @@ priv fn near_course(seed: u64) -> Vec<Move> {
     let moves = moves_of(seed, MOVES)
     moves[0] = .Around { hours: 200 }
     moves
+}
+
+/// Counts what is read of the file. Only tests have it: the app counts nothing.
+priv layer CountingFs(bytes: std.sync.Atomic<u64>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, offset: u64, count: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let got = std.sys.Fs.read_at(fd, offset, count, mut into)?
+        let _ = bytes.fetch_add(got, .Relaxed)
+        got
+    }
+    ..
+}
+
+/// What playing, stepping, clicking and dragging cost, counted in what is the same on every computer however busy it is: bytes read from the recording and pieces of memory asked for, until the hour is whole. `work.txt` has the numbers.
+/// It sees what is read and asked for in the map's memory. What only calculates longer, and the layers, it doesn't see: whether playback is slower only the app tells, measured in cycles.
+/// So much dearer or cheaper than the number in `work.txt`, in parts of a hundred, and the change has to say so there.
+priv const MAY_DIFFER: u64 = 3
+priv const NUMBERS: str = "pkg/map/view/work.txt"
+
+priv fn an_hour(run: u32, hour: i32) -> record.file.RunHour { record.file.RunHour { run, hour } }
+
+/// Goes to each of the hours, one behind the other, and waits for each until it is whole.
+priv fn worked(mut hands: Hands, on: record.file.Recording, hours: [record.file.RunHour], is_moving: bool, bytes: std.sync.Atomic<u64>) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks, std.r#test.Asserts } {
+    hands.is_moving = is_moving
+    let (read, asked) = (bytes.load(.Relaxed), std.perf.heap_allocs())
+    for hour in hours { assert hands.goes_to(on, hour, MOST_STEPS).0 }
+    (bytes.load(.Relaxed) - read, std.perf.heap_allocs() - asked)
+}
+
+test "an hour that is played, a step, a click, a click into another session and a drag cost what work.txt says" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-work")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/long.recording"
+        write_far_and_near_recording(path, [1, 2])?
+        let bytes = std.sync.Atomic.new(0u64)
+        let told: Vec<(str, u64, u64)> = []
+        provide { CountingFs(bytes) } {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            let (one, other): (u32, u32) = (on.runs[0].directory.run, on.runs[1].directory.run)
+            let (from, there): (i32, i32) = (on.runs[0].directory.first + 1_000, on.runs[1].directory.first + 1_000)
+            let hands = Hands.begin(on, an_hour(one, from))
+            hands.held.holds_around = .Some(200)
+            assert hands.goes_to(on, an_hour(one, from), MOST_STEPS).0
+            // A month a second at 60 pictures: twelve hours lie between two of them.
+            let played: Vec<record.file.RunHour> = [an_hour(one, from + 12 * i) for i in 1..21i32]
+            let stepped: Vec<record.file.RunHour> = [an_hour(one, from + 240 + i) for i in 1..21i32]
+            let clicked: Vec<record.file.RunHour> = [an_hour(one, from + 1_500 + 700 * (i % 3)) for i in 0..6i32]
+            let crossed: Vec<record.file.RunHour> = [if i % 2 == 0 { an_hour(other, there + 300 * i) } else { an_hour(one, from + 300 * i) } for i in 0..6i32]
+            let dragged: Vec<record.file.RunHour> = [an_hour(one, from + 2_000 - 35 * i) for i in 0..20i32]
+            for (name, hours, is_moving) in [("play", played, true), ("step", stepped, false), ("click", clicked, false), ("session", crossed, false), ("drag", dragged, true)] {
+                let (read, asked) = worked(mut hands, on, hours, is_moving, bytes)
+                told.push(("$name", read / hours.len(), asked / hours.len()))
+            }
+        }
+        let (wrong, now): (Vec<str>, Vec<str>) = ([], [])
+        let held = std.sys.Fs.read_text(NUMBERS)?
+        for i in 0..told.len() {
+            let (name, read, asked) = (told[i].0.clone(), told[i].1, told[i].2)
+            now.push("$name $read $asked")
+            let before: Vec<u64> = []
+            for line in held.split("\n") {
+                let words = line.split(" ")
+                if words.len() == 3 && words[0] == name { before = [std.num.parse_u64(words[1]) ?? 0, std.num.parse_u64(words[2]) ?? 0] }
+            }
+            if before.len() != 2 { wrong.push("$name has no numbers in $NUMBERS") } else {
+                for (what, was, is_) in [("bytes read", before[0], read), ("pieces of memory", before[1], asked)] {
+                    if is_ * 100 > was * (100 + MAY_DIFFER) { wrong.push("$name is dearer: $was to $is_ $what") }
+                    if is_ * (100 + MAY_DIFFER) < was * 100 { wrong.push("$name is cheaper, please lower its number: $was to $is_ $what") }
+                }
+            }
+        }
+        note_down("work", if wrong.is_empty() { "" } else { "${std.text.join(wrong, "\n")}\nOf this state, for $NUMBERS:\n${std.text.join(now, "\n")}" })
+        assert wrong.is_empty()
+    }
 }
