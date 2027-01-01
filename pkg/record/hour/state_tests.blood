@@ -118,6 +118,33 @@ test "a state that looks ahead tells of the hours behind its own what the file t
         }
     }
 }
+test "a state that goes on hour by hour tells what the file tells, forth and back, and nothing of it is left to the file" {
+    for kind in KINDS {
+        let sample: Vec<u8> = if kind == "texts" { [] } else { provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$kind.recording")? } }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+            lay_out(sample)?
+            let on = state_opened()?
+            defer on.close()
+            let (wishes, run) = (all_of(on), on.runs[0].directory.run)
+            let (first, through) = (on.runs[0].directory.first, on.runs[0].directory.through)
+            let shelf = StateShelf.new(wishes.clone(), 6)
+            defer shelf.close()
+            // Far enough that what it knows is used up again and again. The last ones go back, and over some hours at once.
+            for step in [0i32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 17, 18, 16, 21, 24, 29, 31] {
+                let there = record.file.RunHour { run, hour: std.num.min(first + (through - first) / 3 + step, through) }
+                if step % 3 == 0 { assert shelf.unpack(on, there) { => true } == .Whole }
+                let right = read(on, Kept.nothing(), wishes, [there])
+                let (told, held) = shelf.look(on, there, true) { kept =>
+                    // Its own planes are those of this hour, not of one before with what has come since.
+                    for i in 0..wishes.len() { assert are_alike(kept.state[0].planes[i], right[i]) }
+                    (read(on, kept, wishes, [there]), answered(kept, on, wishes, there))
+                }
+                for i in 0..wishes.len() { assert are_alike(told[i], right[i]) && told[i].held.holds(there.hour) }
+                assert held == answered(Kept.of_hour(on, wishes, there), on, wishes, there)
+            }
+        }
+    }
+}
 test "what somebody has read for himself lies in the state, and only the rest is made" {
     for kind in KINDS {
         let sample: Vec<u8> = if kind == "texts" { [] } else { provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$kind.recording")? } }
