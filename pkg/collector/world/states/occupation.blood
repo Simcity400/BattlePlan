@@ -7,9 +7,9 @@
 /// many states at once, and then the trees that nobody has yet; the rows are put together once the gate is open.
 namespace collector.world.states
 
-/// So many states, or trees, are one job for the crew. Fewer than two jobs aren't worth waking it.
-priv const STATES_AT_ONCE: u64 = 16
-priv const TREES_AT_ONCE: u64 = 4
+/// So many states, or trees, are one job for the crew. Fewer than two jobs aren't worth waking it, and each job begins without knowing what the others have read, so they aren't small.
+priv const STATES_AT_ONCE: u64 = 128
+priv const TREES_AT_ONCE: u64 = 32
 
 struct Asked { game: u64, sources: Vec<engine.world.StateSource> }
 struct Inputs { source: engine.world.StateSource, hover: engine.projects.ResistanceHoverInputs, map: engine.projects.ResistanceMapIconsInputs }
@@ -24,8 +24,9 @@ fn read_inputs_part(job: u64) -> u32 {
 }
 priv fn read_inputs(asked: Asked) -> Answered needs { engine.memory.Game } {
     let answered = Answered { all: [], why: .None }
+    let memo = engine.projects.ResistanceMemo.new()
     for source in asked.sources {
-        let read = try inputs_of(asked.game, source)
+        let read = try inputs_of(asked.game, source, mut memo)
         match move read {
             .Ok(inputs) => answered.all.push(inputs)
             .Err(refused) => {
@@ -36,9 +37,9 @@ priv fn read_inputs(asked: Asked) -> Answered needs { engine.memory.Game } {
     }
     answered
 }
-priv fn inputs_of(game: u64, source: engine.world.StateSource) -> Inputs needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let hover = engine.projects.ResistanceHover.read_inputs(game, source)?
-    let map = engine.projects.ResistanceMapIcons.read_inputs(game, source, hover.resistance)?
+priv fn inputs_of(game: u64, source: engine.world.StateSource, mut memo: engine.projects.ResistanceMemo) -> Inputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hover = engine.projects.ResistanceHover.read_inputs(game, source, mut memo)?
+    let map = engine.projects.ResistanceMapIcons.read_inputs(game, source, hover.resistance, mut memo)?
     Inputs { source, hover, map }
 }
 /// `.None` when there was no memory for the jobs.
@@ -76,26 +77,26 @@ fn read_trees_part(job: u64) -> u32 {
 }
 priv fn read_trees(roots: [Root]) -> Vec<Trees> needs { engine.memory.Game } {
     let all: Vec<Trees> = []
-    for root in roots { all.push(trees_of(root)) }
+    let (definitions, room): (engine.world.DefinitionMemo, Vec<u8>) = (engine.world.DefinitionMemo.try_with_capacity(2 * game.values.native.resistance.HOVER_KEYS.len()), [])
+    for root in roots { all.push(trees_of(root, definitions, mut room)) }
     all
 }
 priv fn key_for(pair: (u32, u32), is_occupied: bool) -> u32 { if is_occupied { pair.1 } else { pair.0 } }
 /// The hover text prints no tree for this one.
 priv fn has_tree(key: u32, total: i64) -> bool { total != 0 && key != game.values.native.resistance.NO_COMPLIANCE_GAIN }
-fn trees_of(root: Root) -> Trees needs { engine.memory.Game } {
+fn trees_of(root: Root, definitions: engine.world.DefinitionMemo, mut room: Vec<u8>) -> Trees needs { engine.memory.Game } {
     let keys: Vec<u32> = []
     for pair in game.values.native.resistance.HOVER_KEYS {
         let key = key_for(pair, root.is_occupied)
         if key != 0 { keys.push(key) }
     }
-    let totals: Vec<Result<i64, engine.memory.Refused>> = []
-    let printed: Vec<u32> = []
-    for key in keys {
-        let total: Result<i64, engine.memory.Refused> = if root.address == 0 { .Ok(0) } else { try engine.world.ModifierAccumulator.requested_effective_at(root.address, key) }
-        if total is .Ok(value) && has_tree(key, value) { printed.push(key) }
-        totals.push(move total)
+    // All keys out of one copy of the list. Without a list each comes to nothing.
+    let totals: Vec<Result<i64, engine.memory.Refused>> = Vec.filled(keys.len(), .Ok(0i64))
+    if root.address != 0 {
+        engine.world.ModifierAccumulator.requested_effective_many_with_census_memo(root.address, engine.politics.sorted_keys(keys), [], [], mut room, definitions) { key, total => for i in 0..keys.len() { if keys[i] == key { totals[i] = total.clone() } } }
     }
-    let printed_trees = try engine.politics.ModifierBreakdown.printed_keys(root.address, printed)
+    let printed: Vec<u32> = [keys[i] for i in 0..keys.len() if totals[i] is .Ok(value) && has_tree(keys[i], value)]
+    let printed_trees = try engine.politics.ModifierBreakdown.printed_keys_memo(root.address, printed, definitions)
     let trees = Trees { keys: [] }
     let next: u64 = 0
     for i in 0..keys.len() {
