@@ -187,6 +187,69 @@ test "what somebody has read for himself lies in the state, and only the rest is
         }
     }
 }
+/// The same where one of them has more rows, which are not there yet: an open epoch has a place for each that is ever born in it.
+priv fn are_alike_so_far(a: Planes, b: Planes) -> bool {
+    if a.standing != b.standing || a.columns.len() != b.columns.len() { return false }
+    for row in 0..std.num.max(a.len(), b.len()) {
+        if !a.alive.same_cell(row, b.alive, row) { return false }
+        for i in 0..a.columns.len() { if !a.columns[i].same_cell(row, b.columns[i], row) { return false } }
+    }
+    true
+}
+/// The hour of a play that goes on in what this one keeps.
+priv fn played_on(on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour, mut lately: Lately) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
+    let walk = std.sync.Mutex.new(std.mem.replace(mut lately.walk, Walk.nothing()))
+    let (planes, _) = read_near(on, kept, wishes, [at], .Some(lately.shelf), .Some(walk), 0)
+    lately.walk = std.sync.Mutex.into_inner(move walk)
+    planes
+}
+test "what is opened beside a play tells what the file tells, spares the hours from opening it, and says nothing of another session" {
+    let (alone, beside): (u64, u64) = (0, 0)
+    for kind in KINDS {
+        let sample: Vec<u8> = if kind == "texts" { [] } else { provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$kind.recording")? } }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+            lay_out(sample)?
+            let on = state_opened()?
+            defer on.close()
+            let wishes = all_of(on)
+            // What was opened for the session before, with as much of it as there is.
+            let of_another: Vec<OpenedAhead> = []
+            for number in 0..std.num.min(on.runs.len(), 2) {
+                let (run, first, through) = (on.runs[number].directory.run, on.runs[number].directory.first, on.runs[number].directory.through)
+                let begins = first + (through - first) / 4
+                let kept = Kept.of_hour(on, wishes, record.file.RunHour { run, hour: begins }, 24)
+                let opened_here: Vec<u64> = []
+                for reads in [false, true] {
+                    let (lately, here, last) = (Lately.of_play(), 0u64, OpenedAhead.nothing())
+                    for step in [1i32, 2, 20, 24, 25, 40, 90, 300, 301, 2_000, 2_001] {
+                        let at = record.file.RunHour { run, hour: std.num.min(begins + step, through) }
+                        let (told, right) = (played_on(on, kept, wishes, at, mut lately), read(on, Kept.nothing(), wishes, [at]))
+                        for i in 0..wishes.len() { assert are_alike_so_far(told[i], right[i]) }
+                        if step > 1 { here += lately.opened_here() }
+                        if !reads { continue }
+                        // It is of no use here, and does no harm.
+                        for own in of_another {
+                            let (before, other) = (lately.open(), OpenedAhead { run: own.run, revision: own.revision, epochs: own.epochs.clone() })
+                            lately.take_on(move other)
+                            assert lately.open() == before
+                        }
+                        let ends = lately.runs_out()
+                        while ends.reach() is .Some(reach) && reach < at.hour + 2_000 { lately.take_on(read_on(on, mut ends, 1, at.hour + 2_000)) }
+                        let again = lately.runs_out()
+                        if last.epochs.is_empty() { last = read_on(on, mut again, std.u64.MAX, std.i32.MAX) }
+                    }
+                    opened_here.push(here)
+                    if reads && !last.epochs.is_empty() { of_another.push(last) }
+                }
+                assert opened_here[1] <= opened_here[0]
+                alone += opened_here[0]
+                beside += opened_here[1]
+            }
+        }
+    }
+    // Behind the first hour hardly one is left for an hour itself.
+    assert alone > 20 && beside * 10 < alone
+}
 test "some rows come out of the state as they come out of the file" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

@@ -14,6 +14,20 @@ test "the map origin at 150% keeps the commander and tactics cards on their pixe
     assert in_area(draw.marks.Point { x: 42.25, y: 108.75 }, whole) == [22.25f32, 44.75f32]
 }
 
+test "map hovers and presses keep the window pixel through a fractional display scale" {
+    let live = without_card()
+    live.scale = 1.0f32 / 0.9f32
+    let at = [775.0f32 / live.scale, 380.0f32 / live.scale]
+    let same = live.to_interface(at)
+    live.ui_scale = 2.0
+    let twice = live.to_interface(at)
+    live.scale = 1.5
+    let part = live.to_interface([100.25f32, 30.5f32])
+    provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
+    assert same == [775.0f32, 380.0f32] && twice == [387.5f32, 190.0f32]
+    assert part == [75.1875f32, 22.875f32]
+}
+
 test "the map leaves the numbers alone and keeps actionable diagnostics on request" {
     let limits = ListOfLimits {}
     assert limits.notices(false) is .None

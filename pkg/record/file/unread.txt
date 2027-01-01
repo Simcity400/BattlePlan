@@ -147,6 +147,8 @@ pkg/map/input/battle.blood OpeningReads.of_side: no side to prepare in advance, 
 pkg/map/input/turning.blood lay_and_write: the overlay and picture use the hour already read, and return their card failures separately
 pkg/map/raids/offers.blood OfferRoom.bring_with_rows read_rows: the lent frame returns to the offers bench, which MapJob.run discards on an unread reply
 pkg/map/view/hour_slot.blood HourSlot.take_by_state: the state shelf can leave the columns for the ordinary read, or finish_by_state supplies their standing
+pkg/map/view/next_hour.blood NextHour.read_on: what can't be opened is left to the hour that needs it
+pkg/record/hour/walk.blood read_on: what can't be opened is left to the hour that needs it, which learns why
 pkg/map/view/next_hour.blood HourSlot.build_ahead HourSlot.go_ahead fill_ahead go_by_state: an unprepared hour returns false and MapJob.run drops unread NextHour work
 pkg/map/view/passed_hours.blood PassedHours.work: refused event reads and layer faults travel in PassedTold to FloatingTexts.miss in the picture that passed the hour
 pkg/map/view/passed_hours.blood PassedHours.go_on: stops the quiet span before the unread hour so PassedHours.work can report it separately

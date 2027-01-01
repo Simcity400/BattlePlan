@@ -410,12 +410,15 @@ priv fn read_needs(on: record.file.Recording, kept: Kept, wishes: [Wish], plans:
             needs_of.push(Need { plan: i, source: j, section: place.parts[0].section.extent.offset })
         }
     }
+    if !stands.is_empty() { note_state_ends(on, kept, wishes, plans, mut stands[0]) }
     let out: Vec<Result<record.file.Plane, record.file.Refused>> = [.Ok(record.file.Plane.with_capacity(.Number, 0)) for _ in needs_of]
     let is_told: Vec<bool> = Vec.filled(needs_of.len(), false)
     if needs_of.is_empty() { return (out, record.file.Unpacked.nothing()) }
     if !stands.is_empty() {
         let asks = walk_asks(on, wishes, plans, needs_of)
         let places = stands[0].go(on, plans[0].at.hour, asks)
+        let from: u64 = 0
+        for number in 0..asks.len() { if places[number] != UNTOLD { stands[0].note_end(asks[number].column, asks[number].rows, asks[number].kind, stands[0].reaches(places[number]), mut from) } }
         for number in 0..asks.len() {
             // What can't be told so is read whole, which says why.
             if places[number] == UNTOLD { continue }
@@ -427,6 +430,25 @@ priv fn read_needs(on: record.file.Recording, kept: Kept, wishes: [Wish], plans:
     }
     let unpacked = read_whole(on, kept, plans, needs_of, is_told, lately, mut out)
     (out, unpacked)
+}
+
+/// Until when the state of an hour knows each column that it has told for a play.
+priv fn note_state_ends(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, mut stands: Walk) {
+    if kept.state.is_empty() || plans.is_empty() || !stands.opens_at_once { return }
+    let Option.Some(run) = on.run(plans[0].at.run) else { return }
+    let (from, next): (u64, u64) = (0, 0)
+    for i in 0..plans.len() {
+        let planned: view Plan = plans[i]
+        let wish: view Wish = wishes[i % wishes.len()]
+        let Option.Some(table) = run.directory.table(wish.table) else { continue }
+        for source in 0..planned.sources.len() {
+            let .State(place) = planned.sources[source] else { continue }
+            let field = planned.field_of(wish, source)
+            let Option.Some(column) = table.column(field) else { continue }
+            let own = record.file.Column { table: wish.table, field }
+            stands.note_end(own, planned.rows, column.kind, stands.known_from(own, kept.known_until(place), mut next), mut from)
+        }
+    }
 }
 
 /// The needs that nobody has told yet, each out of its whole epoch.

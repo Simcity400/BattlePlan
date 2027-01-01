@@ -71,6 +71,23 @@ pub fn Pair.take_over(mut pair: Pair, move own: record.hour.Lately) {
     pair.shown.lately = .None
     pair.spare.lately = .Some(own)
 }
+/// Takes in what somebody has opened beside the hours, and when each column runs out behind the hour that was made (`record.hour.read_on`).
+pub fn Pair.take_on(mut pair: Pair, move opened: record.hour.OpenedAhead) {
+    if pair.spare.lately is .None { pair.spare.lately = std.mem.replace(mut pair.shown.lately, .None) }
+    if move std.mem.replace(mut pair.spare.lately, .None) is .Some(own) {
+        let store = own
+        store.take_on(move opened)
+        pair.spare.lately = .Some(store)
+    }
+}
+/// What the memory has by now nobody needs to open.
+pub fn Pair.runs_out(pair: Pair) -> record.hour.PlayEnds {
+    let out = if pair.shown.lately is .Some(own) { own.runs_out() } else if pair.spare.lately is .Some(own) { own.runs_out() } else { record.hour.PlayEnds.nothing() }
+    let from_file: Vec<record.file.Column> = [own.column for own in pair.shown.columns if own.is_read && own.form == .Plane]
+    // A column that nobody asked for at this hour, or that can't be told from an open epoch, says nothing of the next ones.
+    if pair.shown.moment() is .Some(moment) { out.keep(from_file, moment.at.hour) }
+    out
+}
 pub fn Pair.hand_on(mut pair: Pair) -> Option<record.hour.Lately> { if pair.spare.lately is .Some(_) { std.mem.replace(mut pair.spare.lately, .None) } else { std.mem.replace(mut pair.shown.lately, .None) } }
 /// How many columns it has open epochs of.
 fn HourColumns.lately_open(out: HourColumns) -> u64 { if out.lately is .Some(own) { own.walk.open() } else { 0 } }
