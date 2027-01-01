@@ -375,6 +375,38 @@ test "a map that comes back tells its modes and its plane once more" {
     provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
 }
 
+/// A pointer of two pictures of one pixel, each for six sixtieths of a second.
+priv fn two_pictures() -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(224, 0u8)
+    for (at, word) in [(0u64, b"RIFF"), (8, b"ACON"), (12, b"anih"), (56, b"LIST"), (64, b"fram"), (68, b"icon"), (146, b"icon")] { for next in 0..4 { out[at + next] = word[next] } }
+    for (at, value) in [(4u64, 216u32), (16, 36), (20, 36), (24, 2), (28, 2), (48, 6), (52, 1), (60, 160), (72, 70), (150, 70)] { out.put_u32_le(at, value) }
+    for icon in [76u64, 154] { for (at, value) in [(2u64, 2u8), (4, 1), (6, 1), (7, 1), (14, 48), (18, 22), (22, 40), (26, 1), (30, 2), (34, 1), (36, 32), (62, 7), (65, 255)] { out[icon + at] = value } }
+    out
+}
+test "a beat is no tick when the pointer's own picture goes on with it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pointer")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        for own in ["game/gfx/cursors", "game/dlc", "user/mod"] { std.sys.Fs.make_dir_all("$root/$own")? }
+        std.sys.Fs.write("$root/user/settings.txt", b"language=\"l_english\"\n")?
+        std.sys.Fs.write("$root/user/dlc_load.json", b"{\"disabled_dlcs\":[],\"enabled_mods\":[]}")?
+        std.sys.Fs.write("$root/game/gfx/cursors/normal.ani", two_pictures())?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        let table = exe.cursors.CursorTable.from_slots([.Path("gfx/cursors/normal.ani")], [(.Normal, 0u32)])
+        let live = without_card()
+        live.cursors.push(map.units.Cursors.read(mount.layers(), .Some(table), ""))
+        live.ear.at = .Some([10.0f32, 10.0f32])
+        live.seconds = 1.02
+        let over_the_map = [live.pointer_goes_on(at) for at in [1.05f64, 1.11, 1.25]]
+        live.ear.at = .None
+        let elsewhere = live.pointer_goes_on(1.11)
+        provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
+        assert over_the_map == [false, true, false] && !elsewhere
+    }
+}
+
 test "the map takes Escape and the two close controls of raid windows" {
     provide { wgpu.Calls, wgpu.Memory } {
         let live = without_card()

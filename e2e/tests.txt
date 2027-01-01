@@ -724,13 +724,14 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 147
+[# asked by no Rust test] 148
 shell/play-clicks | shell | script | shell/play-clicks | passes ours
 map-modes/chosen-again | map-modes | script | map-modes/chosen-again | waits for ours
 naval-simulator/four-commands | naval-simulator | script | naval-simulator/four-commands | passes Rust
 naval-simulator/page-stop-search | naval-simulator | script | naval-simulator/page-stop-search | passes Rust
 naval-simulator/page-unread | naval-simulator | script | naval-simulator/page-unread | passes Rust
 cameras/busy-map | cameras | script | cameras/busy-map | passes ours
+cameras/ticks-at-rest | cameras | script | cameras/ticks-at-rest | passes ours
 cameras/failure-details | cameras | script | cameras/failure-details | waits for ours
 cameras/first-hours | cameras | script | cameras/first-hours | waits for ours
 cameras/history-during-open | cameras | script | cameras/history-during-open | waits for ours
