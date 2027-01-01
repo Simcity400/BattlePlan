@@ -134,11 +134,48 @@ test "a resistance that can't be read refuses its table alone, and the next hour
     }
 }
 
+priv fn alone(root: Root) -> Trees needs { engine.memory.Game } {
+    let room: Vec<u8> = []
+    trees_of(root, engine.world.DefinitionMemo.try_with_capacity(6), mut room)
+}
+test "each key of a list of modifiers comes to what it does when it is looked for by itself" {
+    let made = collector.world.Made.with_countries(1, 0x1800).0
+    let keys: Vec<u32> = []
+    for pair in game.values.native.resistance.HOVER_KEYS { for key in [pair.0, pair.1] { if key != 0 { keys.push(key) } } }
+    keys.sort()
+    let highest = keys[keys.len() - 1].to_u64()
+    made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, number_bytes(made.alloc((highest + 1) * engine.world.ModifierDefinition.STRIDE)))
+    // Every other key has a number, and there are others between them.
+    let list = made.alloc(0x40)
+    let entries = made.alloc(0x200)
+    let count: u64 = 0
+    for i in 0..keys.len() {
+        if i % 2 == 1 { continue }
+        made.put_32(entries + count * 16, keys[i])
+        made.put_64(entries + count * 16 + 8, 1_000 + i)
+        count += 1
+    }
+    made.put_list(list, entries, count.to_u32())
+    for is_torn in [false, true] {
+        if is_torn { made.put_64(list, 0x10) }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let some: u64 = 0
+            for is_occupied in [false, true] {
+                for one in alone(Root { address: list, is_occupied }).keys {
+                    let single = try engine.world.ModifierAccumulator.requested_effective_at(list, one.key)
+                    assert single.ok() == one.total
+                    if one.total is .Some(total) && total != 0 { some += 1 }
+                }
+            }
+            assert is_torn || some > 2
+        }
+    }
+}
 test "what stands without modifiers has no tree, and a list that can't be read says why for each key" {
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        let nothing = trees_of(Root { address: 0, is_occupied: false })
+        let nothing = alone(Root { address: 0, is_occupied: false })
         assert nothing.keys.len() == 6 && nothing.keys[0].total == .Some(0) && nothing.keys[0].nodes.is_empty() && nothing.keys[0].failure.is_empty()
-        let lost = trees_of(Root { address: 0x5000, is_occupied: true })
+        let lost = alone(Root { address: 0x5000, is_occupied: true })
         assert lost.keys.len() == 4 && lost.keys[0].key == game.values.native.resistance.OCCUPIED_TARGET && lost.keys[0].total.is_none() && !lost.keys[0].failure.is_empty()
     }
 }

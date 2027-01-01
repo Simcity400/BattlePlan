@@ -54,7 +54,10 @@ priv fn resisting_state() -> engine.country.Made {
     made
 }
 priv fn hovered(made: engine.country.Made) -> ResistanceHoverInputs fails { engine.memory.Refused } {
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE), engine.memory.Known.Nothing } { ResistanceHover.read_inputs(LANDS, RESISTING)? }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE), engine.memory.Known.Nothing } { {
+        let memo = ResistanceMemo.new()
+        ResistanceHover.read_inputs(LANDS, RESISTING, mut memo)?
+    } }
 }
 
 test "the tooltip's inputs name the objects that change them and the lists that count" {
@@ -155,7 +158,10 @@ priv fn marked_state() -> engine.country.Made {
     made
 }
 priv fn marked(made: engine.country.Made) -> ResistanceMapIconsInputs fails { engine.memory.Refused } {
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE), engine.memory.Known.Nothing } { ResistanceMapIcons.read_inputs(LANDS, RESISTING, Resistance.read(RESISTING)?)? }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE), engine.memory.Known.Nothing } { {
+        let memo = ResistanceMemo.new()
+        ResistanceMapIcons.read_inputs(LANDS, RESISTING, Resistance.read(RESISTING)?, mut memo)?
+    } }
 }
 
 test "the map names the state's definitions before those of its cores, also where nobody resists" {
@@ -201,4 +207,32 @@ test "the stored target is read only where there is neither resistance nor compl
     let nobody = marked(made)?
     assert nobody.markers == .None
     assert nobody.receivers == [0u64; 4]
+}
+
+/// Both readings of the state, with what is known already.
+priv fn both(made: engine.country.Made, mut memo: ResistanceMemo) -> (Result<ResistanceHoverInputs, engine.memory.Refused>, Result<ResistanceMapIconsInputs, engine.memory.Refused>) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(RESISTED_HERE), engine.memory.Known.Nothing } {
+        let hover = try ResistanceHover.read_inputs(LANDS, RESISTING, mut memo)
+        let row = (try Resistance.read(RESISTING)).ok() ?? ResistanceRow { state: 0, country: 0, level: 0, speed: 0, compliance: 0, compliance_speed: 0, active: 0 }
+        (move hover, try ResistanceMapIcons.read_inputs(LANDS, RESISTING, row, mut memo))
+    }
+}
+test "what states have in common is read once for all of them, and what couldn't be read is asked again" {
+    let made = marked_state()
+    made.put_8(OWN + RESISTANCE_ACTIVE.offset, 1)
+    let fresh = ResistanceMemo.new()
+    let (hover, icons) = both(made, mut fresh)
+    assert hover.is_ok() && icons.is_ok()
+    for (hole, length) in [(0x11008u64, 8u64), (0x11010, 8), (0x13400 + DEFINITION_NAME.offset, 24), (0x13500 + DEFINITION_NAME.offset, 24), (LANDS + engine.world.GameState.COUNTRIES.offset, 16)] {
+        // Nobody knows anything yet: it is missed, and the same memory finds it as soon as it is there.
+        let memo = ResistanceMemo.new()
+        let lacks = both(made.without(hole, length), mut memo)
+        assert lacks.0.is_err() || lacks.1.is_err()
+        let now = both(made, mut memo)
+        assert now.0 == hover && now.1 == icons
+        // And then it isn't asked for any more, but for the occupied country: its occupation is held against it in each state.
+        if hole == 0x11010 { continue }
+        let once = both(made.without(hole, length), mut memo)
+        assert once.0 == hover && once.1 == icons
+    }
 }

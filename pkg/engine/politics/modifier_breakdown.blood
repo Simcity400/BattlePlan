@@ -162,7 +162,12 @@ priv fn key_nodes(root: u64, key: u32, every_name: bool) -> Vec<game.values.modi
 /// own tree.
 pub fn ModifierBreakdown.printed_keys(root: u64, keys: [u32]) -> Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if keys.is_empty() { return [] }
-    let walked = ModifierBreakdown.walk(root, sorted_keys(keys), engine.world.DefinitionMemo.try_with_capacity(keys.len()))?
+    ModifierBreakdown.printed_keys_memo(root, keys, engine.world.DefinitionMemo.try_with_capacity(keys.len()))?
+}
+/// The same, with what is known of the definitions already.
+pub fn ModifierBreakdown.printed_keys_memo(root: u64, keys: [u32], definitions: engine.world.DefinitionMemo) -> Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if keys.is_empty() { return [] }
+    let walked = ModifierBreakdown.walk(root, sorted_keys(keys), definitions)?
     [walked.tree(key) for key in keys]
 }
 /// The same keys rising and each once, as `walk` wants them.
