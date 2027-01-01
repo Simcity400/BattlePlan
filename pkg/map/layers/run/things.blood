@@ -62,8 +62,22 @@ fn LayerOut.things(out: LayerOut, layer: Layer, basis: map.world.Basis, ground: 
         }
         .NavalMarkers => { for own in out.naval_markers[0].battles.icons { all.push(sight.placed([own.battle, own.province.to_u64(), own.variant.to_u64()], own.place)) } }
         .NavalForces => {
-            for own in out.naval_forces[0].at_sea { all.push(sight.within([own.id, own.province.to_u64(), own.mission.to_u64()], [own.province])) }
-            for own in out.naval_forces[0].in_port { all.push(sight.within([own.id, own.province.to_u64(), own.mission.to_u64()], [own.province])) }
+            let forces: view map.counters.naval.SeaForces = out.naval_forces[0]
+            for (list, terms) in [(forces.at_sea.view_of(), forces.sea_terms.view_of()), (forces.in_port.view_of(), forces.port_terms.view_of())] { for at in 0..list.len() {
+                let (own, more) = (list[at], terms[at])
+                let hulls: u64 = 0
+                for hull in forces.hulls.view_of()[more.hulls.from.to_u64()..more.hulls.to.to_u64()] {
+                    let model: view record.tables.domains.presentation.ShipModelRow = forces.models[hull.model.to_u64()]
+                    hulls = mark_of([hulls, hull.strength.to_u64(), model.ship, model.variant, model.formation_flags, model.fallback_sprite.len()])
+                }
+                all.push(sight.within([own.id, own.province.to_u64(), own.mission.to_u64(), own.strength.to_u64(), more.strength.to_u64(), more.organisation.to_u64(), (more.capitals ?? 99).to_u64(), more.signs.to_u64(), hulls], [own.province]))
+            } }
+        }
+        .Ships => {
+            for own in out.ships[0].fleet.hulls { for place in own.places { if place is .Some(stands) {
+                let at = stands.instance.position
+                all.push(sight.placed([own.ship, own.flags, if own.graphics == 0 { 0 } else { 1 }, stands.entity.at.to_u64(), stands.part.to_u64(), stands.order.to_u64(), bits(at[0]), bits(at[1]), bits(at[2]), bits(stands.instance.scale)], at))
+            } } }
         }
         .Labels => { for own in out.labels[0].places { all.push(sight.within([own.province.to_u64(), if own.capital { 1 } else { 0 }], [own.province])) } }
         _ => { return .None }
@@ -94,10 +108,11 @@ pub enum LayerCheck { Nothing, Twice, Counted }
 /// By the word that somebody has set.
 pub fn LayerCheck.of(word: str) -> LayerCheck { if word == "count" { .Counted } else { .Twice } }
 
-/// What the layers of an hour showed, by their number, each thing by its mark, rising.
-pub struct ThingsBefore { priv marks: Vec<Vec<u64>> = [] }
+/// What a check remembers. `marks`: what the layers of the hour before showed, by their number, each thing by its mark, rising. Of the pictures themselves, those in which nothing was still to come: how many were as they have to be, and of each other one its hour and the
+/// layers; `of` is the last one that was looked at.
+pub struct CheckNotes { priv marks: Vec<Vec<u64>> = [], pub alike: u64 = 0, pub others: Vec<(i32, str)> = [], of: Option<(i32, Ground)> = .None }
 /// `NAME#ALL/SEEN/SAME@MICROSECONDS` for each layer that is listed above: how many things it shows, how many of them lie on the ground, how many were there alike in the hour that this asked about before, and how long it took to build, 0 where it stood since this asked before.
-pub fn Layers.things_told(mut layers: Layers, basis: map.world.Basis, ground: Ground, mut before: ThingsBefore) -> str {
+pub fn Layers.things_told(mut layers: Layers, basis: map.world.Basis, ground: Ground, mut before: CheckNotes) -> str {
     while before.marks.len() < LAYER_COUNT { before.marks.push([]) }
     let all: Vec<str> = []
     for wave in layers.waves { for slot in wave {

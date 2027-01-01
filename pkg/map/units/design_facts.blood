@@ -198,6 +198,45 @@ fn rosters_since(hour: map.hour.Hour, words: WordMemory) -> Since {
     since_of(hour, [(.AvailableEquipmentVariants, [HAS_DESIGN.column]), (.VariantDefinitions, [ARM_TOKEN.column, CREATOR.column]), (.VariantUpgrades, [UPGRADE_LEVEL.column]), (.CountryLinks, [LINK_SLOT.column]), (.SimulationFeatures, [DLC_MASK.column])]).with_words(words)
 }
 
+/// Whether the lists of two hours may differ only in what `RosterChanges` tells: the words, the numbers of the countries and the campaign's DLC are the same.
+fn Since.counts_like(before: Since, now: Since) -> bool { before.is_known && now.is_known && before.recording == now.recording && before.words == now.words && before.changes[3] == now.changes[3] && before.changes[4] == now.changes[4] }
+
+/// The countries whose lists have another design since an hour, and the designs of which something is another, rising.
+struct RosterChanges { slots: Vec<u32>, designs: Vec<u64> }
+/// None when nobody can tell them.
+fn RosterChanges.since(tables: ChoiceTables, at: map.hour.RowsHour, mut reads: [map.hour.RowsRead; 3]) -> Option<RosterChanges> fails { map.hour.Withheld } {
+    let (available, definitions, upgrades) = (tables.hour.whole(.AvailableEquipmentVariants)?, tables.hour.whole(.VariantDefinitions)?, tables.hour.whole(.VariantUpgrades)?)
+    let (out, rows): (RosterChanges, Vec<u32>) = (RosterChanges { slots: [], designs: [] }, [])
+    if !available.rows_changed([HAS_DESIGN.column], at, MOST_CHANGES, mut reads[0], mut rows)? { return .None }
+    for row in rows {
+        let key = available.key(row.to_u64())
+        if tables.viewer.slot((key.high << 30 | key.low >> 34).to_u32()) is .Some(slot) { out.slots.push(slot) }
+    }
+    rows.clear()
+    if !definitions.rows_changed([ARM_TOKEN.column, CREATOR.column], at, MOST_CHANGES, mut reads[1], mut rows)? { return .None }
+    for row in rows { out.designs.push(definitions.key(row.to_u64()).low) }
+    rows.clear()
+    if !upgrades.rows_changed([UPGRADE_LEVEL.column], at, MOST_CHANGES, mut reads[2], mut rows)? { return .None }
+    for row in rows { out.designs.push(map.reads.upper_unit(upgrades.key(row.to_u64()))) }
+    out.designs.sort()
+    .Some(out)
+}
+/// With more of them all lists are read anew.
+priv const MOST_CHANGES: u64 = 2_000
+/// Whether the list may be another one. One that lacks something may have got it.
+fn RosterChanges.touch(changes: RosterChanges, roster: Roster) -> bool {
+    if !roster.why.is_empty() || changes.slots.contains(roster.slot) { return true }
+    for kind in 0u64..3 {
+        if !roster.faults[kind].is_empty() { return true }
+        if changes.designs.is_empty() { continue }
+        for own in roster.lists[kind] {
+            let at = std.slice.partition_point(changes.designs, { design => design < own.design })
+            if at < changes.designs.len() && changes.designs[at] == own.design { return true }
+        }
+    }
+    false
+}
+
 /// 60 us for 200 designs.
 fn read_roster(hour: map.hour.Hour, viewer: map.reads.Viewer, rules: ModelRules, modular: u64, mut words: WordMemory, slot: u32, mut room: Vec<u8>) -> Roster fails { map.hour.Withheld } {
     let out = Roster { slot, lists: [[], [], []], faults: ["", "", ""], why: "" }

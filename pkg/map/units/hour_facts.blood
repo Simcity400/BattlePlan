@@ -16,9 +16,11 @@ struct HourFacts {
     lineups: Past<Lineup>
     /// By country and kind of unit the archetype that it needs first, or why nobody knows it.
     firsts: Past<Result<u32, str>>
-    /// The lists of the countries that were asked for, as long as nothing changes that they are read from.
+    /// The lists of the countries that were asked for, each as long as nothing changes that it is read from.
     rosters: Vec<Roster>
     priv rosters_since: Since
+    priv rosters_at: Option<map.hour.RowsHour>
+    priv roster_reads: [map.hour.RowsRead; 3]
     /// What is wrong with designs of the hour, once somebody asked.
     faults: Option<CensusFaults>
     /// The DLC of the campaign as bits, and the categories that are built from modules.
@@ -34,7 +36,7 @@ struct HourFacts {
 
 fn HourFacts.new() -> HourFacts {
     HourFacts {
-        words: WordMemory.new(), looks: Past.new(), broken: "", places: Past.new(), tags: Past.new(), designs: Past.new(), shapes: Past.new(), lineups: Past.new(), firsts: Past.new(), rosters: [], rosters_since: Since.never(), faults: .None
+        words: WordMemory.new(), looks: Past.new(), broken: "", places: Past.new(), tags: Past.new(), designs: Past.new(), shapes: Past.new(), lineups: Past.new(), firsts: Past.new(), rosters: [], rosters_since: Since.never(), rosters_at: .None, roster_reads: [map.hour.RowsRead.nothing(), map.hour.RowsRead.nothing(), map.hour.RowsRead.nothing()], faults: .None
         features: .Err("no hour is shown"), state_ids: [], states: map.reads.Buckets.new(), state_of: [], states_since: Since.never(), room: [], rows: []
     }
 }
@@ -54,8 +56,11 @@ fn HourFacts.begin(mut facts: HourFacts, tables: ChoiceTables) {
     facts.shapes.begin(if tables.templates.is_some() { shapes_since(hour, facts.words) } else { Since.never() })
     let since = rosters_since(hour, facts.words)
     if !since.is_known || since != facts.rosters_since {
+        // A country gets a design, and the lists of all others are what they were.
+        let changes: Option<RosterChanges> = if facts.rosters_since.counts_like(since) && facts.rosters_at is .Some(at) { (try RosterChanges.since(tables, at, mut facts.roster_reads)).ok() ?? .None } else { .None }
+        if changes is .Some(own) { facts.rosters.retain { roster => !own.touch(roster) } } else { facts.rosters.clear() }
+        facts.rosters_at = if since.is_known { hour.rows_hour() } else { .None }
         facts.rosters_since = since
-        facts.rosters.clear()
         facts.lineups.begin(since)
         facts.faults = .None
         facts.features = read_features(hour, tables.basis.layers().words(), mut facts.rows)

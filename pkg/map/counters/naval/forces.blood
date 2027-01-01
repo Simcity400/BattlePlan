@@ -134,6 +134,10 @@ struct ShipRoom {
     added: Vec<(u32, u32)>
     /// By row of Ships the row of its model, `NOWHERE` where there is none.
     models_of: Option<(u64, map.hour.LastChange, map.hour.LastChange)>
+    /// The hour that the models which were read are of, where those that changed since can be told one by one, and how far that was gone through.
+    models_at: Option<map.hour.RowsHour> = .None
+    models_read: map.hour.RowsRead = map.hour.RowsRead.nothing()
+    other_models: Vec<u32> = []
     model_rows: Vec<u32>
     /// Whether every ship has a model of which the recorder read what counters need.
     are_told: bool
@@ -495,7 +499,15 @@ priv fn SeaForces.read_ships(mut out: SeaForces, hour: map.hour.Hour, forces: ma
     if !out.ships_are_whole { return }
     let .Some(models) = complete(hour, .ShipModels)? else { return }
     let are_others = out.room.ships.match_models(hour, ships, models, mut out.room.rows, mut out.room.bytes)?
-    if are_others || out.room.taken.len() != models.count {
+    if are_others && out.room.taken.len() == models.count && out.room.ships.follow_models(models)? {
+        // A model keeps its place, and the rest of them stay as they were read.
+        for row in out.room.ships.other_models {
+            let place = out.room.taken[row.to_u64()]
+            if place != NOWHERE && models.holds(row.to_u64()) { out.models[place.to_u64()] = read_model(models, row.to_u64(), mut out.room.bytes)? }
+        }
+        out.room.ships.models_at = hour.rows_hour()
+    } else if are_others || out.room.taken.len() != models.count {
+        out.room.ships.models_at = hour.rows_hour()
         out.models.clear()
         out.room.taken.clear()
         for _ in 0..models.count { out.room.taken.push(NOWHERE) }
@@ -640,8 +652,7 @@ fn lay_out(added: [(u32, u32)], groups: u64, mut first: Vec<u32>, mut items: Vec
 /// Finds the model of every ship. Answers whether the models that were read before no longer count.
 priv fn ShipRoom.match_models(mut room: ShipRoom, hour: map.hour.Hour, ships: map.hour.TableAt, models: map.hour.TableAt, mut rows: Vec<u32>, mut bytes: Vec<u8>) -> bool fails { map.hour.Withheld } {
     let made: Option<(u64, map.hour.LastChange, map.hour.LastChange)> = .None
-    let read = [MODEL_VARIANT.column, MODEL_SPRITE.column, MODEL_FLAGS.column, MODEL_COUNTER.column, MODEL_HULL.column]
-    if ships.last_change([])? is .Some(own) && models.last_change(read)? is .Some(other) { made = .Some((hour.recording(), own, other)) }
+    if ships.last_change([])? is .Some(own) && models.last_change(MODEL_COLUMNS)? is .Some(other) { made = .Some((hour.recording(), own, other)) }
     if made is .Some(_) && made == room.models_of && room.model_rows.len() == ships.count { return false }
     room.models_of = made
     room.model_rows.clear()
@@ -666,9 +677,23 @@ priv fn ShipRoom.match_models(mut room: ShipRoom, hour: map.hour.Hour, ships: ma
     true
 }
 
+priv const MODEL_COLUMNS: [record.file.Column; 5] = [MODEL_VARIANT.column, MODEL_SPRITE.column, MODEL_FLAGS.column, MODEL_COUNTER.column, MODEL_HULL.column]
+/// Lists the models of which something is another than when they were read. False when nobody can tell them one by one.
+priv fn ShipRoom.follow_models(mut room: ShipRoom, models: map.hour.TableAt) -> bool fails { map.hour.Withheld } {
+    let .Some(since) = room.models_at else { return false }
+    room.other_models.clear()
+    models.rows_changed(MODEL_COLUMNS, since, models.count, mut room.models_read, mut room.other_models)?
+}
+
 /// The place of a model among those that were read, reading it when nobody has.
 priv fn take_model(models: map.hour.TableAt, row: u64, mut taken: Vec<u32>, mut out: Vec<record.tables.domains.presentation.ShipModelRow>, mut room: Vec<u8>) -> u32 fails { map.hour.Withheld } {
-    if taken[row] != NOWHERE { return taken[row] }
+    if taken[row] == NOWHERE {
+        out.push(read_model(models, row, mut room)?)
+        taken[row] = (out.len() - 1).to_u32()
+    }
+    taken[row]
+}
+priv fn read_model(models: map.hour.TableAt, row: u64, mut room: Vec<u8>) -> record.tables.domains.presentation.ShipModelRow fails { map.hour.Withheld } {
     let sprite: Vec<u8> = (models.bytes(MODEL_SPRITE)?.value(row, mut room) ?? []).to_vec()
     let counter: Option<record.tables.domains.presentation.ShipCounterInputs> = .None
     if models.bytes(MODEL_COUNTER)?.value(row, mut room) is .Some(bytes) {
@@ -682,13 +707,10 @@ priv fn take_model(models: map.hour.TableAt, row: u64, mut taken: Vec<u32>, mut 
         let read: Result<Option<record.tables.domains.presentation.HullVariantInputs>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
         if read is .Ok(own) { hull = .Value(own) }
     }
-    let place = out.len().to_u32()
-    out.push(record.tables.domains.presentation.ShipModelRow {
+    record.tables.domains.presentation.ShipModelRow {
         ship: models.key(row).low, variant: cell(models.numbers(MODEL_VARIANT)?, row).to_u64(), hull_sprite: [], fallback_sprite: sprite, model_number: 0, formation_flags: cell(models.numbers(MODEL_FLAGS)?, row).to_u64()
         counter, subunit_index: .NotRecorded, strike: .NotRecorded, hull_variant: hull, has_criticals: .NotRecorded, air_capacity_kind: .NotRecorded, naval_power: .NotRecorded
-    })
-    taken[row] = place
-    place
+    }
 }
 
 /// Why a task force is not drawn, in the app's words.
