@@ -112,7 +112,7 @@ pub linear struct LiveMap {
     told_scale: Option<f32> = .None
     /// The hour jumped since somebody last heard the map.
     has_jumped: bool = false
-    /// When its first picture was there, whether everything is, whether everything is but parts of the still map (`has_all`) and but those that this camera doesn't show, and whether the first picture was (the cover is gone).
+    /// When its first picture was there, if it fades in from then on, whether everything is, whether everything is but parts of the still map (`has_all`) and but those that this camera doesn't show, and whether the first picture was (the cover is gone).
     revealed: Option<f64> = .None
     is_whole: bool = false
     lacks_parts_alone: bool = false
