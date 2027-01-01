@@ -1,0 +1,154 @@
+/// The columns of an hour out of a world that goes on (`record.world`): the room that the hour is made in has the cells of the hour that it was used for last, and gets those that have become others since.
+///
+/// A play makes one hour behind the other, so what an hour costs is what has changed, and not how much the campaign holds. The layers see no difference: a column is a plane as ever.
+namespace map.hour
+
+/// Whose cells a plane has: those of which world and run, at which of its steps, and in the order of which chapter's rows.
+@derive(Copy, Eq)
+struct FromWorld { world: u64, run: u32, step: u64, chapter: Option<u64> }
+
+/// Whether both are cells of one world in one order, at whatever steps.
+priv fn FromWorld.is_like(one: FromWorld, other: FromWorld) -> bool { one.world == other.world && one.run == other.run && one.chapter == other.chapter }
+
+/// One column to be brought to the world's hour: its place among those of the view and in the world.
+@derive(Copy)
+priv struct WorldAsk { at: u64, place: u64, kind: record.file.ColumnKind }
+
+/// How many columns are worth handing to another thread.
+priv const COLUMNS_A_PIECE: u64 = 32
+
+/// Every column of the view that a world can have: those of tables of states, and in the place of a look what it is worked out of.
+priv fn HourColumns.of_states(columns: HourColumns, run: record.file.Run) -> Vec<record.file.Column> {
+    let all: Vec<record.file.Column> = []
+    for own in columns.columns {
+        if record.looks.Look.of(own.column) is .Some(look) {
+            for column in look.columns_in(run.directory) { if all.find_index({ one => one == column }) is .None { all.push(column) } }
+            continue
+        }
+        let .Some(table) = run.directory.table(own.column.table) else { continue }
+        if table.shape == .State && table.column(own.column.field) is .Some(_) && all.find_index({ one => one == own.column }) is .None { all.push(own.column) }
+    }
+    all
+}
+
+/// Brings the asked tables of states to the moment. Those that it leaves are read as ever: they are damaged, or an hour of them is not there, and whoever reads them has the words for that.
+fn HourColumns.take_world(mut out: HourColumns, on: record.file.Recording, history: History, moment: Moment, asked: [TableAsked], states: [u64], mut goes: record.hour.WorldAlong, mut looks: record.looks.LooksNear) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(moment.at.run) else { return states.to_vec() }
+    goes.follow(moment.at.run, out.layout, { => out.of_states(run) })
+    let .Some(world) = goes.lend() else { return states.to_vec() }
+    world.go_to(on, moment.at.hour)
+    looks.follow(world, goes.number)
+    let chapter = history.chapter_at(moment.at)
+    let (left, asks): (Vec<u64>, Vec<WorldAsk>) = ([], [])
+    for i in states { if !out.stand_by_world(on, run, history, chapter, world, moment, asked[i], mut asks) { left.push(i) } }
+    out.patch_all(history, chapter, moment, world, goes.number, asks)
+    goes.take_back(move world)
+    left
+}
+
+/// Marks a table as read and says which of its columns are to be brought on. False: it is left to the file.
+priv fn HourColumns.stand_by_world(mut out: HourColumns, on: record.file.Recording, run: record.file.Run, history: History, chapter: Option<u64>, world: record.world.World, moment: Moment, asked: TableAsked, mut asks: Vec<WorldAsk>) -> bool {
+    let table = asked.table
+    let .Some(held) = run.directory.table(out.tables[table].table) else { return false }
+    let standing = world.standing(out.tables[table].table)
+    if held.shape != .State || !standing.has_values() || changed_kind(held) is .Some(_) { return false }
+    // The memory may have told some of its columns already. Then only the others are lacking, as long as both say the same of the table.
+    let is_told = out.tables[table].is_read
+    if is_told && out.tables[table].standing != standing { return false }
+    let from = out.tables[table].from
+    let own: Vec<WorldAsk> = []
+    let is_loose = standing is .Truncated(_)
+    for at in from..from + if is_loose { 2 } else { 1 } {
+        if is_told && out.columns[at].is_read { continue }
+        let .Some(one) = ask_of(out, held, world, at) else { return false }
+        own.push(one)
+    }
+    let undeclared: Vec<u64> = []
+    for at in asked.places {
+        if held.column(out.columns[at].column.field) is .None {
+            undeclared.push(at)
+            continue
+        }
+        let .Some(one) = ask_of(out, held, world, at) else { return false }
+        own.push(one)
+    }
+    if !is_told {
+        if chapter is .None || !history.rows.has(out.tables[table].table) {
+            out.tables[table].count = held.rows()
+            out.tables[table].counted_in = .None
+        }
+        out.stand(on, table, moment, move standing)
+        if !is_loose { out.columns[from + 1].take(.None) }
+    }
+    for at in undeclared { out.columns[at].take(.None) }
+    for one in own { asks.push(one) }
+    true
+}
+/// None where the world can't tell the column at its hour.
+priv fn ask_of(out: HourColumns, table: record.file.TableDirectory, world: record.world.World, at: u64) -> Option<WorldAsk> {
+    let .Some(column) = table.column(out.columns[at].column.field) else { return .None }
+    let .Some(place) = world.place_of(out.columns[at].column) else { return .None }
+    if !world.has_column(place) { return .None }
+    .Some(WorldAsk { at, place, kind: column.kind })
+}
+
+priv fn HourColumns.patch_all(mut out: HourColumns, history: History, chapter: Option<u64>, moment: Moment, world: record.world.World, number: u64, asks: Vec<WorldAsk>) needs { std.tasks.Tasks } {
+    let due: Vec<Option<WorldAsk>> = [.None for _ in out.columns]
+    for one in asks { due[one.at] = .Some(one) }
+    for one in asks { out.list_rows(history, chapter, moment.at.run, out.columns[one.at].table) }
+    let tables: view Vec<TableHour> = out.tables
+    let from = FromWorld { world: number, run: moment.at.run, step: world.step(), chapter }
+    std.tasks.par_for_chunks_mut(mut out.columns, COLUMNS_A_PIECE) { index, mut part =>
+        for i in 0..part.len() { if due[index * COLUMNS_A_PIECE + i] is .Some(ask) { part[i].patch(world, ask, tables[part[i].table].listing, from) } }
+    }
+}
+
+/// The rows of a chapter that doesn't have all of its run: by place the row, and by row its place or `NOWHERE_LISTED`.
+struct Listing { stamp: u64, chapter: u64, run: u32, rows: Vec<u32>, places: Vec<u32> }
+priv const NOWHERE_LISTED: u32 = 0xffff_ffff
+
+/// Looks the rows of the table up, once for each chapter.
+priv fn HourColumns.list_rows(mut out: HourColumns, history: History, chapter: Option<u64>, run: u32, table: u64) {
+    let .Some(place) = chapter else {
+        out.tables[table].listing = .None
+        return
+    }
+    if out.tables[table].listing is .Some(own) && own.stamp == history.stamp && own.chapter == place && own.run == run { return }
+    if out.tables[table].is_unlisted == .Some((history.stamp, place, run)) { return }
+    out.tables[table].listing = .None
+    let .Some(rows) = history.rows.listed_in(out.tables[table].table, place, run) else {
+        out.tables[table].is_unlisted = .Some((history.stamp, place, run))
+        return
+    }
+    let most: u64 = 0
+    for row in rows { most = std.num.max(most, row.to_u64() + 1) }
+    let places: Vec<u32> = Vec.filled(most, NOWHERE_LISTED)
+    for at in 0..rows.len() { places[rows[at].to_u64()] = at.to_u32() }
+    out.tables[table].listing = .Some(Listing { stamp: history.stamp, chapter: place, run, rows, places })
+}
+
+/// Gives the plane the cells of the world's hour: the rows that differ since it had some of this world, or all.
+priv fn ColumnHour.patch(mut column: ColumnHour, world: record.world.World, ask: WorldAsk, listing: Option<Listing>, from: FromWorld) {
+    let since: Option<u64> = if column.of_world is .Some(before) && before.is_like(from) && column.form == .Plane { .Some(before.step) } else { .None }
+    if since is .None { column.take(.Some(no_plane())) }
+    if listing is .Some(own) { bring_listed(world, ask, own, since, mut column.plane) } else { world.bring(ask.place, ask.kind, since, mut column.plane) }
+    column.is_read = true
+    column.since = column.plane.since
+    column.of_world = .Some(from)
+}
+/// The same where the rows have other places.
+priv fn bring_listed(world: record.world.World, ask: WorldAsk, listing: Listing, since: Option<u64>, mut plane: record.file.Plane) {
+    let (rows, text): (Vec<u32>, Vec<u8>) = ([], [])
+    if since is .Some(step) && world.differs_since(ask.place, step, mut rows) {
+        for row in rows {
+            if row.to_u64() >= listing.places.len() || listing.places[row.to_u64()] == NOWHERE_LISTED { continue }
+            world.put_cell(ask.place, row.to_u64(), ask.kind, mut plane, listing.places[row.to_u64()].to_u64(), mut text)
+        }
+    } else {
+        plane = record.file.Plane.with_capacity(ask.kind, listing.rows.len())
+        for place in 0..listing.rows.len() { world.put_cell(ask.place, listing.rows[place].to_u64(), ask.kind, mut plane, place, mut text) }
+    }
+    let (from, until) = world.stands_from(ask.place)
+    plane.since = from
+    plane.until = until
+}

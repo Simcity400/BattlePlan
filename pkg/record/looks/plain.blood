@@ -62,12 +62,13 @@ priv fn follow_plain(look: Look, held: [Held], span: Span, mut rows: Vec<RowLook
 
 /// These looks over some hours of a run, in one pass over everything that they are made of. The hours are cut into spans, so that what is held for a
 /// moment does not grow with the campaign.
-fn rows_over(on: record.file.Recording, run: u64, first: i32, through: i32, looks: [Look], rules: Rules, stop: record.write.Stop, kept: Option<view record.hour.Kept>, lately: Option<view record.file.Shelf>, keeps_rows: bool, mut battles: Vec<BattleRows>, mut unpacked: record.file.Unpacked) -> Vec<LookRows> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+fn rows_over(on: record.file.Recording, run: u64, first: i32, through: i32, looks: [Look], rules: Rules, stop: record.write.Stop, kept: Option<view record.hour.Kept>, lately: Option<view record.file.Shelf>, keeps_rows: bool, mut battles: Vec<BattleRows>, mut unpacked: record.file.Unpacked, lent: Vec<LentPlane> = []) -> Vec<LookRows> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     // The battles find their columns at the front.
     let order: Vec<Look> = [look for look in looks if look == .Colour]
     for look in looks { if look != .Colour { order.push(look) } }
     let groups: Vec<Vec<Input>> = [look.inputs() for look in order]
-    let inputs = Inputs.find(on, run, first, through, groups)
+    let standing: Vec<Vec<Held>> = if first == through { standing_at(on.runs[run].directory, groups, lent, first, rules) } else { [] }
+    let inputs = if standing.is_empty() { Inputs.find(on, run, first, through, groups) } else { Inputs.named(groups) }
     inputs.end_with(through)
     let rows: Vec<Vec<RowLook>> = [[RowLook.nothing() for _ in 0..rows_of(on, run, look.table())] for look in order]
     let grounds: Vec<BattleGround> = []
@@ -83,7 +84,7 @@ fn rows_over(on: record.file.Recording, run: u64, first: i32, through: i32, look
         }
     }
     for (from, to) in inputs.spans(first, through) {
-        let held = inputs.read(on.container, rules, from, to, stop, lately, mut unpacked)?
+        let held = if standing.is_empty() { inputs.read(on.container, rules, from, to, stop, lately, mut unpacked)? } else { std.mem.replace(mut standing[0], []) }
         let span = Span { first, from, to }
         for at in 0..order.len() {
             if order[at] != .Colour { follow_plain(order[at], held.view_of()[inputs.begin_of(at)..held.len()], span, mut rows[at]) } else if !grounds.is_empty() { held = grounds[0].follow(on, run, rules, span, stop, move held, mut rows[at])? }

@@ -1,0 +1,146 @@
+/// A column over one epoch as time goes over it: how it stands at first, and every change after that in the order of the hours.
+///
+/// The file keeps an epoch row by row, so whoever wants one hour of it goes through all of its changes. Laid out once by hours, an update costs what has changed since the one before, however many hours lie
+/// between the two, and the epoch is not looked at again.
+///
+/// ```blood
+/// let steps = steps_in(on, places, rows)                      // once an epoch
+/// for change in steps.between(from, to) { .. row_of(change), code_of(change) .. }    // from one update to the next
+/// ```
+namespace record.held
+
+pub struct Steps {
+    /// The hours that the epoch holds.
+    pub first: i32
+    pub last: i32
+    pub origin: Origin
+    /// What the codes of its cells stand for. Code 0 is a row that is not there.
+    pub book: Book
+    /// The code of each row before the first change. Rows behind these come later.
+    pub start: Vec<u32>
+    /// How many rows it knows of in the end.
+    pub rows: u64
+    /// The hours in which something changes, counted from the first one, and where the changes of each end.
+    hours: Vec<u32>
+    ends: Vec<u32>
+    /// Hour by hour, those of one hour in the order of their rows: the row in the upper half, its new code in the lower.
+    changes: Vec<u64>
+}
+
+@inline
+pub fn row_of(change: u64) -> u64 { change >> 32 }
+@inline
+pub fn code_of(change: u64) -> u32 { change.to_u32() }
+
+pub fn Steps.memory(steps: Steps) -> u64 { steps.book.memory() + 4 * (steps.start.len() + steps.hours.len() + steps.ends.len()) + 8 * steps.changes.len() }
+pub fn Steps.count(steps: Steps) -> u64 { steps.changes.len() }
+
+/// The changes behind the hour `from`, up to and with the hour `to`, in their order. How the column stands at an hour is its start and `between(first - 1, hour)`.
+pub fn Steps.between(steps: Steps, from: i32, to: i32) -> [u64] from { steps } {
+    let (low, high) = (steps.hours_until(from), steps.hours_until(to))
+    if high <= low { return steps.changes.view_of()[0..0] }
+    let begins: u64 = if low == 0 { 0 } else { steps.ends[low - 1].to_u64() }
+    steps.changes.view_of()[begins..steps.ends[high - 1].to_u64()]
+}
+/// The hours around one of the epoch in which nothing changes: from the first of them on, and before the second.
+pub fn Steps.stands_at(steps: Steps, hour: i32) -> (i32, i32) {
+    let low = steps.hours_until(hour)
+    (if low == 0 { steps.first } else { steps.first + steps.hours[low - 1].to_i32() }, if low == steps.hours.len() { steps.last + 1 } else { steps.first + steps.hours[low].to_i32() })
+}
+/// How many of its hours with changes lie at an hour or before it.
+priv fn Steps.hours_until(steps: Steps, hour: i32) -> u64 {
+    let after = hour.to_i64() - steps.first.to_i64()
+    if after < 0 { return 0 }
+    let (low, high) = (0u64, steps.hours.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if steps.hours[middle].to_i64() <= after { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// Whether a code of this epoch means what one of another epoch of the same column does.
+pub fn Steps.same(steps: Steps, code: u32, other: Steps, at: u32) -> bool { steps.book.same(code.to_u64(), other.book, at.to_u64()) }
+
+/// More hours than any epoch has. A damaged file may name them, and then nobody counts by the hour.
+priv const MOST_COUNTED: u64 = 1_048_576
+
+/// Lays out what a walk has found. `room` is used again from one epoch to the next.
+pub fn Steps.of(trace: record.file.Trace, origin: Origin, mut room: Vec<u32>) -> Steps {
+    let changes = trace.changes()
+    let furthest: u64 = 0
+    for change in changes { furthest = std.num.max(furthest, change >> 32) }
+    let laid: Vec<u64> = Vec.filled(changes.len(), 0u64)
+    let (hours, ends): (Vec<u32>, Vec<u32>) = ([], [])
+    if furthest < MOST_COUNTED {
+        room.clear()
+        room.append_move(Vec.filled(furthest + 1, 0u32))
+        for change in changes { room[change >> 32] += 1 }
+        let (count, held): (u32, u64) = (0, 0)
+        for hour in 0..room.len() { if room[hour] != 0 { held += 1 } }
+        hours.reserve(held)
+        ends.reserve(held)
+        for hour in 0..room.len() {
+            let own = room[hour]
+            room[hour] = count
+            if own == 0 { continue }
+            count += own
+            hours.push(hour.to_u32())
+            ends.push(count)
+        }
+        let at: u64 = 0
+        for run in trace.runs {
+            let row = run.row.to_u64() << 32
+            for change in changes[at..at + run.changes.to_u64()] {
+                let place = room[change >> 32]
+                laid[place.to_u64()] = row | change & 0xffff_ffff
+                room[change >> 32] = place + 1
+            }
+            at += run.changes.to_u64()
+        }
+    } else {
+        let (all, at): (Vec<(u64, u64)>, u64) = ([], 0)
+        for run in trace.runs {
+            for change in changes[at..at + run.changes.to_u64()] { all.push((change >> 32, run.row.to_u64() << 32 | change & 0xffff_ffff)) }
+            at += run.changes.to_u64()
+        }
+        all.sort_by { a, b => a.0.cmp(b.0) }
+        for i in 0..all.len() {
+            laid[i] = all[i].1
+            if i + 1 < all.len() && all[i + 1].0 == all[i].0 { continue }
+            hours.push(all[i].0.to_u32())
+            ends.push(i.to_u32() + 1)
+        }
+    }
+    Steps { first: trace.first, last: trace.last, origin, book: Book.whole(trace, Versions.of(trace)), start: exactly(trace.start), rows: trace.rows(), hours, ends, changes: laid }
+}
+
+/// The epochs of these columns laid out, in the order of the list, or why one can't be read. `rows`: how many each table has had. All threads help, and a section is unpacked once unless its columns are too much for one of them.
+pub fn steps_in(on: record.file.Recording, places: Vec<record.file.EpochPlace>, rows: Vec<u64>) -> Vec<Result<Steps, record.file.Refused>> needs { record.file.Reading, std.tasks.Tasks } {
+    let jobs = record.file.by_share(places, std.tasks.Tasks.width())
+    let next = std.sync.Atomic.new(0u64)
+    let made = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), std.num.max(jobs.len(), 1))) { _worker => step_jobs(on.container, places, rows, jobs, next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    let out: Vec<Option<Result<Steps, record.file.Refused>>> = [.None for _ in places]
+    for own in move made { for (at, steps) in move own { out[at.to_u64()] = .Some(move steps) } }
+    let all: Vec<Result<Steps, record.file.Refused>> = Vec.with_capacity(places.len())
+    for one in move out { if move one is .Some(own) { all.push(move own) } }
+    assert all.len() == places.len()
+    all
+}
+priv fn step_jobs(container: record.file.Container, places: Vec<record.file.EpochPlace>, rows: Vec<u64>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>) -> Vec<(u32, Result<Steps, record.file.Refused>)> needs { record.file.Reading } {
+    let walker = container.walker()
+    defer walker.close()
+    let (made, room): (Vec<(u32, Result<Steps, record.file.Refused>)>, Vec<u32>) = ([], [])
+    loop {
+        let job = next.fetch_add(1, .Relaxed)
+        if job >= jobs.len() { return made }
+        for at in jobs[job] {
+            let place: view record.file.EpochPlace = places[at.to_u64()]
+            let walked = try walker.walk(container, place, record.file.Chunks.for_rows(rows[at.to_u64()]))
+            made.push((at, match walked {
+                .Ok(_) => .Ok(Steps.of(walker.trace, Origin.of(place), mut room))
+                .Err(refused) => .Err(refused.clone())
+            }))
+        }
+    }
+}

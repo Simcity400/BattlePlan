@@ -290,11 +290,12 @@ pub fn at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], ru
     at_hour_near(on, run, hour, looks, rules, .None, .None, mut alone)
 }
 /// What whoever goes from hour to hour keeps of the looks: which rows belong to which battle. That is one answer for a whole run in one state of the file, and to find it all keys of seven tables are gone through. One, or none.
-pub struct LooksNear { run: u32 = 0, revision: Option<record.file.RevisionPlace> = .None, rows: Vec<BattleRows> = [] }
+pub struct LooksNear { run: u32 = 0, revision: Option<record.file.RevisionPlace> = .None, rows: Vec<BattleRows> = [], planes: Vec<LentPlane> = [], of_world: u64 = 0, stands: Option<(u32, i32)> = .None }
 pub fn LooksNear.nothing() -> LooksNear { LooksNear {} }
 pub fn LooksNear.memory(near: LooksNear) -> u64 {
     let bytes: u64 = 0
     for own in near.rows { bytes += own.memory() }
+    for own in near.planes { bytes += own.memory() }
     bytes
 }
 /// The same for whoever goes from one hour to the next (`record.hour.read_near`).
@@ -312,13 +313,15 @@ pub fn at_hour_near(on: record.file.Recording, run: u64, hour: i32, looks: [Look
     for part in move parts_of(on, run, rules, hour, hour) { if part.first <= hour && hour <= part.through { held = (try joined([part], rows)).ok() } }
     if held is .Some(whole) { return [(try plane_at(whole.trace(look), look, hour)).map_err({ move refused => refused.text() }) for look in looks] }
     let (number, revision): (u32, Option<record.file.RevisionPlace>) = (on.runs[run].directory.run, .Some(on.container.revision()))
-    let battles: Vec<BattleRows> = []
+    let (battles, lent): (Vec<BattleRows>, LooksNear) = ([], LooksNear.nothing())
     if near is .Some(own) {
         let kept = own.with { mut held => std.mem.replace(mut held, LooksNear.nothing()) }
         if kept.run == number && kept.revision == revision { battles = std.mem.replace(mut kept.rows, []) }
+        // Of another run or hour the cells say nothing of this one.
+        if kept.stands == .Some((number, hour)) { lent = move kept }
     }
-    let made = try rows_over(on, run, hour, hour, looks, rules, stop, .None, lately, near is .Some(_), mut battles, mut unpacked)
-    if near is .Some(own) { own.with { mut held => held = LooksNear { run: number, revision, rows: std.mem.replace(mut battles, []) } } }
+    let made = try rows_over(on, run, hour, hour, looks, rules, stop, .None, lately, near is .Some(_), mut battles, mut unpacked, lent.planes)
+    if near is .Some(own) { own.with { mut held => held = LooksNear { run: number, revision, rows: std.mem.replace(mut battles, []), planes: std.mem.replace(mut lent.planes, []), of_world: lent.of_world, stands: lent.stands } } }
     let all = match move made {
         .Ok(all) => all
         .Err(why) => return [.Err(why.text()) for _ in looks]

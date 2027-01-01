@@ -5,13 +5,16 @@
 namespace record.hour
 
 /// What whoever goes from one hour to the next keeps of the last one: the sections that he unpacked, and the epochs that lie open for him, and what the looks of the map need of a run.
-pub struct Lately { pub shelf: record.file.Shelf, pub walk: Walk, pub looks: record.looks.LooksNear }
+pub struct Lately { pub shelf: record.file.Shelf, pub walk: Walk, pub looks: record.looks.LooksNear, pub along: WorldAlong = WorldAlong {} }
 /// For whoever plays on from here: he comes to every epoch again, so each is laid open the first time that it is asked for.
 pub fn Lately.of_play() -> Lately { Lately { walk: Walk { opens_at_once: true }, ..Lately.nothing() } }
+/// For whoever makes hour behind hour by a world that goes on. `begun`: how many he has begun before, for a room keeps the cells of the last one and must know them apart.
+pub fn Lately.of_world(begun: u64) -> Lately { Lately { along: WorldAlong { is_on: true, number: begun + 1 << 32 }, ..Lately.nothing() } }
+pub fn Lately.goes_by_world(lately: Lately) -> bool { lately.along.is_on }
 pub fn Lately.nothing() -> Lately { Lately { shelf: record.file.Shelf.empty(), walk: Walk.nothing(), looks: record.looks.LooksNear.nothing() } }
 /// How many columns lie open.
 pub fn Lately.open(lately: Lately) -> u64 { lately.walk.open() }
-pub fn Lately.bytes(lately: Lately) -> u64 { lately.shelf.raw_bytes() + lately.walk.memory() + lately.looks.memory() }
+pub fn Lately.bytes(lately: Lately) -> u64 { lately.shelf.raw_bytes() + lately.walk.memory() + lately.looks.memory() + lately.along.memory() }
 
 /// `revision`: of which state of the file. In another one an epoch may lie elsewhere.
 pub struct Walk { run: u32 = 0, revision: Option<record.file.RevisionPlace> = .None, columns: Vec<WalkColumn> = [], opens_at_once: bool = false, ends: Vec<RunsOut> = [], opened_here: u64 = 0 }

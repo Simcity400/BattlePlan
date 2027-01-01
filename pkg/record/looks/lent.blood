@@ -1,0 +1,73 @@
+/// The looks of one hour out of the cells that somebody who goes from hour to hour has anyway (`record.world`): what they are worked out of is brought on by the rows that differ, and no epoch is opened for it.
+namespace record.looks
+
+/// The cells of a column at the hour of a world, and the step at which it had them.
+struct LentPlane { column: record.file.Column, plane: record.file.Plane, step: u64 }
+fn LentPlane.memory(own: LentPlane) -> u64 { 9 * own.plane.len() + own.plane.bytes_held() }
+
+/// What the look is worked out of in this run.
+pub fn Look.columns_in(look: Look, run: record.file.RunDirectory) -> Vec<record.file.Column> { [one.column for one in look.inputs() if run.table(one.column.table) is .Some(table) && table.column(one.column.field) is .Some(_)] }
+
+/// Goes on to where the world stands, with every column that it has of those of `LOOKS`. `number`: that of the world, for the cells of another one say nothing of this one's.
+pub fn LooksNear.follow(mut near: LooksNear, world: record.world.World, number: u64) needs { std.tasks.Tasks } {
+    if near.of_world != number {
+        near.of_world = number
+        near.planes = []
+        for look in LOOKS { for one in look.inputs() {
+            if world.place_of(one.column) is .None || near.planes.find_index({ own => own.column == one.column }) is .Some(_) { continue }
+            near.planes.push(LentPlane { column: one.column, plane: record.file.Plane.with_capacity(one.keep.kind(), 0), step: 0 })
+        } }
+    }
+    near.stands = if world.hour() is .Some(hour) { .Some((world.run_of(), hour)) } else { .None }
+    std.tasks.par_for_chunks_mut(mut near.planes, PLANES_A_PIECE) { _index, mut part => for i in 0..part.len() { part[i].follow(world) } }
+}
+priv const PLANES_A_PIECE: u64 = 8
+priv fn LentPlane.follow(mut own: LentPlane, world: record.world.World) {
+    let .Some(at) = world.place_of(own.column) else { return }
+    // One that can't be read now is worked out from the file, which says why.
+    if !world.has_column(at) {
+        own.step = 0
+        return
+    }
+    world.bring(at, own.plane.kind, if own.step == 0 { .None } else { .Some(own.step) }, mut own.plane)
+    own.step = world.step()
+}
+/// What its column has to hold.
+priv fn Keep.kind(keep: Keep) -> record.file.ColumnKind { match keep { .Nested | .Texts | .MemberValues | .Sides | .Countries => .Bytes, _ => .Number } }
+
+/// The same as a list, of one or none. Whoever goes along with a world has the cells of this one hour, and then no epoch is looked for.
+fn standing_at(run: record.file.RunDirectory, groups: [Vec<Input>], lent: Vec<LentPlane>, hour: i32, rules: Rules) -> Vec<Vec<Held>> needs { std.tasks.Tasks } {
+    let made = held_of_planes(run, groups, lent, hour, rules)
+    if move made is .Some(all) { [all] } else { [] }
+}
+/// The inputs of these groups at the hour as they are held, or none where one of them is not among the lent ones or can't be told: then the file is asked.
+fn held_of_planes(run: record.file.RunDirectory, groups: [Vec<Input>], lent: Vec<LentPlane>, hour: i32, rules: Rules) -> Option<Vec<Held>> needs { std.tasks.Tasks } {
+    if lent.is_empty() { return .None }
+    let (wanted, planes): (Vec<Input>, Vec<Option<u64>>) = ([], [])
+    for group in groups { for one in group {
+        wanted.push(one)
+        // A table or a column that the run does not have has no rows.
+        if !(run.table(one.column.table) is .Some(table) && table.column(one.column.field) is .Some(_)) {
+            planes.push(.None)
+            continue
+        }
+        let .Some(at) = lent.find_index({ own => own.column == one.column && own.step != 0 }) else { return .None }
+        planes.push(.Some(at))
+    } }
+    let numbers: Vec<u64> = Vec.from_fn(wanted.len()) { at => at }
+    let made = std.tasks.par_map_dynamic(numbers, INPUTS_AT_ONCE) { i => made_of(lent, planes[i], hour, wanted[i], rules) }
+    let (held, i): (Vec<Held>, u64) = ([], 0)
+    for one in move made {
+        let .Ok(stretches) = move one else { return .None }
+        let step = if wanted[i].keep is .Crate { .. } { 1 } else { wanted[i].step }
+        if planes[i] is .None { for _ in 0..wanted[i].keep.parts() { held.push(Held { stretches: [], step }) } }
+        for stretch in move stretches { held.push(Held { stretches: [stretch], step }) }
+        i += 1
+    }
+    .Some(held)
+}
+priv fn made_of(lent: Vec<LentPlane>, at: Option<u64>, hour: i32, wanted: Input, rules: Rules) -> Result<Vec<Stretch>, record.file.Refused> {
+    let .Some(place) = at else { return .Ok([]) }
+    try stretches_at(lent[place].plane, hour, wanted, rules)
+}
+priv const INPUTS_AT_ONCE: u64 = 4

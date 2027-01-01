@@ -64,6 +64,10 @@ struct TableHour {
     /// The chapter whose rows are picked out of the seed's, which has all of the run, and their numbers there, or none for all of them.
     seed_chapter: Option<u64>
     seed_rows: Option<Vec<u32>>
+    /// The rows of the chapter that a world was asked for last, where it doesn't have all of the run (`HourColumns.list_rows`).
+    listing: Option<Listing> = .None
+    /// The state of the history, the chapter and the run of which it was found that it has all.
+    is_unlisted: Option<(u64, u64, u32)> = .None
 }
 
 /// What a column's cells are held as.
@@ -116,6 +120,8 @@ struct ColumnHour {
     run_codes: Vec<u16>
     picked: Option<u64>
     plane: record.file.Plane
+    /// Whose cells the plane has, when a world gave them.
+    of_world: Option<FromWorld> = .None
     /// No cell of it changed after this hour and up to the shown one.
     since: i32
 }
@@ -243,6 +249,8 @@ priv fn HourColumns.settle(mut columns: HourColumns, history: History) {
         table.counted_in = .None
         table.seed_chapter = .None
         table.seed_rows = .None
+        table.listing = .None
+        table.is_unlisted = .None
         if history.rows.has(table.table) { table.own_rows = RowsOfTable.nothing(table.table) }
     }
     let most = MostRows {}

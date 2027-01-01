@@ -1,0 +1,368 @@
+/// The world of a campaign at one hour, that goes on: it is made once, and every other hour is what differs from the one before.
+///
+///     let world = World.of(run, columns)
+///     world.go_to(on, hour)                                    // by a step of any size, back as well
+///     let rows: Vec<u32> = []
+///     if world.differs_since(at, looked, mut rows) { .. } else { .. all rows .. }     // `looked`: `world.step()` when this asker looked last
+///     let (state, number) = world.cell(at, row)
+///
+/// A world is ONE follower: the map, a page and a film have one each, so nobody reads what another one is writing over. What is dear, an epoch laid out by the hour (`record.held.Steps`), is never written again.
+///
+/// A step goes through the changes of its own hours and through nothing else. Where it leads into another epoch the rows of the column are compared once, so what differs is told exactly over any distance.
+/// A column that can't be read, or that the run doesn't have at an hour, is refused or empty by itself, is asked again at the next step, and hides no other.
+namespace record.world
+
+/// One column of a table of states.
+priv struct WorldColumn {
+    column: record.file.Column
+    /// The epoch in which it stands. One, or none before the first step and where the run has none.
+    steps: Vec<record.held.Steps> = []
+    /// Where it stood before it came into this epoch, until the step is done. One, or none.
+    older: Vec<Older> = []
+    hour: i32 = 0
+    /// By row the code of its cell in the epoch's book. A row behind the end was not there yet.
+    now: Vec<u32> = []
+    /// The steps in which something of it differed, the newest last: the number of the step and its rows, rising, each once. What lies before `told_from` nobody can say any more.
+    trail: Vec<(u64, Vec<u32>)> = []
+    told_from: u64 = 0
+    /// Why it can't be told, where that is so.
+    refused: Option<record.file.Refused> = .None
+}
+/// What a world knows of a table besides its columns.
+priv struct WorldTable {
+    table: record.file.TableId
+    /// How it stands at the hour, and in which hours it stands so.
+    standing: record.hour.Standing = .NotInSession
+    held: record.hour.Held = record.hour.Held.NEVER
+    /// Where its columns `.Alive` and `.Read` lie.
+    alive: Option<u64> = .None
+    read: Option<u64> = .None
+    /// The key of every row, once somebody wants them, and the rows in the order of their keys where that is another one.
+    wants_keys: bool = false
+    keys: Vec<record.file.Key> = []
+    order: Vec<u32> = []
+    keys_refused: Option<record.file.Refused> = .None
+}
+priv struct Older { steps: record.held.Steps, now: Vec<u32> }
+/// What the parts of the steps took, in nanoseconds, and how much there was to do. For whoever measures.
+@derive(Copy)
+pub struct WorldCost { pub opening: u64 = 0, pub stepping: u64 = 0, pub epochs: u64 = 0, pub laid: u64 = 0, pub applied: u64 = 0, pub differing: u64 = 0 }
+/// `steps`: how many there were so far.
+pub struct World { run: u32, hour: Option<i32> = .None, steps: u64 = 0, revision: u64 = 0, columns: Vec<WorldColumn>, tables: Vec<WorldTable>, room: WorldRoom, pub cost: WorldCost = WorldCost {} }
+/// Room that the columns use by turns. `seen`: by row in which turn it was met last; `met` and `was`: those of this turn and the codes they had.
+priv struct WorldRoom { seen: Vec<u32> = [], turn: u32 = 0, met: Vec<u32> = [], was: Vec<u32> = [], no_keys: Vec<record.file.Key> = [] }
+
+/// `keyed`: the tables of which somebody asks for keys. Which rows of a table are there, and which of them were read, it takes by itself.
+pub fn World.of(run: u32, columns: [record.file.Column], keyed: [record.file.TableId]) -> World {
+    let (tables, all): (Vec<WorldTable>, Vec<record.file.Column>) = ([], columns.to_vec())
+    for column in columns {
+        for field in [record.file.Field.Alive, record.file.Field.Read] {
+            let own = record.file.Column { table: column.table, field }
+            if all.find_index({ one => one == own }) is .None { all.push(own) }
+        }
+    }
+    for at in 0..all.len() {
+        let column = all[at]
+        let place = tables.find_index({ one => one.table == column.table }) ?? tables.len()
+        if place == tables.len() { tables.push(WorldTable { table: column.table, wants_keys: keyed.find_index({ one => one == column.table }).is_some() }) }
+        if column.field == .Alive { tables[place].alive = .Some(at) }
+        if column.field == .Read { tables[place].read = .Some(at) }
+    }
+    World { run, columns: [WorldColumn { column } for column in all], tables, room: WorldRoom {} }
+}
+pub fn World.len(world: World) -> u64 { world.columns.len() }
+pub fn World.column(world: World, at: u64) -> record.file.Column { world.columns[at].column }
+/// Whether it is at this hour of this run.
+pub fn World.stands_at(world: World, run: u32, hour: i32) -> bool { world.run == run && world.hour == .Some(hour) }
+pub fn World.hour(world: World) -> Option<i32> { world.hour }
+/// Why nothing of the column can be told, or nothing when it can. That it is another reason than before is not among what differs: whoever shows the words looks each time.
+pub fn World.refused(world: World, at: u64) -> Option<record.file.Refused> { world.columns[at].refused.clone() }
+/// Whether the column stands in an epoch at the hour. If not it can't be read, or the run has none of it then.
+pub fn World.has_column(world: World, at: u64) -> bool { !world.columns[at].steps.is_empty() }
+/// Where a column of the list lies, for the questions below.
+pub fn World.place_of(world: World, column: record.file.Column) -> Option<u64> { world.columns.find_index({ own => own.column == column }) }
+priv fn World.table_of(world: World, table: record.file.TableId) -> Option<view WorldTable> from { world } {
+    let .Some(at) = world.tables.find_index({ own => own.table == table }) else { return .None }
+    .Some(world.tables[at])
+}
+/// How the table stands at the hour.
+pub fn World.standing(world: World, table: record.file.TableId) -> record.hour.Standing { if world.table_of(table) is .Some(own) { own.standing.clone() } else { .NotInSession } }
+/// Whether the row is there. Of a table that lacks rows, whether the recorder read it then.
+pub fn World.has_row(world: World, table: record.file.TableId, row: u64) -> bool {
+    let .Some(own) = world.table_of(table) else { return false }
+    let .Some(alive) = own.alive else { return false }
+    if world.cell(alive, row).0 != .Value { return false }
+    if own.standing is .Truncated(_) && own.read is .Some(read) { world.cell(read, row).1 != 0 } else { true }
+}
+/// The keys of all rows that the table has had in the run, by row, or why they can't be read. Empty for a table that was not named to `of`.
+pub fn World.keys(world: World, table: record.file.TableId) -> [record.file.Key] from { world } fails { record.file.Refused } {
+    let .Some(own) = world.table_of(table) else { return world.room.no_keys }
+    if own.keys_refused is .Some(why) { fail why.clone() }
+    own.keys
+}
+/// The row that has or had this key.
+pub fn World.row_with(world: World, table: record.file.TableId, key: record.file.Key) -> Option<u64> {
+    let .Some(own) = world.table_of(table) else { return .None }
+    let (low, high) = (0u64, own.keys.len())
+    while low < high {
+        let middle = (low + high) / 2
+        let row = if own.order.is_empty() { middle } else { own.order[middle].to_u64() }
+        if own.keys[row] == key { return .Some(row) }
+        if own.keys[row] < key { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+/// From which hour on, and before which one, no cell of the column is another than now, as far as its epoch says.
+pub fn World.stands_from(world: World, at: u64) -> (i32, i32) {
+    let own: view WorldColumn = world.columns[at]
+    if own.steps.is_empty() { return (own.hour, own.hour + 1) }
+    own.steps[0].stands_at(own.hour)
+}
+/// How many rows the column knows of.
+pub fn World.rows(world: World, at: u64) -> u64 { world.columns[at].now.len() }
+/// The state of a row's cell, and its number: the value, or the reason why there is none.
+pub fn World.cell(world: World, at: u64, row: u64) -> (record.file.State, i64) {
+    let own: view WorldColumn = world.columns[at]
+    if row >= own.now.len() { return (.Absent, 0) }
+    let code = own.now[row].to_u64()
+    (own.steps[0].book.state(code), own.steps[0].book.number(code))
+}
+/// The bytes of a cell in a column of bytes. Only of a row whose state says that there is a value.
+pub fn World.text(world: World, at: u64, row: u64, mut room: Vec<u8>) -> [u8] from { world, room } { world.columns[at].steps[0].book.bytes(world.columns[at].now[row].to_u64(), mut room) }
+pub fn World.memory(world: World) -> u64 {
+    let bytes: u64 = 0
+    for own in world.columns {
+        bytes += 4 * own.now.len()
+        for steps in own.steps { bytes += steps.memory() }
+        for (_, rows) in own.trail { bytes += 4 * rows.len() }
+    }
+    for own in world.tables { bytes += 16 * own.keys.len() + 4 * own.order.len() }
+    bytes
+}
+/// The number of the step at which the world stands: what somebody notes who has looked at it, and asks with the next time.
+pub fn World.step(world: World) -> u64 { world.steps }
+/// The session whose hours it has.
+pub fn World.run_of(world: World) -> u32 { world.run }
+/// Adds the rows of the column that may have another value than at the step `since`, rising, each once; since the last step exactly those. False: nobody can say it, for it is too long ago or the column was not there, and all of them are to be looked at.
+pub fn World.differs_since(world: World, at: u64, since: u64, mut rows: Vec<u32>) -> bool {
+    let own: view WorldColumn = world.columns[at]
+    // A step that has not been yet is none of this world.
+    if since < own.told_from || since > world.steps { return false }
+    let from = own.trail.view_of().partition_point({ one => one.0 <= since })
+    if own.trail.len() - from < 2 {
+        for number in from..own.trail.len() { rows.append_copy(own.trail[number].1) }
+        return true
+    }
+    let all: Vec<u32> = []
+    for number in from..own.trail.len() { all.append_copy(own.trail[number].1) }
+    all.sort()
+    all.dedup()
+    rows.append_copy(all)
+    true
+}
+
+/// Brings a plane of the column's cells from the step at which it had them to now: by the rows that differ, or whole where nobody knows them any more (`since` none).
+pub fn World.bring(world: World, at: u64, kind: record.file.ColumnKind, since: Option<u64>, mut plane: record.file.Plane) {
+    let (rows, text): (Vec<u32>, Vec<u8>) = ([], [])
+    if since is .Some(step) && world.differs_since(at, step, mut rows) { for row in rows { world.put_cell(at, row.to_u64(), kind, mut plane, row.to_u64(), mut text) } } else {
+        plane = record.file.Plane.with_capacity(kind, world.rows(at))
+        for row in 0..world.rows(at) { world.put_cell(at, row, kind, mut plane, row, mut text) }
+    }
+    let (from, until) = world.stands_from(at)
+    plane.since = from
+    plane.until = until
+}
+/// Puts the cell of a row into a plane, where it may have another place.
+pub fn World.put_cell(world: World, at: u64, row: u64, kind: record.file.ColumnKind, mut plane: record.file.Plane, place: u64, mut text: Vec<u8>) {
+    let (state, number) = world.cell(at, row)
+    if state == .Value && kind == .Bytes {
+        // Only bytes of more than 4 GiB are refused, and no recording's column has them.
+        let went = try plane.put_bytes(place, world.text(at, row, mut text))
+        assert went.is_ok()
+    } else { plane.clear(place, state, number) }
+}
+
+/// Goes to an hour of the run, forwards or back. A column whose epoch can't be read is refused by itself (`refused`).
+pub fn World.go_to(mut world: World, on: record.file.Recording, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    let from = std.perf.now_ns()
+    world.steps += 1
+    world.look_at_tables(on, hour)
+    world.open_epochs(on, hour)
+    let opened = std.perf.now_ns()
+    world.cost.opening += opened - from
+    for at in 0..world.columns.len() { world.columns[at].go_on(hour, world.steps, mut world.room, mut world.cost) }
+    world.hour = .Some(hour)
+    world.cost.stepping += std.perf.now_ns() - opened
+}
+/// How the tables stand at the hour, and the keys of those that have got more rows since: a recording that is still written grows.
+priv fn World.look_at_tables(mut world: World, on: record.file.Recording, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    let Option.Some(run) = on.run(world.run) else { return }
+    let is_other = world.revision != on.container.root.revision
+    world.revision = on.container.root.revision
+    for at in 0..world.tables.len() {
+        let Option.Some(table) = run.directory.table(world.tables[at].table) else {
+            world.tables[at].standing = record.hour.standing_without(run.directory, world.tables[at].table)
+            continue
+        }
+        if is_other || !world.tables[at].held.holds(hour) { world.tables[at].stand(run, table, hour) }
+        if world.tables[at].lacks_keys(table.rows()) { world.tables[at].read_keys(on, table) }
+    }
+}
+priv fn WorldTable.stand(mut own: WorldTable, run: record.file.Run, table: record.file.TableDirectory, hour: i32) {
+    let (standing, held) = record.hour.standing_of(run, table, hour)
+    own.standing = standing
+    own.held = held
+}
+priv fn WorldTable.lacks_keys(own: WorldTable, rows: u64) -> bool {
+    if !own.wants_keys { return false }
+    // A drive that was away is asked again; damage stays what it is.
+    if own.keys_refused is .Some(why) { return !why.is_damage() }
+    own.keys.len() != rows
+}
+priv fn WorldTable.read_keys(mut own: WorldTable, on: record.file.Recording, table: record.file.TableDirectory) needs { record.file.Reading, std.tasks.Tasks } {
+    let read = try on.keys_of(record.hour.Kept.nothing(), table)
+    own.keys_refused = if read is .Err(why) { .Some(why.clone()) } else { .None }
+    if move read is .Ok(keys) { own.take_keys(move keys) }
+}
+priv fn WorldTable.take_keys(mut own: WorldTable, move keys: Vec<record.file.Key>) {
+    own.order = []
+    let is_rising = true
+    for row in 1..keys.len() { if keys[row] < keys[row - 1] { is_rising = false } }
+    if !is_rising {
+        own.order = Vec.from_fn(keys.len()) { row => row.to_u32() }
+        own.order.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]) }
+    }
+    own.keys = move keys
+}
+/// Lays out the epochs of those columns that stand in another one.
+priv fn World.open_epochs(mut world: World, on: record.file.Recording, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    let Option.Some(run) = on.run(world.run) else { return }
+    // In most hours nothing is due, and then nothing is set up.
+    if !world.columns.any({ own => !own.has(hour) }) { return }
+    let (due, places, rows): (Vec<u64>, Vec<record.file.EpochPlace>, Vec<u64>) = ([], [], [])
+    let unpacker = on.container.unpacker()
+    for at in 0..world.columns.len() {
+        if world.columns[at].has(hour) { continue }
+        let Option.Some(table) = run.directory.table(world.columns[at].column.table) else { continue }
+        let Option.Some(column) = table.column(world.columns[at].column.field) else { continue }
+        let found = try on.container.epoch_at(column, run.directory.first, hour, mut unpacker)
+        match move found {
+            .Ok(.Some(place)) => {
+                due.push(at)
+                places.push(place)
+                rows.push(table.rows())
+            }
+            .Ok(.None) => world.columns[at].leave(.None, world.steps)
+            .Err(why) => world.columns[at].leave(.Some(why), world.steps)
+        }
+    }
+    unpacker.close()
+    if due.is_empty() { return }
+    let number: u64 = 0
+    for one in move record.held.steps_in(on, places, rows) {
+        let at = due[number]
+        number += 1
+        match move one {
+            .Ok(steps) => world.enter(at, steps)
+            .Err(why) => world.columns[at].leave(.Some(why), world.steps)
+        }
+    }
+}
+priv fn WorldColumn.has(own: WorldColumn, hour: i32) -> bool { !own.steps.is_empty() && own.steps[0].first <= hour && hour <= own.steps[0].last }
+priv fn WorldColumn.leave(mut own: WorldColumn, move why: Option<record.file.Refused>, step: u64) {
+    // It had nothing to show before either.
+    if own.steps.is_empty() && own.told_from > 0 {
+        own.refused = why
+        return
+    }
+    own.steps = []
+    own.now = []
+    own.trail = []
+    own.told_from = step
+    own.refused = why
+}
+/// The column goes into another epoch: it stands in front of its first hour there. Where it stood before is kept until the step is done, which says what differs.
+priv fn World.enter(mut world: World, at: u64, move steps: record.held.Steps) {
+    world.cost.epochs += 1
+    world.cost.laid += steps.count()
+    let before = std.mem.replace(mut world.columns[at].now, steps.start.clone())
+    let older = std.mem.replace(mut world.columns[at].steps, [])
+    for one in move older { world.columns[at].older = [Older { steps: one, now: std.mem.replace(mut before, []) }] }
+    // Nobody has looked at it before it was there.
+    if world.columns[at].older.is_empty() { world.columns[at].told_from = world.steps }
+    world.columns[at].hour = steps.first - 1
+    world.columns[at].refused = .None
+    world.columns[at].steps = [steps]
+}
+/// Goes on to the hour, which lies in its epoch, and notes which rows have another value than before.
+priv fn WorldColumn.go_on(mut own: WorldColumn, hour: i32, step: u64, mut room: WorldRoom, mut cost: WorldCost) {
+    if own.steps.is_empty() { return }
+    let differs: Vec<u32> = []
+    if !own.older.is_empty() {
+        cost.applied += own.apply(hour)
+        let older: view Older = own.older[0]
+        let steps: view record.held.Steps = own.steps[0]
+        for row in 0..std.num.max(older.now.len(), own.now.len()) {
+            let (before, now): (u32, u32) = (if row < older.now.len() { older.now[row] } else { 0 }, if row < own.now.len() { own.now[row] } else { 0 })
+            if !older.steps.same(before, steps, now) { differs.push(row.to_u32()) }
+        }
+        own.older = []
+    } else if hour < own.hour {
+        // Back in the same epoch: from its beginning, and the codes say what differs.
+        let before = std.mem.replace(mut own.now, own.steps[0].start.clone())
+        own.hour = own.steps[0].first - 1
+        cost.applied += own.apply(hour)
+        for row in 0..std.num.max(before.len(), own.now.len()) { if (if row < before.len() { before[row] } else { 0 }) != (if row < own.now.len() { own.now[row] } else { 0 }) { differs.push(row.to_u32()) } }
+    } else { own.follow(hour, mut room, mut cost, mut differs) }
+    own.hour = hour
+    cost.differing += differs.len()
+    own.note(step, move differs)
+}
+/// Puts the changes up to the hour into the cells. How many there were.
+priv fn WorldColumn.apply(mut own: WorldColumn, hour: i32) -> u64 {
+    let changes = own.steps[0].between(own.hour, hour)
+    while own.now.len() < own.steps[0].rows { own.now.push(0) }
+    for change in changes { own.now[record.held.row_of(change)] = record.held.code_of(change) }
+    changes.len()
+}
+/// The same for a step within the epoch: only the rows that were met are looked at.
+priv fn WorldColumn.follow(mut own: WorldColumn, hour: i32, mut room: WorldRoom, mut cost: WorldCost, mut differs: Vec<u32>) {
+    let changes = own.steps[0].between(own.hour, hour)
+    if changes.is_empty() { return }
+    let rows = own.steps[0].rows
+    while own.now.len() < rows { own.now.push(0) }
+    while room.seen.len() < rows { room.seen.push(0) }
+    room.turn += 1
+    room.met.clear()
+    room.was.clear()
+    for change in changes {
+        let row = record.held.row_of(change)
+        if room.seen[row] != room.turn {
+            room.seen[row] = room.turn
+            room.met.push(row.to_u32())
+            room.was.push(own.now[row])
+        }
+        own.now[row] = record.held.code_of(change)
+    }
+    cost.applied += changes.len()
+    for i in 0..room.met.len() { if own.now[room.met[i].to_u64()] != room.was[i] { differs.push(room.met[i]) } }
+    differs.sort()
+}
+/// Notes what the step was. As long as the lists together are shorter than the column has rows: whoever comes later looks at all of them sooner.
+priv fn WorldColumn.note(mut own: WorldColumn, step: u64, move differs: Vec<u32>) {
+    if differs.is_empty() || own.told_from == step { return }
+    own.trail.push((step, differs))
+    let (held, keeps): (u64, u64) = (0, own.trail.len())
+    while keeps > 0 && held + own.trail[keeps - 1].1.len() <= own.now.len() {
+        keeps -= 1
+        held += own.trail[keeps].1.len()
+    }
+    if keeps == 0 { return }
+    own.told_from = own.trail[keeps - 1].0
+    let (number, left): (u64, Vec<(u64, Vec<u32>)>) = (0, [])
+    for one in move std.mem.replace(mut own.trail, []) {
+        if number >= keeps { left.push(one) }
+        number += 1
+    }
+    own.trail = left
+}

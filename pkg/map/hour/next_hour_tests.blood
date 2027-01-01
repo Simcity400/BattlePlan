@@ -31,11 +31,13 @@ priv fn write_states() needs { record.write.Writing } fails { record.write.NotWr
 }
 
 /// Goes to and fro in hours out of the file. How many columns stood from the hour before, and how often the next hour lay in another chapter.
-priv fn goes_right(on: record.file.Recording, history: History, wanted: Wanted, keeps_epochs: bool) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
+priv fn goes_right(on: record.file.Recording, history: History, wanted: Wanted, keeps_epochs: bool, by_world: bool = false) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks } fails { NoHour } {
     let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run: 0, first: FIRST_WRITTEN, last: FIRST_WRITTEN + HOURS_WRITTEN - 1, read_from: FIRST_WRITTEN, began: FIRST_WRITTEN }], joins: [], gaps: [], live: false }
     let pair = Pair.of(history, wanted)
     // Whoever goes from hour to hour keeps the epochs open in which he stands.
-    if keeps_epochs { pair.keep_sections() }
+    // Two worlds by turns, as where one is with somebody else: the rooms have cells of the other one then.
+    let other: Option<record.hour.Lately> = if by_world { .Some(record.hour.Lately.of_world(1)) } else { .None }
+    if by_world { pair.go_by_world() } else if keeps_epochs { pair.keep_sections() }
     let chosen = pair.shown.choose(wanted)
     let (hour, kept, crossed): (i32, u64, u64) = (FIRST_WRITTEN, 0, 0)
     let hours: Vec<i32> = []
@@ -47,14 +49,20 @@ priv fn goes_right(on: record.file.Recording, history: History, wanted: Wanted, 
     }
     // Close to both sides of each chapter's beginning, so that no row comes or goes on the way between some of them.
     for chapter in history.chapters { for before in 1..5i32 { for behind in 0..4i32 { hours.append_copy([chapter.first - before, chapter.first + behind, chapter.first - before]) } } }
+    let turns: u64 = 0
     for to in hours {
         {
+            turns += 1
+            if by_world && turns % 3 == 0 {
+                let own = pair.hand_on()
+                if move std.mem.replace(mut other, own) is .Some(next) { pair.take_over(move next) }
+            }
             hour = std.num.clamp(to, FIRST_WRITTEN, FIRST_WRITTEN + HOURS_WRITTEN - 1)
             let moment = Moment { at: record.file.RunHour { run: 0, hour }, read_from: FIRST_WRITTEN }
             if pair.shown.moment() is .Some(before) && history.chapter_at(before.at) != history.chapter_at(moment.at) { crossed += 1 }
             // What stands is there before anybody reads.
             pair.spare.begin(moment)
-            pair.spare.take_standing(pair.shown, history, chosen)
+            if !by_world { pair.spare.take_standing(pair.shown, history, chosen) }
             for at in chosen.columns { if pair.spare.columns[at].is_read { kept += 1 } }
             pair.go(on, history, Near.nothing(), line, hour, chosen)?
             let cells: u64 = 0
@@ -62,6 +70,8 @@ priv fn goes_right(on: record.file.Recording, history: History, wanted: Wanted, 
             assert cells > 0 || (hour - FIRST_WRITTEN) / 10 == 21
         }
     }
+    // Every column that has cells got them from the world, and both rooms by what differs.
+    assert !by_world || pair.shown.columns.count({ own => own.of_world is .Some(_) }) > 3 && pair.spare.columns.count({ own => own.of_world is .Some(_) }) > 3
     assert !keeps_epochs || pair.shown.lately_bytes() + pair.spare.lately_bytes() > 0
     (kept, crossed)
 }
@@ -81,6 +91,7 @@ test "an hour that follows another is the one that the file holds, forwards and 
             let (kept, _) = goes_right(on, History.nothing(), wanted, keeps_epochs)?
             assert kept > 200
         }
+        let _ = goes_right(on, History.nothing(), wanted, false, true)?
         // With the rows of each chapter in a list of its own: beyond its end the same place is another row.
         let history = History.begun(on, rows_alone, wanted, FAR_SHARE)
         history.cut_weight = 1_000
@@ -89,6 +100,8 @@ test "an hour that follows another is the one that the file holds, forwards and 
             let (kept, crossed) = goes_right(on, history, wanted, keeps_epochs)?
             assert kept > 100 && crossed > 3
         }
+        let (_, crossed) = goes_right(on, history, wanted, false, true)?
+        assert crossed > 3
     }
 }
 

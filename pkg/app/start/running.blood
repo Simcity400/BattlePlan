@@ -124,6 +124,7 @@ priv fn serve_until_over(move ready: app.turn.Ready, own: Running, serves: app.a
         let app_own = app.turn.App.open(move ready, false)
         // So that scripts and pictures of a hidden session can be held against each other with and without it.
         if std.sys.Env.var("BATTLEPLAN_LAY_BESIDE") is .Some(_) { app_own.lay_beside() }
+        if std.sys.Env.var(BY_WORLD) is .Some(_) { app_own.go_by_world() }
         give_sound(mut app_own, own)
         while (!app_own.has_card() || (has_recording && app_own.is_opening())) && !app_own.has_left() && !is_over.load(std.sync.Ordering.Acquire) {
             let _ = app_own.take_in(own.inbox, app.turn.MapStill.none())
@@ -152,10 +153,13 @@ fn run_window(own: Running, begins: Begins, asks: std.sync.Channel<window.Ask>, 
         }
     }
 }
+/// Set for the time of its trial alone: the hours of a play come out of one world that goes on.
+priv const BY_WORLD: str = "BATTLEPLAN_BY_WORLD"
 /// All turns of the window, from the first to the end of the app.
 priv fn turn_until_left(move ready: app.turn.Ready, own: Running, asks: std.sync.Channel<window.Ask>, bell: std.sync.Channel<window.Bell>, door: app.agent.instance.Door, desk: app.agent.Desk, script_desk: Option<view app.agent.Desk>) -> Vec<str> needs { Program } {
     provide { app.turn.InWindow(own.beside, own.installed, own.closing, own.cards, own.folders, asks, .None), app.simulator.host.Through(own.simulator) } {
         let app_own = app.turn.App.open(move ready, true)
+        if std.sys.Env.var(BY_WORLD) is .Some(_) { app_own.go_by_world() }
         app.base.reached("app")
         match (try bell.recv()).ok() {
             .None => {

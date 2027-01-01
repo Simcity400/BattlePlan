@@ -1,0 +1,25 @@
+/// The world that whoever makes the hours of a play goes along with, kept from one hour to the next (`Lately`).
+namespace record.hour
+
+/// `is_on`: whether hours are made by it at all. `number`: another one for each world whose cells may lie in the same rooms, so that those of one are not taken for those of another: whoever begins one gives it a number that no other
+/// has there, and each world that follows in its place counts on from it.
+pub struct WorldAlong { pub is_on: bool = false, pub number: u64 = 0, layout: u64 = 0, run: u32 = 0, worlds: Vec<record.world.World> = [] }
+
+pub fn WorldAlong.nothing() -> WorldAlong { WorldAlong {} }
+/// Another run, or other columns, are another world. `layout` is another number for other columns.
+pub fn WorldAlong.follow(mut along: WorldAlong, run: u32, layout: u64, columns: () -> Vec<record.file.Column>) {
+    if !along.is_on || !along.worlds.is_empty() && along.run == run && along.layout == layout { return }
+    along.number += 1
+    along.run = run
+    along.layout = layout
+    along.worlds = [record.world.World.of(run, columns(), [])]
+}
+/// Lent to whoever makes the hour, who gives it back.
+pub fn WorldAlong.lend(mut along: WorldAlong) -> Option<record.world.World> { (try along.worlds.pop()).ok() }
+pub fn WorldAlong.take_back(mut along: WorldAlong, move world: record.world.World) { along.worlds = [world] }
+/// To look at, while nobody has it.
+pub fn WorldAlong.look(along: WorldAlong) -> Option<view record.world.World> from { along } {
+    if along.worlds.is_empty() { return .None }
+    .Some(along.worlds[0])
+}
+pub fn WorldAlong.memory(along: WorldAlong) -> u64 { if along.worlds.is_empty() { 0 } else { along.worlds[0].memory() } }

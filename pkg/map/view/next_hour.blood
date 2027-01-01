@@ -162,6 +162,10 @@ pub struct NextLane {
     has_come: bool = false
     /// What the hours of a play that come from the file keep for the next one: as many as were read side by side, the warmest last.
     stores: Vec<record.hour.Lately> = []
+    /// Whether one world makes the hours, one behind the other: whoever has it works out one alone, and the next begins when it is back.
+    by_world: bool = false
+    /// How many worlds it has begun.
+    worlds: u64 = 0
     /// For what the first hours of a play were made ahead while time stands, and how many of them were asked for (`wants_start`).
     starts_for: Option<StartsFor> = .None
     starts: u64 = 0
@@ -264,7 +268,8 @@ fn NextLane.pauses(mut lane: NextLane) {
 fn NextLane.leaves(mut lane: NextLane) {
     lane.lay_back()
     lane.starts_for = .None
-    lane.stores = []
+    // A world stays where it is: whatever comes next goes on from there.
+    if !lane.by_world { lane.stores = [] }
     lane.forgets_ends()
 }
 /// What was opened for the next hours, and what runs out behind them, is of another place.
@@ -462,6 +467,11 @@ pub fn NextLane.asks(mut lane: NextLane, slot: HourSlot, source: Source, ask: Ho
     lane.give(mut next, passes)
     .Some(next)
 }
+priv fn NextLane.new_store(mut lane: NextLane) -> record.hour.Lately {
+    if !lane.by_world { return record.hour.Lately.of_play() }
+    lane.worlds += 1
+    record.hour.Lately.of_world(lane.worlds)
+}
 fn NextLane.give(mut lane: NextLane, mut next: NextHour, move passes: Vec<Stretch>) {
     lane.away += 1
     lane.texts.give(passes)
@@ -568,8 +578,9 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.start_speed = thousandths(ask.sets ?? 0.0)
     next.hour_ns = if ask.plays is .Some(plays) && plays.speed > 0.0 { (1.0e9 / plays.speed).to_u64() } else { std.u64.MAX }
     next.reads = false
+    if is_near && lane.by_world { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? lane.new_store()) }
     if next.fills {
-        next.slot.pair.take_over((try lane.stores.pop()).ok() ?? record.hour.Lately.of_play())
+        next.slot.pair.take_over((try lane.stores.pop()).ok() ?? lane.new_store())
         next.opened = std.mem.replace(mut lane.opened_ahead, [])
         next.reached = lane.reached.clone()
     }
@@ -644,6 +655,8 @@ priv const SHORTEST_BEAT: f64 = 1.0 / 240.0
 const USUAL_PACE: f64 = 0.05
 /// Whether the hour that is shown is to be made once more: a layer waits that the camera has come near, or the ground of those that are there will not do for long.
 fn NextLane.wants_near(lane: NextLane, slot: HourSlot, near: NearFor, ask: HourAsk, away: u64) -> bool {
+    // There is one world, and whoever is at an hour has it.
+    if lane.by_world && away != 0 { return false }
     if !ask.is_aided || lane.is_near_away || !lane.near.is_empty() || lane.sought != 0 || lane.waiting() + away >= ABREAST || lane.near_for == .Some(near) { return false }
     if slot.layers.waits() || slot.layers.renews() { return true }
     let (.Some(coming), .Some(ground)) = (ask.coming, slot.ground) else { return false }
@@ -685,7 +698,7 @@ fn NextLane.wants(mut lane: NextLane, shown: map.hour.Moment, plays: Plays, away
         lane.asked = .Some(moment)
         return .Some(moment)
     }
-    if lane.come.len() + away >= ABREAST { return .None }
+    if lane.come.len() + away >= ABREAST || lane.by_world && away != 0 { return .None }
     let last = if lane.come.len() + away > 0 && lane.asked is .Some(own) { std.num.max(own.at.hour, shown.at.hour) } else { shown.at.hour }
     let .Some(goal) = lane.within(last, lane.aim(plays).floor().to_i32(), lane.soon(plays.position, plays.speed)) else { return .None }
     let .Some(moment) = moment_of(goal) else { return .None }
@@ -776,6 +789,7 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
     if next.is_given_up { lane.gives_back(next) }
     if next.is_near {
         lane.is_near_away = false
+        if lane.by_world && next.slot.pair.hand_on() is .Some(own) && own.goes_by_world() { lane.stores.push(own) }
         if next.is_made { lane.near.push(move next) } else { lane.idle.push(move next) }
         return
     }
@@ -842,7 +856,12 @@ pub fn HourSlot.turn_on(mut slot: HourSlot, mut lane: NextLane, source: Source, 
         if part != .Beside { slot.look_near(mut lane, source, hand, ask) }
         lane.rest(hand, source.line.id)
         slot.lacks_next = false
-        return slot.turn(source, hour, ask, part)?
+        // The hour beside the shown one is what differs in the world, as long as nobody is at another one with it.
+        let is_lent = lane.by_world && !lane.stores.is_empty() && slot.pair.shown.moment() != .Some(hand)
+        if is_lent && (try lane.stores.pop()) is .Ok(own) { slot.pair.take_over(own) }
+        let went = try slot.turn(source, hour, ask, part)
+        if is_lent && slot.pair.hand_on() is .Some(own) { lane.stores.push(own) }
+        return went?
     }
     if part != .Beside {
         slot.goal = .Some(slot.goal_for(mut lane, source, hand, ask, limits_in(ask.world, source.held)))

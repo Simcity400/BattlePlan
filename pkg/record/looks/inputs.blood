@@ -57,21 +57,26 @@ struct Inputs {
     retry: Option<record.file.Refused> = .None
 }
 
-/// Those that hold an hour from `first` to `through`.
-fn Inputs.find(on: record.file.Recording, run: u64, first: i32, through: i32, groups: [Vec<Input>]) -> Inputs needs { record.file.Reading } {
-    let directory: view record.file.RunDirectory = on.runs[run].directory
+/// The inputs without any epoch.
+fn Inputs.named(groups: [Vec<Input>]) -> Inputs {
     let found = Inputs { wanted: [], group_of: [], begins: [0], epochs: [], unread: [[] for _ in groups] }
     for group in 0..groups.len() {
         for one in groups[group] {
+            found.begins.push(found.begins[found.wanted.len()] + one.keep.parts())
             found.wanted.push(one)
             found.group_of.push(group)
         }
     }
+    found
+}
+/// Those that hold an hour from `first` to `through`.
+fn Inputs.find(on: record.file.Recording, run: u64, first: i32, through: i32, groups: [Vec<Input>]) -> Inputs needs { record.file.Reading } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    let found = Inputs.named(groups)
     let wanted = found.wanted.clone()
     let unpacker = on.container.unpacker()
     for i in 0..wanted.len() {
         let group = found.group_of[i]
-        found.begins.push(found.begins[i] + wanted[i].keep.parts())
         // A table or a column that the run does not have has no rows.
         let .Some(table) = directory.table(wanted[i].column.table) else { continue }
         let .Some(column) = table.column(wanted[i].column.field) else { continue }
@@ -267,6 +272,36 @@ priv fn read_epoch(container: record.file.Container, place: record.file.EpochPla
     }
     walker.walk(container, place, chunks)?
     [room.lay_out(walker.trace, wanted.keep)?]
+}
+
+/// The same of the cells of one hour that somebody has.
+fn stretches_at(plane: record.file.Plane, hour: i32, wanted: Input, rules: Rules) -> Vec<Stretch> fails { record.file.Refused } {
+    let room = Room.new()
+    if wanted.keep == .Sides {
+        let sides = SidesHeard.new()
+        sides.begin(hour, hour)
+        sides.opened(plane, hour)
+        return sides.stretches(mut room)?
+    }
+    if wanted.keep == .Countries {
+        let heard = CountriesHeard.over(hour, hour)
+        heard.opened(plane, hour)
+        return heard.stretches(mut room)?
+    }
+    if wanted.keep is .Crate { exact } {
+        let heard = CrateHeard { trace: record.file.Trace.over(hour, hour), now: [], rules, step: wanted.step, exact }
+        heard.opened(plane, hour)
+        return [room.lay_out(heard.trace, .Numbers)?]
+    }
+    if wanted.keep == .ThisHour {
+        let heard = HourHeard.over(hour, hour)
+        heard.opened(plane, hour)
+        heard.end()
+        return [room.lay_out(heard.trace, .Numbers)?]
+    }
+    let trace = record.file.Trace.over(hour, hour)
+    trace.opened(plane, hour)
+    [room.lay_out(trace, wanted.keep)?]
 }
 
 /// Tells of every cell of the epoch, or of those at `only` one hour as if it opened there.

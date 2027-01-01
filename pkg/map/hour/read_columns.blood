@@ -63,6 +63,7 @@ priv fn read_pieces_ahead(on: record.file.Recording, kept: record.hour.Kept, his
     }
     let (logs, states): (Vec<u64>, Vec<u64>) = ([], [])
     for i in 0..asked.len() { if is_log(on, moment, out.tables[asked[i].table].table) { logs.push(i) } else { states.push(i) } }
+    if out.lately is .Some(_) { states = out.by_world(on, history, moment, asked, states) }
     let chapter = history.chapter_at(moment.at)
     let paged = pages_asked(on, moment, history, chapter, out, asked, states)
     let left = paged.left_by(asked, states, paged.is_page)
@@ -144,6 +145,15 @@ priv fn read_pieces_ahead(on: record.file.Recording, kept: record.hour.Kept, his
         own.looks = move looked
         out.lately = .Some(move own)
     }
+}
+
+/// Those that no world tells.
+priv fn HourColumns.by_world(mut out: HourColumns, on: record.file.Recording, history: History, moment: Moment, asked: [TableAsked], states: Vec<u64>) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(own) = std.mem.replace(mut out.lately, .None) else { return states.clone() }
+    let lately = move own
+    let left = if lately.along.is_on { out.take_world(on, history, moment, asked, states, mut lately.along, mut lately.looks) } else { states.clone() }
+    out.lately = .Some(move lately)
+    left
 }
 
 /// The columns whose tables may lie as pages, with the numbers of those, and the pages among them (`wishes`; `is_page` by the number of the column). By the number of a table its rows, and whether it is one of these.
@@ -411,7 +421,7 @@ fn changed_kind(table: record.file.TableDirectory) -> Option<str> {
 }
 
 /// Marks the table as read at the moment and standing so.
-priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table: u64, moment: Moment, move standing: record.hour.Standing) {
+fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table: u64, moment: Moment, move standing: record.hour.Standing) {
     out.tables[table].is_read = true
     out.tables[table].told = .None
     out.tables[table].standing = move standing
@@ -453,6 +463,7 @@ priv fn HourColumns.take_planes(mut out: HourColumns, on: record.file.Recording,
 
 fn ColumnHour.take(mut column: ColumnHour, move plane: Option<record.file.Plane>) {
     column.is_read = true
+    column.of_world = .None
     if move plane is .Some(cells) {
         column.form = .Plane
         column.since = cells.since

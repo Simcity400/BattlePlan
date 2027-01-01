@@ -109,6 +109,8 @@ pub linear struct App {
     is_windowed: bool
     /// Whether dear widgets are laid out beside the turns: in a window, and where `App.lay_beside` says so.
     lays_beside: bool
+    /// Whether the hours of a play are made by a world that goes on (`App.go_by_world`), until that is shown and the other way goes.
+    by_world: bool = false
     native: Option<wgpu.Window>
     clock: Clock
     shell: Shell
