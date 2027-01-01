@@ -905,7 +905,7 @@ test "which heights choose the same layers" {
 
 test "a picture waits a moment for an hour that lies packed, and no longer; what is open or half a picture later goes by the first" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64 } {
         std.sys.Fs.write("r", file)?
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
@@ -915,7 +915,8 @@ test "a picture waits a moment for an hour that lies packed, and no longer; what
         let run: view record.file.RunDirectory = on.runs[0].directory
         let (here, there) = (record.file.RunHour { run: run.run, hour: run.first }, record.file.RunHour { run: run.run, hour: run.through })
         assert run.through - run.first > 3_000
-        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: here, read_from: run.first })
+        let options = shown_options("default")
+        let (held, _) = Held.at_first(on, options, at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: here, read_from: run.first })
         let _ = held_whole(mut held, on)
         let slot = HourSlot.new(held.history)
         slot.hold_back(held.history, here, .Front)
@@ -932,6 +933,20 @@ test "a picture waits a moment for an hour that lies packed, and no longer; what
         assert !slot.is_held_back && slot.held_since == 0
         slot.hold_back(held.history, there, .Front)
         assert slot.is_held_back
+        // The worker has brought every column of that hour while the memory still has it packed.
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let parts = map.world.Parts.nothing()
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let ask = HourAsk { options, camera: held.heights_now(), ground, world: parts.bare(), later: true, is_served: true }
+        let at = moment_in(run, there.hour)
+        slot.choose_under(held, ask, CUTOFFS, true)
+        go_to(mut slot.pair, Source { on, held, line }, there.hour, .Ok(at), slot.every)?
+        assert slot.pair.shown.has_all(held.history, slot.every) && !held.history.lies_open(there)
+        for part in [map.layers.run.Part.Front, .Beside, .Every] {
+            slot.hold_back(held.history, there, part)
+            assert slot.go_later(Source { on, held, line }, at, at, ask, part)? == .Some(at)
+            assert !slot.is_behind && !slot.is_held_back && slot.held_since == 0
+        }
         let news = held.read(on, .Open)
         assert held.take(news) is .Some(_) && held.next() is .None
         slot.hold_back(held.history, there, .Front)
