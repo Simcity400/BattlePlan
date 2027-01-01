@@ -93,63 +93,75 @@ fn watch_map(folders: Vec<(str, bool)>, over: Mutex<sys.threads.Stop>, changed: 
     }
 }
 
-/// Check the mount's own witnesses (including absent files and folder
-/// listings). Read the replacement beside the running map. A bad save
-/// reports its reason and the next edit gets another chance.
+/// Reads what takes the place of the running map beside it: behind a save in a mod, and once where the files turned out to be others than the recording's (`asks_again`). The map stays until the other one is whole.
+/// A bad save reports its reason and the next edit gets another chance.
 fn follow_map_files(base: StillBase, folders: Vec<(str, bool)>, over: Mutex<sys.threads.Stop>, stops: Stops, signs: MapSigns, revisions: std.sync.Channel<StillRead>, shaders: shade.Store, inbox: Inbox, hand: wgpu.Card, passes: shade.Passes, format: wgpu.TextureFormat) needs { StillReading, app.base.Drives } {
-    provide { window.changes.Following } {
-        let failed = false
-        watch_map(folders, over) { =>
-            if stops.files.requested() { return true }
-            if !base.basis.mount.mod_edited(folders) {
-                // Restoring the original folder can leave every witness intact.
-                if failed {
-                    failed = false
-                    let _ = signs.reload_errors.send(.None)
-                    inbox.wake()
-                }
-                return false
-            }
-            let begun = inbox.marks.begin()
-            base.basis.mount.let_go_of_keeping(true)
-            signs.wants_revision.store(true, .Release)
+    // One reads at a time. In it: whether the last save was refused.
+    let failed = Mutex.new<bool>(false)
+    sys.called.beside({ =>
+        if (try signs.asks_again.recv()) is .Ok(_) && !failed.with({ mut own => signs.has_revision.load(.Acquire) || read_beside(mut own, true, base, stops, signs, revisions, shaders, inbox, hand, passes, format) }) && !stops.files.requested() {
+            // It couldn't be read beside the map. Then the map goes first, as at any other load.
+            signs.reads_alone.store(true, .Release)
             inbox.wake()
-            let .Ok(current) = (try signs.revision_asks.recv()) else { return true }
-            let .Some(RevisionAsk { ask, refused, flags, view_, windows }) = current else { return false }
-            let stage = Stage { hand, passes, format, refused, flags, inbox, view_, windows, door: PictureDoor { asks: signs.picture_asks, answers: signs.picture_answers } }
-            let had = StillHad { base, editing: true, stage: .Some(stage) }
-            let read = read_still(ask, .Some(had), shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks))
-            inbox.marks.end(begun, { => "edited mod files read" })
-            match move read {
-                .Not { why, is_stopped, .. } => {
-                    base.basis.mount.let_go_of_keeping(false)
-                    if !is_stopped {
-                        failed = true
-                        let _ = signs.reload_errors.send(.Some(why))
+        }
+    }) { =>
+        provide { window.changes.Following } {
+            watch_map(folders, over) { => failed.with({ mut own =>
+                // Check the mount's own witnesses (including absent files and folder listings).
+                if stops.files.requested() || signs.has_revision.load(.Acquire) { true } else if base.basis.mount.mod_edited(folders) { read_beside(mut own, false, base, stops, signs, revisions, shaders, inbox, hand, passes, format) } else {
+                    // Restoring the original folder can leave every witness intact.
+                    if own {
+                        own = false
+                        let _ = signs.reload_errors.send(.None)
                         inbox.wake()
                     }
-                    is_stopped
-                }
-                // The map that is there shows it already, and goes on being followed.
-                .TakenOver => {
-                    base.basis.mount.let_go_of_keeping(false)
-                    failed = false
-                    let _ = signs.reload_errors.send(.None)
-                    inbox.wake()
                     false
                 }
-                .Of(fresh) => {
-                    let sent = revisions.send(.Of(move fresh))
-                    match move sent {
-                        .Ok(_) => {
-                            signs.has_revision.store(true, .Release)
-                            inbox.wake()
-                        }
-                        .Err(.Full { item }) | .Err(.Closed { item }) => item.discard(shaders)
-                    }
-                    true
-                }
+            }) }
+        }
+    }
+    let _ = failed.into_inner()
+}
+/// Whether this map needs no more following: another one takes its place, or it is over. `is_second`: nobody has saved anything, and who can't read it tells no one of a save that was refused.
+priv fn read_beside(mut failed: bool, is_second: bool, base: StillBase, stops: Stops, signs: MapSigns, revisions: std.sync.Channel<StillRead>, shaders: shade.Store, inbox: Inbox, hand: wgpu.Card, passes: shade.Passes, format: wgpu.TextureFormat) -> bool needs { StillReading } {
+    let begun = inbox.marks.begin()
+    base.basis.mount.let_go_of_keeping(true)
+    signs.wants_revision.store(true, .Release)
+    inbox.wake()
+    let .Ok(current) = (try signs.revision_asks.recv()) else { return true }
+    let .Some(RevisionAsk { ask, refused, flags, view_, windows }) = current else { return false }
+    let stage = Stage { hand, passes, format, refused, flags, inbox, view_, windows, door: PictureDoor { asks: signs.picture_asks, answers: signs.picture_answers } }
+    let had = StillHad { base, editing: true, stage: .Some(stage) }
+    let read = read_still(ask, .Some(had), shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks))
+    inbox.marks.end(begun, { => if is_second { "the map read again beside itself" } else { "edited mod files read" } })
+    match move read {
+        .Not { why, is_stopped, .. } => {
+            base.basis.mount.let_go_of_keeping(false)
+            if !is_stopped && !is_second {
+                failed = true
+                let _ = signs.reload_errors.send(.Some(why))
+                inbox.wake()
             }
+            is_stopped
+        }
+        // The map that is there shows it already, and goes on being followed.
+        .TakenOver => {
+            base.basis.mount.let_go_of_keeping(false)
+            failed = false
+            let _ = signs.reload_errors.send(.None)
+            inbox.wake()
+            false
+        }
+        .Of(fresh) => {
+            let sent = revisions.send(.Of(move fresh))
+            match move sent {
+                .Ok(_) => {
+                    signs.has_revision.store(true, .Release)
+                    inbox.wake()
+                }
+                .Err(.Full { item }) | .Err(.Closed { item }) => item.discard(shaders)
+            }
+            true
         }
     }
 }

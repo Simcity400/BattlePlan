@@ -437,7 +437,7 @@ priv fn App.take_late(mut a: App, at: u64, move what: PieceOf, mut queue: Vec<se
             a.own.held[at].compares_now = than_recorded
             if than_recorded {
                 a.own.maps.installation += 1
-                if a.state.campaigns().shown_role() == .Some(role) && (!a.own.maps.watches_mods || a.own.maps.is_unvouched) && a.state.starting().is_none() { a.own.maps.read_again() }
+                if a.state.campaigns().shown_role() == .Some(role) && (!a.own.maps.watches_mods || a.own.maps.is_unvouched) && a.state.starting().is_none() { a.own.maps.read_again_beside() }
             }
         }
         .ModChecked(check) => {

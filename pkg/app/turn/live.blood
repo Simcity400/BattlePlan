@@ -141,6 +141,10 @@ linear struct Maps {
     watches_mods: bool = false
     /// Its files were read without comparing them, and nobody has said yet that they are the campaign's: if they are others it can tell nothing, and is read once more.
     is_unvouched: bool = false
+    /// The files turned out to be others than the recording's: a map that has compared them is to be read beside this one (`Maps.read_again_beside`). It stays until one stands, whatever save is taken in before.
+    asks_again: bool = false
+    /// The load that was told so.
+    asked_again: Option<u64> = .None
     replacing: Option<u64> = .None
     /// The windows that stood open in the map before, for the map of this load.
     open_again: Option<(u64, Vec<map.input.OpenWindow>)> = .None
@@ -360,6 +364,10 @@ fn Maps.read_again(mut maps: Maps) {
     maps.replacing = .Some(maps.load)
     maps.file_from = .None
 }
+/// The same while it stands: nobody is to see that it is read once more. One that isn't there yet just begins anew.
+fn Maps.read_again_beside(mut maps: Maps) { if maps.live.is_empty() { maps.read_again() } else { maps.asks_again = true } }
+/// Whether the load that runs has still to hear of it.
+fn Maps.owes_second_reading(maps: Maps) -> bool { maps.asks_again && maps.asked_again != .Some(maps.load) }
 fn App.wants_load(a: App, load: u64) -> bool { a.own.maps.load == load && a.own.maps.is_used() }
 
 // What the state asks for.
