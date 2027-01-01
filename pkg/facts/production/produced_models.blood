@@ -73,11 +73,12 @@ priv const NO_MODEL_TYPE: str = "Equipment type was not recorded for this design
 
 /// What a design looked like when it was last produced in an earlier run (`detail/produced.rs::look` in Rust).
 /// `design` indexes `ModelTotals.kept_designs`; `type_word` is 0 for none or `1 + index` into `ModelTotals.kept_words`.
-@derive(Copy)
+@derive(Copy, record.rows.Value)
 struct KeptModelLook { country: u32, kind: u8, variant: u64, design: u32, token: u32, type_word: u32, domain: Option<record.tables.domains.economy.EquipmentDomain> }
 
 /// What the runs before had counted: by country, design and purpose, units, inexact counts, IC and in how many runs it was not known; by
 /// country and design of a rocket site, units, in how many runs they were not exact, and IC; and kept design/type looks for carried rows.
+@derive(record.rows.Value)
 pub struct ModelTotals {
     designs: facts.kit.Banked<(u32, u64, u8)>
     rockets: facts.kit.Banked<(u32, u64)>
@@ -88,6 +89,12 @@ pub struct ModelTotals {
     kept_words: Vec<str>
 }
 pub fn ModelTotals.nothing() -> ModelTotals { ModelTotals { designs: facts.kit.Banked.nothing(4), rockets: facts.kit.Banked.nothing(3), reasons: [], looks: [], kept_designs: [], kept_words: [] } }
+/// Whether everything that it names is there.
+pub fn ModelTotals.is_sound(own: ModelTotals) -> bool {
+    own.designs.is_sound(4) && own.rockets.is_sound(3) && own.looks.all({ look => look.design.to_u64() < own.kept_designs.len() && look.type_word.to_u64() <= own.kept_words.len() })
+        && facts.kit.each_once(own.looks.len(), { a, b => (own.looks[a].country, own.looks[a].kind, own.looks[a].variant) < (own.looks[b].country, own.looks[b].kind, own.looks[b].variant) })
+        && facts.kit.each_once(own.reasons.len(), { a, b => own.reasons[a].0 < own.reasons[b].0 })
+}
 priv fn intern_word(tables: facts.kit.Tables, token: u32, mut cache: Map<u32, u32>, mut words: Vec<str>) -> u32 {
     if token == 0 { return 0 }
     if cache.get_cloned(token) is .Some(held) { return held }

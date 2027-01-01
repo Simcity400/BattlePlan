@@ -3,7 +3,7 @@ import re
 import unittest
 
 import same_findings
-from same_findings import FACTS, OTHERS, STEPS, Refused, changed_steps, differences, drawn_by, sources, versions
+from same_findings import BROUGHT, FACTS, JOINS, OTHERS, STEPS, Refused, changed_states, changed_steps, differences, drawn_by, sources, states_by, versions
 
 AIR = f"{FACTS}/air/aces.blood"
 
@@ -65,6 +65,27 @@ class SameFindings(unittest.TestCase):
         self.assertTrue(same_findings.only_longer(was, table("born:n name:b home:l")))
         for other in (table("born:n"), table("home:l born:n name:b"), table("born:n names:b"), table("born:o name:b home:l"), table("born:n name:b home:l", 8), was, "pub const PEOPLE: u32 = 7"):
             self.assertFalse(same_findings.only_longer(was, other), other)
+
+    def test_a_state_whose_rule_changed_under_the_same_version_is_named(self):
+        """For each kind of state the rule by which it is handed on; how runs follow each other; a shared sum; and a finding's own words that a state is made of. Another version makes it right, and a page's words are none of it."""
+        now = sources(".")
+        reached, states = states_by(now)
+        number = int(re.search(rb"BROUGHT_VERSION: u32 = (\d+)", now[BROUGHT])[1])
+        raised = {BROUGHT: now[BROUGHT].replace(b"BROUGHT_VERSION: u32 = %d" % number, b"BROUGHT_VERSION: u32 = %d" % (number + 1))}
+        told = re.search(rb"fn Dataset\.has_told_state.*?=> true", now[BROUGHT], re.S)[0]
+        self.assertGreaterEqual(len(states), 17)
+        self.assertIn(b".ProducedModels", told)
+        rules = [(reached[folder, f"{name}.handed_on"][0], f"fn {name}.handed_on") for folder, name in sorted(states)]
+        rules += [(f"{FACTS}/wars/scoreboard.blood", "fn scoreboard_handed_on"), (JOINS, "fn passage"), (JOINS, "fn Ground.carried"), (f"{FACTS}/kit/holes.blood", "fn Uncounted.taken_over"), (f"{FACTS}/land/division_choices.blood", "fn DivisionsSeen.kill_fill_of")]
+        other = dict(now)
+        for path, name in rules:
+            old = re.search(rf"{re.escape(name)}\b[^\n]*?\{{(?=\n| )(?! facts| record| std)".encode(), now[path])
+            self.assertIsNotNone(old, name)
+            other[path] = other[path].replace(old[0], old[0] + b" let _ = 1;", 1)
+        self.assertEqual(sorted(changed_states(now, other)), sorted(f"{path}: {name[3:]} is another one, and BROUGHT_VERSION is {number} as before" for path, name in rules))
+        self.assertEqual(changed_states(now, {**other, **raised}), [])
+        men = f"{FACTS}/land/men_lost.blood"
+        self.assertEqual(changed_states(now, {**now, men: now[men] + b"fn nobody() {}\n"}), [])
 
     def test_the_verified_retry_only_accepts_the_exact_forward_change(self):
         from unittest.mock import patch

@@ -255,8 +255,11 @@ priv fn read_conversion(tables: facts.kit.Tables, row: u32, mut texts: Vec<Vec<u
     }
 }
 
+@derive(record.rows.Value)
 pub struct ConversionTotals { made: Vec<Conversion>, texts: Vec<Vec<u8>> }
 pub fn ConversionTotals.nothing() -> ConversionTotals { ConversionTotals { made: [], texts: [] } }
+/// Whether everything that it names is there.
+pub fn ConversionTotals.is_sound(own: ConversionTotals) -> bool { own.made.all({ one => one.why.to_u64() <= own.texts.len() && one.state <= FROM_UNREAD }) }
 /// `found`: what was found in the run that is left.
 pub fn ConversionTotals.handed_on(before: ConversionTotals, tables: facts.kit.Tables, over: facts.kit.Handover, found: ConversionsFound) -> ConversionTotals needs { facts.kit.Content } {
     let texts = before.texts.clone()

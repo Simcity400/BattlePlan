@@ -14,6 +14,32 @@ pub struct Banked<K> {
 }
 pub fn Banked.nothing<K>(width: u64) -> Banked<K> { Banked { width, keys: [], counts: [], uncounted: Uncounted.nothing(), missed: false } }
 
+/// Whether it can be what `handed_on` made for counts of this width.
+pub fn Banked.is_sound<K: Ord>(banked: Banked<K>, width: u64) -> bool { banked.width == width && banked.counts.len() == banked.keys.len() * width && each_once(banked.keys.len(), { a, b => banked.keys[a] < banked.keys[b] }) }
+/// Whether a list is in its order with nothing in it twice. `is_before`: of two places that follow each other.
+pub fn each_once(count: u64, is_before: (u64, u64) -> bool) -> bool {
+    for at in 1..count { if !is_before(at - 1, at) { return false } }
+    true
+}
+impl<K: record.rows.Value> record.rows.Value for Banked<K> {
+    fn zero() -> Banked<K> { Banked.nothing(0) }
+    fn put(x: Banked<K>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.rows.Value.put(x.width, mut out)?
+        record.rows.Value.put(x.keys, mut out)?
+        record.rows.Value.put(x.counts, mut out)?
+        record.rows.Value.put(x.uncounted, mut out)?
+        record.rows.Value.put(x.missed, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> Banked<K> fails { record.Invalid } {
+        let width: u64 = record.rows.Value.take(bytes, mut at)?
+        let keys: Vec<K> = record.rows.Value.take(bytes, mut at)?
+        let counts: Vec<i64> = record.rows.Value.take(bytes, mut at)?
+        let uncounted: Uncounted = record.rows.Value.take(bytes, mut at)?
+        let missed: bool = record.rows.Value.take(bytes, mut at)?
+        Banked { width, keys, counts, uncounted, missed }
+    }
+}
+
 /// What the next run goes on from: the counts of before, and those that the run of the tables has at the hour that is handed over.
 /// `keys`: each once; `counts`: `width` for each. `stale`: the table was not whole in that hour, so the counts are older or none.
 /// A key that this run has no row for any more keeps what it had: ships that were lost stay lost.

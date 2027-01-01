@@ -1,0 +1,12 @@
+/// Whether what a recording holds of what its runs take over is what they would be worked out to be. The head of `main.blood` says what it prints.
+Package {
+    name: "parity_brought_states"
+    entry: "parity_brought_states.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

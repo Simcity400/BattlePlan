@@ -1,0 +1,87 @@
+/// `parity_brought_states PLAIN TOLD [fault]`: whether what TOLD holds of what its runs take over (`facts.all.brought`) is what PLAIN, the same recording without it, works out: every dataset, every run, every byte; and whether each state
+/// is the same again once it was read and written. Needs no game's files. `fault`: one of the third run is one off, which has to be found.
+///
+///     STATE|dataset|runs|bytes of them all|ms to work them out|ms to read them back|otherwise
+namespace parity_brought_states
+
+struct Failed { message: str }
+priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
+bundle Asks = { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 2 { fail failed("PLAIN TOLD [fault]") }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } { compared(args[0], args[1], args.len() > 2)? }
+    }
+    if done is .Err(Failed { message }) { std.sys.Stdio.eprintln(message); return 1 }
+    0
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+priv fn opened(path: str) -> campaign.open.Campaign needs { Asks } fails { Failed } {
+    campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+}
+
+priv fn compared(plain: str, told: str, has_fault: bool) needs { Asks } fails { Failed } {
+    let own = opened(plain)?
+    defer own.close()
+    let other = opened(told)?
+    defer other.close()
+    let (all, stop): (u64, record.write.Stop) = (0, record.write.Stop.new())
+    let still = other.untold_states()
+    for dataset in still { say("LACKS|${dataset.descriptor().name}")?; all += 1 }
+    for dataset in own.untold_states() {
+        let began = std.perf.now_ns()
+        own.want([dataset], [])
+        let missing = own.missing()
+        loop {
+            let made = provide { campaign.making.NothingRead } { campaign.open.make(own.recording, mut missing, stop) catch { why => fail failed("not made: ${why.text()}") } }
+            let .Some(piece) = move made else { break }
+            let _ = own.take(move piece)
+        }
+        let worked = std.perf.now_ns() - began
+        let tables = own.states_of(dataset)
+        let .Some(called) = dataset.brought_called() else { fail failed("no name") }
+        let (bytes, otherwise, reading): (u64, u64, u64) = (0, 0, 0)
+        for at in 0..tables.len() {
+            let made = tables[at].columns[0].bytes(0).to_vec()
+            bytes += made.len()
+            let .Some(run) = other.recording.run(tables[at].run) else { fail failed("no such run") }
+            let held = facts.sweep.held_in(other.recording, run, [called.clone()])
+            let .Some(parts) = held[0].clone() else { otherwise += 1; say("LACKS|${dataset.descriptor().name}|${tables[at].run}")?; continue }
+            if parts.len() != 1 { otherwise += 1; continue }
+            let there = parts[0].clone()
+            if has_fault && at == 2 { there = one_off(dataset, there) }
+            if there != made { otherwise += 1; say("OTHER|${dataset.descriptor().name}|${tables[at].run}|${made.len()}|${there.len()}|${first_other(made, there)}")? }
+            let from: u64 = 0
+            let way: Vec<i64> = record.rows.Value.take(made, mut from) catch { why => fail failed(why.why) }
+            let since = std.perf.now_ns()
+            let back = dataset.state_of(made, way)
+            reading += std.perf.now_ns() - since
+            let .Some(entry) = move back else { otherwise += 1; say("UNREAD|${dataset.descriptor().name}|${tables[at].run}")?; continue }
+            if entry.told(way) != .Some(made) { otherwise += 1; say("AGAIN|${dataset.descriptor().name}|${tables[at].run}")? }
+        }
+        if tables.is_empty() { otherwise += 1 }
+        all += otherwise
+        say("STATE|${dataset.descriptor().name}|${tables.len()}|$bytes|${worked / 1_000_000}|${reading / 1_000}us|$otherwise")?
+    }
+    say("ALL|$all")?
+    if all > 0 { fail failed("$all states are otherwise") }
+}
+priv fn first_other(a: [u8], b: [u8]) -> u64 {
+    for at in 0..std.num.min(a.len(), b.len()) { if a[at] != b[at] { return at } }
+    std.num.min(a.len(), b.len())
+}
+/// The same with one of its numbers one higher, as a sum that missed an hour would be: still a state that can be there. One without a number stays as it is.
+priv fn one_off(dataset: facts.all.Dataset, bytes: [u8]) -> Vec<u8> {
+    let from: u64 = 0
+    let way: Vec<i64> = []
+    if (try record.rows.Value.take<Vec<i64>>(bytes, mut from)) is .Ok(own) { way = own.clone() }
+    for at in from + 1..bytes.len() {
+        if bytes[at] >= 126 { continue }
+        let other = bytes.to_vec()
+        other[at] += 1
+        if dataset.state_of(other, way) is .Some(_) { return other }
+    }
+    bytes.to_vec()
+}

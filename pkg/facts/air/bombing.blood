@@ -478,12 +478,15 @@ const TOTALS_OVERFLOW: str = "Bombing damage total overflowed or was not recorde
 const TOTALS_UNPLACED: str = "Some bombing totals could not be placed on a country because who holds a tag is not known at this hour"
 
 /// Whose totals a row of `BombingTotals` holds: a slot, a country's number, and what did the damage.
-@derive(Copy, Eq, Ord, Hash)
+@derive(Copy, Eq, Ord, Hash, record.rows.Value)
 pub struct BombingTotalKey { pub slot: u32, pub country: u32, pub cause: u8 }
 /// The table's keys have 72 bits: the slot, the number and the cause from above.
 priv fn total_key(key: record.file.Key) -> BombingTotalKey { BombingTotalKey { slot: ((key.high << 24) | (key.low >> 40)).to_u32(), country: (key.low >> 8).to_u32(), cause: key.low.to_u8() } }
+@derive(record.rows.Value)
 pub struct BombingTotalsEntry { before: facts.kit.Banked<BombingTotalKey> }
 pub fn BombingTotalsEntry.first(from: i32) -> BombingTotalsEntry { BombingTotalsEntry { before: facts.kit.Banked.nothing(4) } }
+/// Whether everything that it names is there.
+pub fn BombingTotalsEntry.is_sound(entry: BombingTotalsEntry) -> bool { entry.before.is_sound(4) }
 pub fn BombingTotalsEntry.handed_on(entry: BombingTotalsEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: Bombing) -> BombingTotalsEntry {
     let table: view facts.kit.TableAt = tables.at(facts.kit.BOMBING_TOTALS)
     let (keys, counts): (Vec<BombingTotalKey>, Vec<i64>) = ([], [])

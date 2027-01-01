@@ -115,6 +115,26 @@ fn is_commander(kind: u32) -> bool { kind == game.model.leader_career.KIND_ARMY.
 /// What the name of a commander is made from.
 @derive(Eq)
 enum LastName { Nobody, Stored(Vec<u8>), Token(Vec<u8>), Unread(str) }
+impl record.rows.Value for LastName {
+    fn zero() -> LastName { .Nobody }
+    fn put(x: LastName, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .Nobody => out.push_byte(0)
+            .Stored(name) => { out.push_byte(1); record.rows.Value.put(name, mut out)? }
+            .Token(name) => { out.push_byte(2); record.rows.Value.put(name, mut out)? }
+            .Unread(why) => { out.push_byte(3); record.rows.Value.put(why, mut out)? }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> LastName fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Nobody
+            1 => .Stored(record.rows.Value.take(bytes, mut at)?)
+            2 => .Token(record.rows.Value.take(bytes, mut at)?)
+            3 => .Unread(record.rows.Value.take(bytes, mut at)?)
+            _ => fail record.Invalid { why: "a name of a commander that is none" }
+        }
+    }
+}
 struct CommanderLook { name: LastName, portrait: Option<(u32, str)>, slot: Option<u32>, tag: Result<str, str>, counts: Result<(i64, i64), str> }
 priv fn look_at(tables: facts.kit.Tables, holding: facts.kit.Holding, seats: Seats, leader: LeaderRow, handle: u64) -> CommanderLook {
     let characters: view facts.kit.TableAt = tables.at(facts.kit.CHARACTERS)
@@ -413,14 +433,16 @@ priv fn CommanderSweep.text_place(mut sweep: CommanderSweep, text: Vec<u8>) -> u
 // What a line takes along.
 
 /// A trait's date as earlier runs had it.
-@derive(Eq)
+@derive(Eq, record.rows.Value)
 struct TraitGain { token: Vec<u8>, hour: i32, class: u8 }
 /// What was known of a commander last, with the battles of all runs up to then.
+@derive(record.rows.Value)
 struct LastKnown { kind: u8, character: u32, components: i64, fought: facts.kit.Figure, won: facts.kit.Figure, name: LastName, portrait: Option<(u32, str)>, slot: Option<u32>, tag: Result<str, str> }
 
 /// `prior`: how the commanders stood when the line left the run before, by its place in `PRIORS`. `begins`: the count of battles begins
 /// with this run, so those that were on in its first hour count as well. `last` is only there for the choices, `starts` and `dates` only
 /// for careers.
+@derive(record.rows.Value)
 pub struct CommanderEntry {
     prior: u32
     starts: Map<u64, game.model.leader_career.ServiceStart>
@@ -429,6 +451,8 @@ pub struct CommanderEntry {
     begins: bool
     last: std.BTreeMap<u64, LastKnown>
 }
+/// Whether everything that it names is there.
+pub fn CommanderEntry.is_sound(entry: CommanderEntry) -> bool { entry.prior.to_u64() < PRIORS.len() && entry.battles.is_sound(3) }
 pub fn CommanderEntry.first() -> CommanderEntry {
     CommanderEntry { prior: 0, starts: Map.new(), dates: std.BTreeMap.new(), battles: facts.kit.Banked.nothing(3), begins: true, last: std.BTreeMap.new() }
 }

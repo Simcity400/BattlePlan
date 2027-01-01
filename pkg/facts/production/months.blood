@@ -33,13 +33,14 @@ priv const STRETCH_LATE: str = "This history began after the month began, so the
 priv const NO_LAST_HOUR: str = "The month's last hour was not read, so the month's total is not known"
 
 /// Monthly spending carried through a load. Unidentified designs keep their own keys.
-@derive(Eq)
+@derive(Eq, record.rows.Value)
 struct CarriedSpent { country: u32, group: SpentGroup }
 /// What its dockyards repaired in it, in 24 times 100,000 parts of an IC. `lost`: hours are missing.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct CarriedRepairs { country: u32, sum: game.number.Wide, lost: bool }
 /// What a line brings into a run: what had been spent in the month that was running when it left the one before, since when something is
 /// missing in it, and the hours that nobody counted. The same for every scope.
+@derive(record.rows.Value)
 pub struct MonthEntry {
     from: i32
     month: Option<i32>
@@ -613,7 +614,7 @@ const MONTH_DECIMALS: [u8; 3] = [0, 0, 5]
 const WHOLE_MONTH: u8 = 255
 
 /// What a table row says: `units`, or why nothing was recorded.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct ShownMonth { units: i64, slot: u32, month: i32, why: u32, part: u8, told: Told }
 impl facts.kit.Parted for ShownMonth {
     fn parts() -> u64 { 5 }
@@ -633,6 +634,7 @@ impl facts.kit.Parted for ShownMonth {
 const SHOWN_SLOT: u64 = 0
 const SHOWN_MONTH: u64 = 1
 /// Completed months of one earlier run, evaluated on demand for only the queried countries (`which`) out of its `SpentMonths` finding.
+@derive(record.rows.Value)
 struct PriorMonths {
     run: u32
     from: i32
@@ -644,6 +646,7 @@ struct PriorMonths {
     running: MonthEntry
 }
 /// What a line has shown when a run of it is left, one for each scope: it passes into every run, as Rust's three datasets of `monthly.rs` do.
+@derive(record.rows.Value)
 pub struct MonthsShown {
     /// The first hour of the hours without a gap that the line stands in, and whether hours were ever missed before a run.
     from: i32
@@ -663,6 +666,14 @@ pub struct MonthsShown {
     running: MonthEntry
 }
 pub fn MonthsShown.first(from: i32) -> MonthsShown { MonthsShown { from, gapped: false, shown: facts.kit.HeldList.of<ShownMonth>([]), texts: [], open: .None, open_slots: [], open_rows: [], running: MonthEntry.first(from) } }
+/// Whether everything that it names is there.
+pub fn MonthsShown.is_sound(entry: MonthsShown) -> bool {
+    let texts = entry.texts.len()
+    let shown = entry.shown.rows()
+    [shown.view_of(), entry.open_rows.view_of()].all({ rows => rows.all({ row => row.why.to_u64() <= texts }) && facts.kit.each_once(rows.len(), { a, b => (rows[a].slot, rows[a].month, rows[a].part) <= (rows[b].slot, rows[b].month, rows[b].part) }) })
+        && entry.running.is_sound() && entry.prior.all({ prior => prior.running.is_sound() })
+}
+pub fn MonthEntry.is_sound(entry: MonthEntry) -> bool { facts.kit.each_once(entry.spent.len(), { a, b => entry.spent[a].country <= entry.spent[b].country }) && facts.kit.each_once(entry.repairs.len(), { a, b => entry.repairs[a].country <= entry.repairs[b].country }) }
 priv fn spent_months_in(all_found: [facts.all.Found], run: u32) -> Option<view SpentMonths> {
     let .Some(at) = facts.all.place_of_run(all_found, run) else { return .None }
     facts.all.lent(all_found[at].spent_months)

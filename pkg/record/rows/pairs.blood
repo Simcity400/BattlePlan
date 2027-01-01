@@ -1,0 +1,173 @@
+/// Texts, pairs, tables and results inside a lasting value, for states that are more than a list of numbers.
+namespace record.rows
+
+impl Value for str {
+    fn zero() -> str { "" }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: str) -> bool { x.is_empty() }
+    fn put(x: str, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_counted(mut out, std.bytes.of_str(x))? }
+    fn take(bytes: [u8], mut at: u64) -> str fails { record.Invalid } {
+        let held = record.codec.take_counted(bytes, mut at)?
+        if (try std.text.from_utf8_slice(held)) is .Ok(text) { text.clone() } else { fail record.Invalid { why: "a text that is not UTF-8" } }
+    }
+}
+impl<A: Value, B: Value> Value for (A, B) {
+    fn zero() -> (A, B) { (Value.zero(), Value.zero()) }
+    fn put(x: (A, B), mut out: std.bytes.Bytes) fails { record.Invalid } {
+        Value.put(x.0, mut out)?
+        Value.put(x.1, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> (A, B) fails { record.Invalid } {
+        let a: A = Value.take(bytes, mut at)?
+        let b: B = Value.take(bytes, mut at)?
+        (a, b)
+    }
+    fn least() -> u64 { Value.least<A>() + Value.least<B>() }
+}
+impl<A: Value, B: Value, C: Value> Value for (A, B, C) {
+    fn zero() -> (A, B, C) { (Value.zero(), Value.zero(), Value.zero()) }
+    fn put(x: (A, B, C), mut out: std.bytes.Bytes) fails { record.Invalid } {
+        Value.put(x.0, mut out)?
+        Value.put(x.1, mut out)?
+        Value.put(x.2, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> (A, B, C) fails { record.Invalid } {
+        let a: A = Value.take(bytes, mut at)?
+        let b: B = Value.take(bytes, mut at)?
+        let c: C = Value.take(bytes, mut at)?
+        (a, b, c)
+    }
+    fn least() -> u64 { Value.least<A>() + Value.least<B>() + Value.least<C>() }
+}
+impl<A: Value, B: Value, C: Value, D: Value> Value for (A, B, C, D) {
+    fn zero() -> (A, B, C, D) { (Value.zero(), Value.zero(), Value.zero(), Value.zero()) }
+    fn put(x: (A, B, C, D), mut out: std.bytes.Bytes) fails { record.Invalid } {
+        Value.put(x.0, mut out)?
+        Value.put(x.1, mut out)?
+        Value.put(x.2, mut out)?
+        Value.put(x.3, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> (A, B, C, D) fails { record.Invalid } {
+        let a: A = Value.take(bytes, mut at)?
+        let b: B = Value.take(bytes, mut at)?
+        let c: C = Value.take(bytes, mut at)?
+        let d: D = Value.take(bytes, mut at)?
+        (a, b, c, d)
+    }
+    fn least() -> u64 { Value.least<A>() + Value.least<B>() + Value.least<C>() + Value.least<D>() }
+}
+impl<T: Value, E: Value> Value for Result<T, E> {
+    fn zero() -> Result<T, E> { .Ok(Value.zero()) }
+    fn put(x: Result<T, E>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .Ok(own) => { out.push_byte(0); Value.put(own, mut out)? }
+            .Err(own) => { out.push_byte(1); Value.put(own, mut out)? }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> Result<T, E> fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Ok(Value.take(bytes, mut at)?)
+            1 => .Err(Value.take(bytes, mut at)?)
+            _ => fail record.Invalid { why: "a result that is neither" }
+        }
+    }
+    fn least() -> u64 { 1 + std.num.min(Value.least<T>(), Value.least<E>()) }
+}
+/// In the order in which the entries came, so that whoever goes on with it goes on in the same one.
+impl<K: Value + std.Eq + std.Hash, V: Value> Value for Map<K, V> {
+    fn zero() -> Map<K, V> { Map.new() }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: Map<K, V>) -> bool { x.is_empty() }
+    fn put(x: Map<K, V>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_count(mut out, x.len())?
+        let refused: Option<record.Invalid> = .None
+        x.for_each { key, value =>
+            if refused is .None {
+                if (try Value.put(key, mut out)) is .Err(why) { refused = .Some(why) }
+                if (try Value.put(value, mut out)) is .Err(why) { refused = .Some(why) }
+            }
+        }
+        if refused is .Some(why) { fail why }
+    }
+    fn take(bytes: [u8], mut at: u64) -> Map<K, V> fails { record.Invalid } {
+        let count = record.codec.take_count(bytes, mut at, Value.least<K>() + Value.least<V>())?
+        let out: Map<K, V> = Map.with_capacity(count)
+        for _ in 0..count {
+            let key: K = Value.take(bytes, mut at)?
+            let value: V = Value.take(bytes, mut at)?
+            out.insert(key, value)
+        }
+        if out.len() != count { fail record.Invalid { why: "a table has a key twice" } }
+        out
+    }
+}
+impl<K: Value + std.Ord, V: Value> Value for std.BTreeMap<K, V> {
+    fn zero() -> std.BTreeMap<K, V> { std.BTreeMap.new() }
+    fn has_zero() -> bool { true }
+    fn is_zero(x: std.BTreeMap<K, V>) -> bool { x.len() == 0 }
+    fn put(x: std.BTreeMap<K, V>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_count(mut out, x.len())?
+        let refused: Option<record.Invalid> = .None
+        x.for_each { key, value =>
+            if refused is .None {
+                if (try Value.put(key, mut out)) is .Err(why) { refused = .Some(why) }
+                if (try Value.put(value, mut out)) is .Err(why) { refused = .Some(why) }
+            }
+        }
+        if refused is .Some(why) { fail why }
+    }
+    fn take(bytes: [u8], mut at: u64) -> std.BTreeMap<K, V> fails { record.Invalid } {
+        let count = record.codec.take_count(bytes, mut at, Value.least<K>() + Value.least<V>())?
+        let out: std.BTreeMap<K, V> = std.BTreeMap.new()
+        for _ in 0..count {
+            let key: K = Value.take(bytes, mut at)?
+            let value: V = Value.take(bytes, mut at)?
+            out.insert(key, value)
+        }
+        if out.len() != count { fail record.Invalid { why: "a table has a key twice" } }
+        out
+    }
+}
+impl Value for record.file.Key {
+    fn zero() -> record.file.Key { record.file.Key { high: 0, low: 0 } }
+    fn put(x: record.file.Key, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        Value.put(x.high, mut out)?
+        Value.put(x.low, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> record.file.Key fails { record.Invalid } {
+        let high: u64 = Value.take(bytes, mut at)?
+        let low: u64 = Value.take(bytes, mut at)?
+        record.file.Key { high, low }
+    }
+}
+impl Value for game.number.Wide {
+    fn zero() -> game.number.Wide { game.number.Wide.ZERO }
+    fn put(x: game.number.Wide, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        let (high, low) = x.halves()
+        Value.put(high, mut out)?
+        Value.put(low, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.number.Wide fails { record.Invalid } {
+        let high: i64 = Value.take(bytes, mut at)?
+        let low: u64 = Value.take(bytes, mut at)?
+        game.number.Wide.of_halves(high, low)
+    }
+}
+impl Value for game.model.leader_career.ServiceStart {
+    fn zero() -> game.model.leader_career.ServiceStart { .Since { hour: 0 } }
+    fn put(x: game.model.leader_career.ServiceStart, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .Since { hour } => { out.push_byte(0); Value.put(hour, mut out)? }
+            .Before { hour } => { out.push_byte(1); Value.put(hour, mut out)? }
+            .Unknown { reason } => { out.push_byte(2); Value.put(reason, mut out)? }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.model.leader_career.ServiceStart fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Since { hour: Value.take(bytes, mut at)? }
+            1 => .Before { hour: Value.take(bytes, mut at)? }
+            2 => .Unknown { reason: Value.take(bytes, mut at)? }
+            _ => fail record.Invalid { why: "a beginning of service that is none" }
+        }
+    }
+}

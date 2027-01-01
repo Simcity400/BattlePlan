@@ -211,7 +211,7 @@ fn observed_since(tables: facts.kit.Tables) -> Option<i32> {
 
 /// What a country spent on designs of one kind for one purpose, as the tables have it at an hour. `why`: why nobody knows, the reason of the
 /// first design that lacks it, or an empty text.
-@derive(Eq)
+@derive(Eq, record.rows.Value)
 struct SpentGroup { kind: u8, purpose: u8, units: game.number.Wide, why: str, variant: u64 = 0 }
 /// By kind and purpose. `kinds`: what the kinds of designs were found to be, for hours in which nobody can tell them.
 fn spent_groups(tables: facts.kit.Tables, country: u32, mut kinds: Map<u64, u8>) -> Vec<SpentGroup> {

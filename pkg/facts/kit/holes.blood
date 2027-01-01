@@ -2,12 +2,13 @@
 namespace facts.kit
 
 /// Why an hour is not counted. Reasons are told in this order.
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "a cause of a hole differs")
 pub enum Hole { Paused, Load, NotRecorded, InPart }
 
 /// Where a run goes on from its parent: the last hour of the parent, the first of the run, and the hour of the parent whose
 /// totals are taken over.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 pub struct Seam { pub last: i32, pub first: i32, pub handed: i32 }
 priv fn Seam.same_hour(seam: Seam) -> bool { seam.first == seam.last }
 /// Whether the run read the parent's last hour again, so that nothing lies between them but a pause.
@@ -21,9 +22,10 @@ pub fn Seam.unseen(seam: Seam, what: str) -> str {
 /// Whether whole hours lie between them.
 pub fn Seam.missed(seam: Seam) -> bool { seam.first > seam.last.saturating_add(1) }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 priv struct HoleRun { start: i32, hours: u32, cause: Hole }
 
+@derive(record.rows.Value)
 pub struct Uncounted { priv runs: Vec<HoleRun>, priv seam: Option<Seam> }
 pub fn Uncounted.nothing() -> Uncounted { Uncounted { runs: [], seam: .None } }
 
