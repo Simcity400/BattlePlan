@@ -1,0 +1,35 @@
+namespace map.windows.regions
+
+test "a holder changes what each fort does to an attack, how well anti-air protects, and how much fuel has room" {
+    assert fort_penalty(-15_000, 0) == -15_000 && fort_penalty(-15_000, 20_000) == -18_000
+    // Five levels by themselves, then with what technologies add, and where industry is spared more.
+    assert air_protection(0, -12_000, -1_000, 0) == (0, 0) && air_protection(5, -12_000, 0, 0) == (-60_000, -60_000)
+    assert air_protection(5, -12_000, -2_000, -10_000) == (-70_000, -70_000) && air_protection(1, -12_000, 0, -30_000) == (-30_000, -12_000)
+    // Three levels of 1.5 thousand and one of a hundred, with 45 percent less.
+    assert fuel_room(3, 150_000, -45_000) == 247_500 && fuel_room(1, 10_000_000, -45_000) == 5_500_000
+}
+
+test "a state without anti-air tells what its country spares, and an older recording leaves only that line out" {
+    let recorded: record.rows.Recorded<Option<[Option<i64>; 4]>> = .Value(.Some([.Some(-2_000), .Some(-30_000), .None, .None]))
+    assert air_defence_of(recorded, 0, -12_000)? == (-30_000, 0, 0) && air_defence_of(recorded, 1, -12_000)? == (-30_000, -14_000, -12_000)
+    assert air_defence_of(.Value(.Some([.None; 4])), 0, -12_000)? == (0, 0, 0)
+    assert (try air_defence_of(.NotRecorded, 0, -12_000)).is_err() && (try air_defence_of(.Value(.None), 0, -12_000)).is_err()
+    let old = BuildingText { title: "Guns 0", limit: "Needs Sets", about: "Shoots.", allied: "\nAlso for allies.", ..BuildingText.default() }
+    assert old.told() == Told { main: "Guns 0\nNeeds Sets", later: "Shoots.\n\nAlso for allies." }
+    assert BuildingText { unseen: "Industry: -30%", ..old.clone() }.told() == Told { main: "Guns 0\nNeeds Sets\nIndustry: -30%", later: old.told().later }
+}
+
+priv fn building(name: str, anti_air: bool, air_defence: i32) -> content.names.buildings.BuildingType { content.names.buildings.BuildingType { name: name.clone(), anti_air, air_defence, ..content.names.buildings.BuildingType.default() } }
+priv fn in_doubt(name: str) fails { content.Refused } { if name == "rockets" { fail map.cards.refused("another file") } }
+test "every kind of anti-air in a state counts, and one whose declaration is in doubt refuses the sum" {
+    let kinds = content.names.buildings.Buildings.default()
+    kinds.types.insert("guns", building("guns", true, 1))
+    kinds.types.insert("rockets", building("rockets", true, 2))
+    kinds.types.insert("mine", building("mine", false, 9))
+    assert air_defence_levels([("guns", 3), ("rockets", 1), ("mine", 4)], kinds, { _ => () })? == 5
+    assert (try air_defence_levels([("guns", 3), ("rockets", 1)], kinds, { name => in_doubt(name)? })).is_err()
+    kinds.types.insert("rockets", building("rockets", false, 0))
+    assert (try air_defence_levels([("guns", 3), ("rockets", 1)], kinds, { name => in_doubt(name)? })).is_err()
+    // A kind of which nothing stands decides nothing.
+    assert air_defence_levels([("guns", 3), ("rockets", 0)], kinds, { name => in_doubt(name)? })? == 3 && (try air_defence_levels([("lost", 1)], kinds, { _ => () })).is_err()
+}

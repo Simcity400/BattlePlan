@@ -144,6 +144,7 @@ priv fn inputs_of(row: engine.world.StateBuildingInputsRow) -> record.tables.dom
                 } else { .None }
             })
         } else { .None })
+        fuel_sources: .Value(if row.fuel_sources is .Some(own) { .Some(record.tables.domains.economy.HolderTree { state: own.state, nodes: own.nodes.clone() }) } else { .None })
         resource_sources: .Value(if row.resource_sources is .Some(trees) {
             .Some(record.tables.domains.economy.StateResourceTrees {
                 global_factor: trees.global_factor.clone()

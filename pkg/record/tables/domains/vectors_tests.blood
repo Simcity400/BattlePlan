@@ -124,10 +124,13 @@ test "every table has the columns and bytes of the Rust app" {
                 }
             }
             .MarketContractTerms => check_prefix<record.tables.domains.economy.MarketContractTermsRow>(file, mut at, ["delivered"])?
-            .StateBuildingInputs => check_prefix<record.tables.domains.economy.StateBuildingInputRow>(file, mut at, ["energy_sources", "slot_sources", "slot_category", "resource_sources", "population_sources"])?
+            .StateBuildingInputs => check_prefix<record.tables.domains.economy.StateBuildingInputRow>(file, mut at, ["energy_sources", "slot_sources", "slot_category", "resource_sources", "population_sources", "fuel_sources"])?
             .NuclearStrikes => check_prefix<record.tables.domains.events.NuclearStrikeRow>(file, mut at, ["impact_order"])?
             .MapEvents => check_prefix<record.tables.domains.events.MapEventsRow>(file, mut at, ["bombardment_order"])?
-            .IntelligenceAgencies => check_prefix<record.tables.domains.intelligence.IntelligenceAgencyRow>(file, mut at, ["completed_operations"])?
+            .IntelligenceAgencies => check_prefix<record.tables.domains.intelligence.IntelligenceAgencyRow>(file, mut at, ["completed_operations", "emblem"])?
+            .CountryCounterInputs => check_prefix<record.tables.domains.presentation.CountryCounterInputRow>(file, mut at, ["building_modifiers"])?
+            .ProductionLineModifiers => check_prefix<record.tables.domains.economy.ProductionLineModifiersRow>(file, mut at, ["ship_names"])?
+            .StateResistance => check_prefix<record.tables.domains.politics.StateResistanceRow>(file, mut at, ["activity"])?
             .LandCombatSides => {
                 let sides = check_hours<record.tables.domains.land.LandCombatSideRow>(file, mut at, ["engaged"])?
                 for prior in sides {

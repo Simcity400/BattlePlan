@@ -9,6 +9,7 @@ pub struct ProductionModifiersBuffers {
     pub countries: Vec<ProductionModifiersCountry> = []
     pub lines: Vec<ProductionModifiersLine> = []
     pub efficiencies: Vec<i64> = []
+    pub names: Vec<ShipNameTaken> = []
     /// The modifiers of each country that `AttritionModifierBreakdown.capture` is to take apart.
     pub requests: Vec<AttritionModifierBreakdownRequest> = []
 }
@@ -31,6 +32,14 @@ pub struct ProductionModifiersContext {
 @derive(Copy, Eq)
 pub struct ProductionModifiersCountry { pub country: u32, pub accumulator: u64, pub power_raw: i64, pub slot: u32 }
 
+/// A name out of a list that a ship in production has already: its number there, and the design whose list it is, if that isn't the line's own.
+@derive(Copy, Eq)
+pub struct ShipNameTaken { pub order: i32, pub is_ordered: bool, pub design: Option<u64> }
+
+/// The names of the ships that a naval line builds.
+priv const SHIP_NAMES: engine.memory.Field<engine.parts.NavalProductionLine, engine.memory.List> = engine.memory.Field { offset: 0xf8 }
+priv const SHIP_NAME_STRIDE: u64 = 0xb0
+
 /// `efficiencies` says where the factories of the line begin among all efficiencies and how many they are.
 @derive(Copy, Eq)
 pub struct ProductionModifiersLine {
@@ -50,6 +59,8 @@ pub struct ProductionModifiersLine {
     pub naval_output: bool
     pub bonuses: [i64; 7]
     pub efficiencies: [u64; 2]
+    /// The same for the names of its ships. None: they couldn't be read.
+    pub names: Option<[u64; 2]>
 }
 
 priv const BONUS_COUNT: u64 = 7
@@ -202,12 +213,12 @@ priv fn country_inputs(country: engine.memory.Country, slot: u32, status: engine
 }
 priv fn push_lines(country: engine.memory.Country, status: engine.memory.Object<engine.equipment.ProductionStatus>, roster: engine.memory.List, context: ProductionModifiersContext, mut out: ProductionModifiersBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
     for ordinal in 0..roster.count {
-        let line = read_output_line(live_at(roster, ordinal, "production modifier line pointer unreadable or null")?, country.id, status.address, context, mut out.efficiencies)?
+        let line = read_output_line(live_at(roster, ordinal, "production modifier line pointer unreadable or null")?, country.id, status.address, context, mut out.efficiencies, mut out.names)?
         out.lines.push(line)
     }
 }
 
-priv fn read_output_line(pointer: u64, country: u32, status: u64, context: ProductionModifiersContext, mut efficiencies: Vec<i64>) -> ProductionModifiersLine needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_output_line(pointer: u64, country: u32, status: u64, context: ProductionModifiersContext, mut efficiencies: Vec<i64>, mut names: Vec<ShipNameTaken>) -> ProductionModifiersLine needs { engine.memory.Game } fails { engine.memory.Refused } {
     let head: [u8; 16] = [0; 16]
     fill(pointer, mut head, MODIFIER_LOST)?
     let table = std.bytes.load_u64_le(head, 0)
@@ -234,6 +245,12 @@ priv fn read_output_line(pointer: u64, country: u32, status: u64, context: Produ
     let refits = exe.sites.which(need(engine.memory.read<u64>(plus(table, IS_REFIT_METHOD, MODIFIER_OVERFLOW)?), MODIFIER_LOST)?, [ANSWERS_YES, ANSWERS_NO])
     if refits.is_none() { return refuse("unreached production refit virtual implementation")? }
     let output = the<OutputLine>(pointer)
+    let first_name = names.len()
+    let is_named = true
+    if kind == game.values.native.production_line.KIND_NAVAL {
+        is_named = (try push_names(pointer, variant_at, mut names)).is_ok()
+        if !is_named { names.truncate(first_name) }
+    }
     ProductionModifiersLine {
         handle
         country
@@ -251,6 +268,23 @@ priv fn read_output_line(pointer: u64, country: u32, status: u64, context: Produ
         naval_output
         bonuses
         efficiencies: [first_efficiency, factories.count.to_u64()]
+        names: if is_named { .Some([first_name, names.len() - first_name]) } else { .None }
+    }
+}
+/// The names out of lists. One that the player typed or that no list gives leaves its number free. Only the bytes that decide are read: whoever keeps them compares them in every hour.
+priv fn push_names(line: u64, variant: u64, mut names: Vec<ShipNameTaken>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = need(the<engine.parts.NavalProductionLine>(line).list(SHIP_NAMES, SHIP_NAME_STRIDE), "names of a naval line unreadable or invalid")?
+    for index in 0..roster.count {
+        let member = need(roster.element(index, SHIP_NAME_STRIDE), "name of a ship in production lies nowhere")?
+        let own = the<engine.army.NameGroupMember>(member)
+        if take(own, engine.army.NameGroupMember.TYPE, OPERAND)? != 1 { continue }
+        // The order, the name that was typed with its length, and the flags lie side by side.
+        let tail: [u8; 42] = [0; 42]
+        fill(plus(member, engine.army.NameGroupMember.ORDER.offset, MODIFIER_OVERFLOW)?, mut tail, "name of a ship in production unreadable")?
+        if std.bytes.load_u64_le(tail, engine.army.NameGroupMember.OVERRIDE_NAME_LENGTH.offset - engine.army.NameGroupMember.ORDER.offset) != 0 { continue }
+        let numbered_by = need(engine.memory.read<u64>(plus(member, engine.army.NameGroupMember.DESIGN, MODIFIER_OVERFLOW)?), "name of a ship in production unreadable")?
+        let design: Option<u64> = if numbered_by == 0 || numbered_by == variant { .None } else { .Some(engine.equipment.EquipmentVariantIdentity.identity(numbered_by)?) }
+        names.push(ShipNameTaken { order: std.bytes.load_i32_le(tail, 0), is_ordered: tail[engine.army.NameGroupMember.FLAG_A.offset - engine.army.NameGroupMember.ORDER.offset] != 0, design })
     }
 }
 

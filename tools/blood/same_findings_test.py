@@ -59,6 +59,13 @@ class SameFindings(unittest.TestCase):
         self.assertEqual(changed_steps(now, {**now, points: b"/// Another record.\n\n" + now[points], land: now[land] + b"fn nobody() {}\n"}), [])
         self.assertEqual(changed_steps(now, {**with_other(points, b"points.keys.push(key)", b"points.keys.push(key + 1)"), STEPS: now[STEPS].replace(b"STEPS_VERSION: u32 = %d" % steps, b"STEPS_VERSION: u32 = %d" % (steps + 1))}), [])
 
+    def test_only_columns_at_the_end_of_a_table_change_no_series(self):
+        table = lambda columns, number=7: f'pub const PEOPLE: Table = Table {{ id: {number}, name: "People", columns: "{columns}" }}'
+        was = table("born:n name:b")
+        self.assertTrue(same_findings.only_longer(was, table("born:n name:b home:l")))
+        for other in (table("born:n"), table("home:l born:n name:b"), table("born:n names:b"), table("born:o name:b home:l"), table("born:n name:b home:l", 8), was, "pub const PEOPLE: u32 = 7"):
+            self.assertFalse(same_findings.only_longer(was, other), other)
+
     def test_the_verified_retry_only_accepts_the_exact_forward_change(self):
         from unittest.mock import patch
 

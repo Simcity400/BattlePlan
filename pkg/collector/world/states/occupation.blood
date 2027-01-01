@@ -77,19 +77,20 @@ fn read_trees_part(job: u64) -> u32 {
 }
 priv fn read_trees(roots: [Root]) -> Vec<Trees> needs { engine.memory.Game } {
     let all: Vec<Trees> = []
-    let (definitions, room): (engine.world.DefinitionMemo, Vec<u8>) = (engine.world.DefinitionMemo.try_with_capacity(2 * game.values.native.resistance.HOVER_KEYS.len()), [])
+    let (definitions, room): (engine.world.DefinitionMemo, Vec<u8>) = (engine.world.DefinitionMemo.try_with_capacity(2 * (game.values.native.resistance.HOVER_KEYS.len() + game.values.native.resistance.ACTIVITY_KEYS.len())), [])
     for root in roots { all.push(trees_of(root, definitions, mut room)) }
     all
 }
 priv fn key_for(pair: (u32, u32), is_occupied: bool) -> u32 { if is_occupied { pair.1 } else { pair.0 } }
-/// The hover text prints no tree for this one.
-priv fn has_tree(key: u32, total: i64) -> bool { total != 0 && key != game.values.native.resistance.NO_COMPLIANCE_GAIN }
+/// The hover text prints no tree for these.
+priv fn has_tree(key: u32, total: i64) -> bool { total != 0 && key != game.values.native.resistance.NO_COMPLIANCE_GAIN && !game.values.native.resistance.ACTIVITY_KEYS.any({ own => own == key }) }
 fn trees_of(root: Root, definitions: engine.world.DefinitionMemo, mut room: Vec<u8>) -> Trees needs { engine.memory.Game } {
     let keys: Vec<u32> = []
     for pair in game.values.native.resistance.HOVER_KEYS {
         let key = key_for(pair, root.is_occupied)
         if key != 0 { keys.push(key) }
     }
+    if !root.is_occupied { for key in game.values.native.resistance.ACTIVITY_KEYS { keys.push(key) } }
     // All keys out of one copy of the list. Without a list each comes to nothing.
     let totals: Vec<Result<i64, engine.memory.Refused>> = Vec.filled(keys.len(), .Ok(0i64))
     if root.address != 0 {
@@ -383,7 +384,20 @@ priv fn Occupations.row_of(held: Occupations, one: Inputs) -> record.tables.doma
         }))
         modifier_sources: .Value(held.sources_of(one))
         map: .Value(one.map.markers.clone())
+        activity: .Value(held.activity_of(one))
     }
+}
+priv fn Occupations.activity_of(held: Occupations, one: Inputs) -> Option<record.tables.base.OccupationActivity> {
+    if !has_sources(one) { return .None }
+    let running = [record.tables.base.OccupationRunning { key: own.key.clone(), amount: own.amount } for own in one.hover.running?]
+    let sums: [i64; 2] = [0; 2]
+    for i in 0u64..2 {
+        for source in 0u64..3 {
+            let own = held.source_of(0, source.to_u8(), game.values.native.resistance.ACTIVITY_KEYS[i], Root { address: one.hover.sources[source], is_occupied: false })
+            sums[i] = sums[i].wrapping_add(own.total?)
+        }
+    }
+    .Some(record.tables.base.OccupationActivity { chance: sums[0], penetration: sums[1], running: move running })
 }
 priv fn effects_of(entries: [(u32, i64)]) -> Vec<record.tables.base.OccupationEffect> { [record.tables.base.OccupationEffect { key: entry.0, value: entry.1 } for entry in entries] }
 /// One for each line of the hover text and each of the four places that a modifier may come from.

@@ -164,6 +164,17 @@ priv const ADDED_NAME: engine.memory.Field<Added, engine.memory.Text> = engine.m
 priv const EXILE_HOST: engine.memory.Field<engine.parts.DiplomacyStatus, i32> = engine.memory.Field { offset: 0x1f0 }
 priv const LEGITIMACY: engine.memory.Field<engine.parts.DiplomacyStatus, i64> = engine.memory.Field { offset: 0x1f8 }
 
+/// What the resistance is doing now, by the key of its definition, and how often at once.
+@derive(Eq)
+pub struct ResistanceRunning { pub key: Vec<u8>, pub amount: i32 }
+@derive(Copy)
+priv struct Running {}
+priv const RESISTANCE_RUNNING: engine.memory.Field<Resistance, engine.memory.List> = engine.memory.Field { offset: 0x240 }
+priv const RUNNING_STRIDE: u64 = 0x28
+priv const RUNNING_DEFINITION: engine.memory.Field<Running, u64> = engine.memory.Field { offset: 0x08 }
+priv const RUNNING_AMOUNT: engine.memory.Field<Running, i32> = engine.memory.Field { offset: 0x1c }
+priv const RUNNING_KEY: u64 = 0x08
+
 /// What the game's tooltip of a state's resistance is made of. `sources` are the lists of modifiers that count for it: those
 /// of the controlling country, of the state, of the relation between both countries, and of the occupied country.
 /// `receivers` are the objects whose changes change it: the state, both countries, the occupied one's diplomacy, the
@@ -183,6 +194,8 @@ pub struct ResistanceHoverInputs {
     pub receivers: [u64; 7]
     pub effects: [Vec<(u32, i64)>; 2]
     pub effect_extras: [game.values.occupation.EffectExtra; 2]
+    /// `.None`: it couldn't be read.
+    pub running: Option<Vec<ResistanceRunning>> = .None
 }
 
 @derive(Copy)
@@ -229,6 +242,7 @@ pub fn ResistanceHover.read_inputs(game_state: u64, source: engine.world.StateSo
         }
     }
     push_added(own, mut result.added)?
+    result.running = (try running_of(own, mut memo)).ok()
     let relation = hover_relation(diplomacy, row.country, countries)?
     let modifiers = engine.parts.Country.MODIFIER_ACCUMULATOR
     result.receivers = [source.pointer, controller.pointer, occupied.pointer, occupied_diplomacy.address, relation, state.address_of(engine.world.State.COUNTRY_MODIFIERS), host_diplomacy]
@@ -264,6 +278,19 @@ priv fn push_added(own: engine.memory.Object<Resistance>, mut rows: Vec<Resistan
         let occupied = hover(entry, ADDED_OCCUPIED)?
         rows.push(ResistanceAdded { value, controller, occupied, localisation: text_at(entry.address_of(ADDED_NAME))? })
     }
+}
+
+priv fn running_of(own: engine.memory.Object<Resistance>, mut memo: ResistanceMemo) -> Vec<ResistanceRunning> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(own.list(RESISTANCE_RUNNING, RUNNING_STRIDE), "running resistance activities unreadable")?
+    let all: Vec<ResistanceRunning> = []
+    for i in 0..list.count {
+        let entry = object<Running>(list.data + i.to_u64() * RUNNING_STRIDE)
+        let definition = hover(entry, RUNNING_DEFINITION)?
+        if !memo.names.contains(definition) { memo.names.insert(definition, text_at(definition.wrapping_add(RUNNING_KEY))?) }
+        let key = need(memo.names.get_view(definition), "running resistance activity without a name")?
+        all.push(ResistanceRunning { key: key.to_vec(), amount: hover(entry, RUNNING_AMOUNT)? })
+    }
+    all
 }
 
 /// The relation of the controlling country to the occupied one, 0 when they have none.

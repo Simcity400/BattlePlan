@@ -35,9 +35,9 @@ priv const OWN_READS: [record.derive.Reads; 30] = [
     record.derive.Reads { table: .ActiveIdeas, columns: "*" }
 ]
 /// Where a design can be found in use, once an edit of it could be saved, and the names of the ships.
-const USE_READS: [record.derive.Reads; 12] = [
+const USE_READS: [record.derive.Reads; 13] = [
     record.derive.Reads { table: .Stockpiles, columns: "*" }
-    record.derive.Reads { table: .ProductionLines, columns: "*" }
+    record.derive.Reads { table: .ProductionLines, columns: "*" }, record.derive.Reads { table: .ProductionLineModifiers, columns: "ship_names" }
     record.derive.Reads { table: .DivisionEquipment, columns: "country variant_handle amount_raw" }
     record.derive.Reads { table: .NewDivisionEquipment, columns: "country variant_handle amount_raw" }
     record.derive.Reads { table: .WingEquipment, columns: "*" }

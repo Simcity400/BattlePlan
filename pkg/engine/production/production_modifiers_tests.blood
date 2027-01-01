@@ -67,6 +67,32 @@ test "a country without production lines still has its power and its modifiers" 
     assert found.why == "" && found.rows.countries.len() == 2 && found.rows.lines.is_empty() && found.rows.requests.len() == 2 * keys
 }
 
+test "a naval line keeps the names that its ships have out of lists, and only those" {
+    let works = producing_world(true)
+    let line = line_of(1)
+    works.table(line, engine.parts.NavalProductionLine.VTABLE_RVA)
+    let (names, text) = (YARD + 0x2a00, YARD + 0x2e00)
+    works.list(line + SHIP_NAMES.offset, names, 4)
+    // Out of the list in order, one that the player typed, one that no list gives, and one of another design's list.
+    for (at, kind, order, typed, is_ordered) in [(0u64, 1i32, 4i32, 0u64, 1u8), (1, 1, 5, 6, 1), (2, 0, 6, 0, 0), (3, 1, 7, 0, 0)] {
+        let member = names + at * SHIP_NAME_STRIDE
+        works.i32(member + engine.army.NameGroupMember.TYPE.offset, kind)
+        works.i32(member + engine.army.NameGroupMember.ORDER.offset, order)
+        works.u64(member + engine.army.NameGroupMember.OVERRIDE_NAME.offset + 0x10, typed)
+        works.u8(member + engine.army.NameGroupMember.FLAG_A.offset, is_ordered)
+        works.u64(member + engine.army.NameGroupMember.DESIGN, LINE_DESIGN)
+    }
+    works.table(text, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    works.u64(text + 8, (12u64 << 32) | 70)
+    works.u64(names + 3 * SHIP_NAME_STRIDE + engine.army.NameGroupMember.DESIGN, text)
+    let found = whole_production(works)
+    assert found.why == "" && found.rows.lines[0].names == .Some([0, 0]) && found.rows.lines[1].names == .Some([0, 2])
+    assert found.rows.names == [ShipNameTaken { order: 4, is_ordered: true, design: .None }, ShipNameTaken { order: 7, is_ordered: false, design: .Some((12u64 << 32) | 70) }]
+    // Names that can't be read cost the names alone.
+    let torn = produced(works, [names + SHIP_NAME_STRIDE + engine.army.NameGroupMember.ORDER.offset], PLANTED, (1, std.u32.MAX), false)
+    assert torn.why == "" && torn.rows.lines.len() == 2 && torn.rows.lines[1].names is .None && torn.rows.names.is_empty()
+}
+
 test "each line has its organisation's first bonuses, its factories and its country" {
     // The ninth bonus is not looked at, because all seven are found before it.
     let found = produced(producing_world(true), [LINE_BONUSES + 8 * BONUS_STRIDE], PLANTED, (1, std.u32.MAX), false)

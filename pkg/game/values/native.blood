@@ -83,12 +83,16 @@ pub const COMPLIANCE_GROWTH: u32 = 485
 pub const OCCUPIED_COMPLIANCE_GROWTH: u32 = 486
 pub const COMPLIANCE_GAIN: u32 = 500
 pub const NO_COMPLIANCE_GAIN: u32 = 501
+/// What changes the chance that the resistance does something, and the one that it gets past the garrison. Only the holder, the state and their relation count.
+pub const ACTIVITY_KEYS: [u32; 2] = [game.values.modifier_keys.RESISTANCE_ACTIVITY_FACTOR, game.values.modifier_keys.RESISTANCE_GARRISON_PENETRATION_CHANCE]
 pub const HOVER_KEYS: [(u32, u32); 6] = [(TARGET, OCCUPIED_TARGET), (GROWTH, OCCUPIED_GROWTH), (DECAY, OCCUPIED_DECAY), (COMPLIANCE_GROWTH, OCCUPIED_COMPLIANCE_GROWTH), (COMPLIANCE_GAIN, 0), (NO_COMPLIANCE_GAIN, 0)]
 
 namespace game.values.native.country
 
 pub const AIR_MODIFIER_KEYS: [u32; 10] = [game.values.modifier_keys.AIR_INTERCEPT_DETECTION, game.values.modifier_keys.AIR_SUPERIORITY_DETECTION, game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR, game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR, game.values.modifier_keys.AIR_VOLUNTEER_CAPACITY, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_NIGHT_PENALTY, game.values.modifier_keys.AIR_NIGHT_PENALTY, game.values.modifier_keys.AIR_WEATHER_PENALTY, game.values.modifier_keys.AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR, game.values.modifier_keys.AIR_FUEL_CONSUMPTION_FACTOR]
 pub const AIR_COMBAT_MODIFIER_KEYS: [u32; 7] = [game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY, game.values.modifier_keys.AIR_INTERCEPT_EFFICIENCY, game.values.modifier_keys.AIR_CAS_EFFICIENCY, game.values.modifier_keys.AIR_NAV_EFFICIENCY, game.values.modifier_keys.AIR_ATTACK_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR]
+/// What a country adds to its buildings: what each level of anti-air takes off bombing and how much industry suffers from it at most, what coastal forts take off an attack, and how much fuel the country holds.
+pub const BUILDING_MODIFIER_KEYS: [u32; 4] = [game.values.modifier_keys.TECH_AIR_DAMAGE_FACTOR, game.values.modifier_keys.INDUSTRY_AIR_DAMAGE_FACTOR, game.values.modifier_keys.COASTAL_BUNKER_EFFECTIVENESS_FACTOR, game.values.modifier_keys.MAX_FUEL_FACTOR]
 pub const RECRUITMENT_MODIFIER_KEYS: [u32; 4] = [game.values.modifier_keys.MOBILIZATION_SPEED, game.values.modifier_keys.CONSCRIPTION, game.values.modifier_keys.CONSCRIPTION_FACTOR, game.values.modifier_keys.NON_CORE_MANPOWER]
 
 namespace game.values.native.naval_missions

@@ -396,6 +396,8 @@ test "each state has the modifiers of its owner and of its controller" {
         row.slot_sources = .None
         row.slot_category = .None
         row.population_sources = .None
+        assert row.fuel_sources is .Some(fuel) && fuel.state == row.state && fuel.nodes.is_empty()
+        row.fuel_sources = .None
     }
     assert read.rows == [
         StateBuildingInputsRow { state: 0, owner: 1, controller: 1, extra_shared_slots: 2, owner_state: .Some([300_000, 50_000]), owner_country: .Some([200_000, 20_000]), controller_state: .Some([-20_000, 10_000, 1_000]), controller_country: .Some(-10_000), energy_factor: .Some(7_500) }
@@ -408,6 +410,7 @@ test "a controller has one national population tree even across several state ro
     let rows = inputs_of(made, input_keys()).rows
     assert rows[0].population_sources is .Some(first) && first.national.is_some()
     assert rows[1].population_sources is .Some(second) && second.national.is_none() && second.national_state == rows[0].state
+    assert rows[1].fuel_sources is .Some(shared) && shared.state == rows[0].state && shared.nodes.is_empty()
 }
 
 /// The same world with 40 states: 0 and 2 as they were, and copies of the second behind them, which the two countries control by turns.

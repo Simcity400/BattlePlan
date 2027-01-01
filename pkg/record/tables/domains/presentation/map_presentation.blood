@@ -282,6 +282,8 @@ pub struct CountryCounterInputRow {
     pub air_strategic_bomber_defence_factor: record.rows.Recorded<Option<i64>>
     pub air_combat_modifiers_known: record.rows.Recorded<bool>
     pub combat_width_factor: record.rows.Recorded<Option<i64>>
+    /// In the order of `game.values.native.country.BUILDING_MODIFIER_KEYS`.
+    @record.rows.Row(nested: true) pub building_modifiers: record.rows.Recorded<Option<[Option<i64>; 4]>>
 }
 
 @derive(Eq, Copy, record.rows.Value)

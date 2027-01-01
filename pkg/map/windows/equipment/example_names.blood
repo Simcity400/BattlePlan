@@ -8,6 +8,8 @@ pub struct NameClaims {
     priv uncertain: std.BTreeSet<(str, i32, bool)> = std.BTreeSet.new()
     /// Lists from which ships in production have names that the recording lacks.
     priv in_production: std.BTreeSet<str> = std.BTreeSet.new()
+    /// Why nobody knows what ships in production have taken at all.
+    priv unread_yard: Option<str> = .None
 }
 pub fn NameClaims.take(mut claims: NameClaims, key: [u8], order: i32, ordered: bool, hidden: bool = false) {
     if key.is_empty() { return }
@@ -18,11 +20,23 @@ pub fn NameClaims.take(mut claims: NameClaims, key: [u8], order: i32, ordered: b
 }
 /// A ship in production has a name from this list already, and nobody recorded which.
 fn NameClaims.in_yard(mut claims: NameClaims, key: [u8]) { let _ = claims.in_production.insert(std.text.ascii_lower_str(std.text.from_utf8_lossy(key))) }
+/// What the ships of one line have taken. `list`: that of the line's own design, which a name of another design's list doesn't need. `names` None: nobody recorded them.
+fn NameClaims.take_line<E>(mut claims: NameClaims, list: Option<Vec<u8>>, names: Option<view [record.tables.domains.economy.ShipNameTaken]>, list_of: (u64) -> Option<Vec<u8>> fails E) fails E {
+    let .Some(given) = names else {
+        if list is .Some(key) { claims.in_yard(key) }
+        return
+    }
+    for name in given {
+        if name.design is .Some(other) {
+            if list_of(other)? is .Some(key) { claims.take(key, name.order, name.is_ordered) }
+        } else if list is .Some(key) { claims.take(key, name.order, name.is_ordered) }
+    }
+}
 /// Why nobody knows whether this name is free. None: it is known.
 priv fn NameClaims.doubt(claims: NameClaims, groups: [str], number: i32, ordered: bool) -> Option<str> {
     if std.slice.any(groups, { key => claims.uncertain.contains((key.clone(), number, ordered)) }) { return .Some("The recording lacks the original name length of a division using this list.") }
     if std.slice.any(groups, { key => claims.in_production.contains(key) }) { return .Some("The recording lacks the names of ships in production that use this list.") }
-    .None
+    claims.unread_yard.clone()
 }
 priv fn NameClaims.write(claims: NameClaims, mut hover: map.windows.host.Hover, texts: content.texts.localisation.Localisation, name: str, groups: [str], number: i32, ordered: bool) {
     let used: view std.BTreeSet<(str, i32)> = if ordered { claims.ordered } else { claims.unordered }
@@ -75,12 +89,25 @@ fn Site.ship_names_in_use(site: Site) -> NameClaims fails { content.Refused } {
         let variant = naming.equipment ?? model_of(frame, ship.id)?
         if groups.of(frame, variant)? is .Some(key) { claims.take(key, naming.order, naming.ordered != 0) }
     }
+    // What ships in service have taken stands, whatever fails for those in production.
+    let yard = try claim_yard(frame, numbers, mut groups, mut claims)
+    if yard is .Err(refusal) { claims.unread_yard = .Some(refusal.why.clone()) }
+    claims
+}
+priv fn claim_yard(frame: record.derive.Frame, numbers: Vec<u32>, mut groups: ShipGroups, mut claims: NameClaims) fails { content.Refused } {
     let lines: Vec<record.tables.domains.economy.ProductionLineRow> = all_rows(frame)?
+    let given: Map<u64, Vec<record.tables.domains.economy.ShipNameTaken>> = Map.new()
+    // Without them only the lists of ships in production are in doubt: what ships in service have taken stands.
+    let named: Result<Vec<record.tables.domains.economy.ProductionLineModifiersRow>, content.Refused> = try all_rows(frame)
+    if named is .Ok(rows) { for line in rows { if line.ship_names is .Value(.Some(own)) { given.insert(line.line, own.clone()) } } }
     for line in lines {
         if !numbers.contains(line.country) { continue }
-        if groups.of(frame, line.variant)? is .Some(key) { claims.in_yard(key) }
+        let list = groups.of(frame, line.variant)?
+        match given.get_view(line.handle) {
+            .Some(own) => claims.take_line(list, .Some(own[..]), { design => groups.of(frame, design)? })?
+            .None => claims.take_line(list, .None, { design => groups.of(frame, design)? })?
+        }
     }
-    claims
 }
 priv fn model_of(frame: record.derive.Frame, ship: u64) -> u64 fails { content.Refused } {
     let found: Option<record.tables.domains.presentation.ShipModelRow> = witnessed(frame, ship)?

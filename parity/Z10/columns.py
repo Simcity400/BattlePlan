@@ -16,7 +16,7 @@ OUT, NAMES = PKG / "facts" / "kit" / "table_columns.blood", PKG / "record" / "ta
 
 
 ADDED = {
-    "IntelligenceAgencies": [("completed_operations", "OptionalI64")],
+    "IntelligenceAgencies": [("completed_operations", "OptionalI64"), ("emblem", "Opaque")],
     "CountryTemplateState": [("garrison_fallback", "OptionalU64")],
     "IndustrialOrganisationHistory": [("traversal_ordinal", "U32")],
     "MarketContractTerms": [("delivered", "Opaque")],
@@ -25,7 +25,10 @@ ADDED = {
     "RailwayGunCounterInputs": [("range_index", "OptionalI64")],
     "IndustrialOrganisationPolicies": [("size_cost_modifier_raw", "OptionalI64"), ("funds_gain_modifier_raw", "OptionalI64"), ("cooldown_modifier_raw", "OptionalI64")],
     "LandCombatSides": [("engaged", "Opaque")],
-    "StateBuildingInputs": [("energy_sources", "Opaque"), ("slot_sources", "Opaque"), ("slot_category", "Opaque"), ("resource_sources", "Opaque"), ("population_sources", "Opaque")],
+    "StateBuildingInputs": [("energy_sources", "Opaque"), ("slot_sources", "Opaque"), ("slot_category", "Opaque"), ("resource_sources", "Opaque"), ("population_sources", "Opaque"), ("fuel_sources", "Opaque")],
+    "CountryCounterInputs": [("building_modifiers", "Opaque")],
+    "ProductionLineModifiers": [("ship_names", "Opaque")],
+    "StateResistance": [("activity", "Opaque")],
     "Raids": [("risk", "OptionalI32"), ("auto_launch", "OptionalU32"), ("launch_threshold", "OptionalI32")],
     "NuclearStrikes": [("impact_order", "U64")],
     "MapEvents": [("bombardment_order", "Opaque")],

@@ -220,7 +220,7 @@ test "a country that changes its slot is still there, and one that leaves is gon
 priv fn blank_counts(country: u32) -> engine.country.CounterInputsRow {
     engine.country.CounterInputsRow {
         country, pride_of_the_fleet: 0, owned_state_count: 0, controlled_state_count: 0, first_division: 0, state_rosters: .None, leader_rosters: .None, sent_expeditionaries: .None, roster_reason: .None, neighbors: .None
-        mio_policies: .None, neighbor_reason: .None, policy_reason: .None, attack_modifiers: .None, movement_modifiers: .None, recruitment_modifiers: .None, air_modifiers: .None, air_combat_modifiers: .None
+        mio_policies: .None, neighbor_reason: .None, policy_reason: .None, attack_modifiers: .None, movement_modifiers: .None, recruitment_modifiers: .None, building_modifiers: .None, air_modifiers: .None, air_combat_modifiers: .None
         mines_effect_reduction: .None, naval_detection: .None
     }
 }

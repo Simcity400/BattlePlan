@@ -24,6 +24,7 @@ pub struct CounterInputsRow {
     pub attack_modifiers: Option<[Option<i64>; 2]>
     pub movement_modifiers: Option<[Option<i64>; 10]>
     pub recruitment_modifiers: Option<[Option<i64>; 4]>
+    pub building_modifiers: Option<[Option<i64>; 4]>
     pub air_modifiers: Option<[Option<i64>; 10]>
     pub air_combat_modifiers: Option<[Option<i64>; 7]>
     pub mines_effect_reduction: Option<Option<i64>>
@@ -45,7 +46,7 @@ priv const MOVEMENT_KEYS: [u32; 10] = [
     game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR
     game.values.modifier_keys.ARMY_RETREAT_SPEED_FACTOR
 ]
-priv const KEY_COUNT: u64 = 35
+priv const KEY_COUNT: u64 = 39
 
 /// Every key of a row, in rising order: the game's list is read once from front to back.
 priv fn counter_keys() -> Vec<u32> {
@@ -53,6 +54,7 @@ priv fn counter_keys() -> Vec<u32> {
     for key in ATTACK_KEYS { keys.push(key) }
     for key in MOVEMENT_KEYS { keys.push(key) }
     for key in game.values.native.country.RECRUITMENT_MODIFIER_KEYS { keys.push(key) }
+    for key in game.values.native.country.BUILDING_MODIFIER_KEYS { keys.push(key) }
     for key in game.values.native.country.AIR_MODIFIER_KEYS { keys.push(key) }
     for key in game.values.native.country.AIR_COMBAT_MODIFIER_KEYS { keys.push(key) }
     keys.sort()
@@ -118,7 +120,8 @@ priv fn read_counters(country: engine.memory.Country, table: u64, keys: Vec<u32>
         mio_policies: policies.ok()
         attack_modifiers: if has_modifiers { .Some([modifiers.of(ATTACK_KEYS[0]), modifiers.of(ATTACK_KEYS[1])]) } else { .None }
         movement_modifiers: if has_modifiers { .Some(ten_of(modifiers, MOVEMENT_KEYS)) } else { .None }
-        recruitment_modifiers: if has_modifiers { .Some(recruitment_of(modifiers)) } else { .None }
+        recruitment_modifiers: if has_modifiers { .Some(four_of(modifiers, game.values.native.country.RECRUITMENT_MODIFIER_KEYS)) } else { .None }
+        building_modifiers: if has_modifiers { .Some(four_of(modifiers, game.values.native.country.BUILDING_MODIFIER_KEYS)) } else { .None }
         air_modifiers: if has_modifiers { .Some(ten_of(modifiers, game.values.native.country.AIR_MODIFIER_KEYS)) } else { .None }
         air_combat_modifiers: if has_modifiers { .Some(air_combat_of(modifiers)) } else { .None }
         mines_effect_reduction: if has_modifiers { .Some(modifiers.of(game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION)) } else { .None }
@@ -130,9 +133,9 @@ priv fn ten_of(modifiers: CounterModifiers, keys: [u32; 10]) -> [Option<i64>; 10
     for i in 0u64..10 { values[i] = modifiers.of(keys[i]) }
     values
 }
-priv fn recruitment_of(modifiers: CounterModifiers) -> [Option<i64>; 4] {
+priv fn four_of(modifiers: CounterModifiers, keys: [u32; 4]) -> [Option<i64>; 4] {
     let values: [Option<i64>; 4] = [.None; 4]
-    for i in 0u64..4 { values[i] = modifiers.of(game.values.native.country.RECRUITMENT_MODIFIER_KEYS[i]) }
+    for i in 0u64..4 { values[i] = modifiers.of(keys[i]) }
     values
 }
 priv fn air_combat_of(modifiers: CounterModifiers) -> [Option<i64>; 7] {

@@ -197,7 +197,7 @@ pub struct RegionRoom {
 pub fn RegionRoom.new() -> RegionRoom { RegionRoom { temperatures: map.cards.Temperatures.new(), ways: map.counters.naval.SeaWays.new() } }
 
 /// The columns of the window of a state, besides those that names of countries, resources and temperatures need.
-priv const STATE_READS: [record.derive.Reads; 34] = [
+priv const STATE_READS: [record.derive.Reads; 35] = [
     record.derive.Reads { table: .Clock, columns: "seed" }, record.derive.Reads { table: .Countries, columns: "political_power_raw" }
     record.derive.Reads { table: .ResourceRights, columns: "holder" }
     record.derive.Reads { table: .Provinces, columns: "state owner controller victory_points" }, record.derive.Reads { table: .ProvinceNames, columns: "name" }
@@ -207,11 +207,11 @@ priv const STATE_READS: [record.derive.Reads; 34] = [
     record.derive.Reads { table: .BuildingConstruction, columns: "building_type target_state country amount queue_ordinal" }, record.derive.Reads { table: .TrainInventory, columns: "controller_access" }
     record.derive.Reads { table: .RailCooldowns, columns: "building_bound cooldown_ticks selection selection_hour" }, record.derive.Reads { table: .RailEdges, columns: "level" }
     record.derive.Reads { table: .RaidTargetStatuses, columns: "scope.building_type scope.building_location scope.building_flags scope.building_country detected" }
-    record.derive.Reads { table: .StateResistance, columns: "country level compliance active hover modifier_sources" }, record.derive.Reads { table: .StateOccupationLaws, columns: "name" }
-    record.derive.Reads { table: .OccupationSettings, columns: "default_law_present law group_laws fallback_law" }, record.derive.Reads { table: .StateGarrisons, columns: "garrison_required" }
+    record.derive.Reads { table: .StateResistance, columns: "country level compliance active hover modifier_sources activity" }, record.derive.Reads { table: .StateOccupationLaws, columns: "name" }
+    record.derive.Reads { table: .OccupationSettings, columns: "default_law_present law group_laws fallback_law" }, record.derive.Reads { table: .StateGarrisons, columns: "garrison_required" }, record.derive.Reads { table: .GarrisonStrengths, columns: "strength reason" }
     record.derive.Reads { table: .CountryTemplateState, columns: "garrisons" }, record.derive.Reads { table: .DivisionTemplateIcons, columns: "priority_unit_name custom_icon custom_icon_nato country display_name" }
     record.derive.Reads { table: .StateDynamicModifiers, columns: "token scope_country" }, record.derive.Reads { table: .StateCores, columns: "*" }
-    record.derive.Reads { table: .CountryCounterInputs, columns: "recruitment_modifiers owned_state_count controlled_state_count" }, record.derive.Reads { table: .CountryStabilityInputs, columns: "*" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "recruitment_modifiers owned_state_count controlled_state_count attack_modifiers building_modifiers" }, record.derive.Reads { table: .CountryStabilityInputs, columns: "*" }
     record.derive.Reads { table: .StateBaseResources, columns: "amount" }, record.derive.Reads { table: .StateResources, columns: "pool" }, record.derive.Reads { table: .StateResourceInputs, columns: "gate local_manpower local_noncore_manpower recruitment_add recruitment_factor" }
     record.derive.Reads { table: .WeatherProvinces, columns: "*" }, record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea" }
     record.derive.Reads { table: .Factions, columns: "name template_token" }, record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }

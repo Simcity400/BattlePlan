@@ -18,6 +18,8 @@ pub struct IntelligenceAgencyRow {
     pub unknown_f0: u32
     pub created: u8
     pub name: engine.country.RelationSubjectName
+    /// The name of its picture. `.None`: it couldn't be read, which costs nothing else.
+    pub emblem: Option<engine.country.RelationSubjectName>
     pub upgrade: AgencyUpgradeLevelsCurrent
 }
 
@@ -63,6 +65,7 @@ priv fn push_agencies(game_state: u64, mut output: Vec<IntelligenceAgencyRow>, m
         let active = need(agency.list(engine.parts.IntelligenceAgency.OPERATIVES, 8), "agency active roster unreadable or invalid")?
         let start = names.len()
         engine.memory.Literal.push_all([name], mut names)?
+        let emblem = (try push_emblem(agency.address_of(engine.parts.IntelligenceAgency.ICON), mut names)).ok()
         output.push(IntelligenceAgencyRow {
             country: found.country.id
             upgrade_progress_raw: agency.expect(engine.parts.IntelligenceAgency.UPGRADE_PROGRESS, AGENCY_FIELD)?
@@ -72,9 +75,18 @@ priv fn push_agencies(game_state: u64, mut output: Vec<IntelligenceAgencyRow>, m
             unknown_f0: agency.expect(engine.parts.IntelligenceAgency.UNKNOWN_F0, AGENCY_FIELD)?
             created: agency.expect(engine.parts.IntelligenceAgency.CREATED, AGENCY_FIELD)?
             name: engine.country.RelationSubjectName { start, len: name.length }
+            emblem
             upgrade
         })
     }
+}
+
+priv fn push_emblem(address: u64, mut names: Vec<u8>) -> engine.country.RelationSubjectName needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text = engine.memory.Literal.read(address)?
+    engine.memory.Literal.check([text])?
+    let start = names.len()
+    engine.memory.Literal.push_all([text], mut names)?
+    engine.country.RelationSubjectName { start, len: text.length }
 }
 
 /// An operative that a country has caught, by its handle.

@@ -139,6 +139,8 @@ pub struct IntelligenceAgencyRow {
     pub upgrade_factories_available: record.rows.Recorded<Option<i32>>
     pub upgrade_shared_slots: record.rows.Recorded<Option<i32>>
     pub completed_operations: record.rows.Recorded<Option<i64>>
+    /// The name of its picture. None: it couldn't be read.
+    @record.rows.Row(nested: true) pub emblem: record.rows.Recorded<Option<Vec<u8>>>
 }
 
 @derive(Eq, Copy, record.rows.Row)

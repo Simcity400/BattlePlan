@@ -72,6 +72,21 @@ test "the tooltip's inputs name the objects that change them and the lists that 
     assert row.effects[0].len() + row.effects[1].len() == 0
 }
 
+test "what the resistance does now comes by its name, and is missing alone when it can't be read" {
+    let made = resisting_state()
+    assert hovered(made)?.running == .Some([])
+    made.put_list(OWN + RESISTANCE_RUNNING.offset, 0x13200, 2)
+    for (at, definition, amount) in [(0u64, 0x13300u64, 2i32), (1, 0x13380, 1)] {
+        made.put_64(0x13200 + at * RUNNING_STRIDE + RUNNING_DEFINITION.offset, definition)
+        made.put_i32(0x13200 + at * RUNNING_STRIDE + RUNNING_AMOUNT.offset, amount)
+    }
+    made.put_text(0x13300 + RUNNING_KEY, b"sabotage")
+    made.put_text(0x13380 + RUNNING_KEY, b"strike")
+    assert hovered(made)?.running == .Some([ResistanceRunning { key: b"sabotage".to_vec(), amount: 2 }, ResistanceRunning { key: b"strike".to_vec(), amount: 1 }])
+    let torn = hovered(made.without(0x13200 + RUNNING_STRIDE + RUNNING_AMOUNT.offset, 4))?
+    assert torn.running is .None && torn.gain_ratio == 76_543
+}
+
 test "a state that does not resist keeps its inputs as long as its people hold to a country" {
     let made = resisting_state()
     made.put_8(OWN + RESISTANCE_ACTIVE.offset, 0)

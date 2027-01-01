@@ -398,7 +398,7 @@ priv fn agency_row(row: engine.intel.IntelligenceAgencyRow, names: [u8], complet
         unknown_f0: row.unknown_f0, name: text_of(names, row.name), created: row.created, upgrade_token: .Value(row.upgrade.upgrade_token), upgrade_branch_token: .Value(row.upgrade.branch_token)
         upgrade_level: .Value(row.upgrade.level), upgrade_identity_status: .Value(row.upgrade.identity_status), upgrade_time_modifier_raw: .Value(row.upgrade.time_modifier_raw)
         upgrade_factory_use_raw: .Value(row.upgrade.factory_use_raw), upgrade_factories_available: .Value(row.upgrade.factories_available), upgrade_shared_slots: .Value(row.upgrade.shared_slots)
-        completed_operations: .Value(completed)
+        completed_operations: .Value(completed), emblem: .Value(if row.emblem is .Some(at) { .Some(text_of(names, at)) } else { .None })
     }
 }
 priv fn buffer_row(row: engine.intel.AgencyOperationBuffersRow, entries: [engine.intel.AgencyOperationBuffersEntry]) -> record.tables.domains.intelligence.AgencyOperationBuffersRow {

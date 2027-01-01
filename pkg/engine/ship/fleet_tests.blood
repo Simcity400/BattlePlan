@@ -167,7 +167,7 @@ test "census: the design that numbers a ship is looked up again in every walk" {
     made.put_u64(SHIP_NAME, engine.army.NameGroupMember.VTABLE_RVA.at)
     made.put_text(SHIP_NAME + engine.army.NameGroupMember.CACHED_NAME.offset, "Hood")
     made.put_text(SHIP_NAME + engine.army.NameGroupMember.OVERRIDE_NAME.offset, "")
-    made.put_u64(SHIP_NAME + NAMING_EQUIPMENT, NUMBERED_BY)
+    made.put_u64(SHIP_NAME + engine.army.NameGroupMember.DESIGN, NUMBERED_BY)
     made.put_u64(NUMBERED_BY, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
     let naming = FleetShipNaming.new()
     // The game let go of the first design, and the second one came to lie at its address.

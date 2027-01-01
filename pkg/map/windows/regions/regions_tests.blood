@@ -24,7 +24,7 @@ test "a resource hover must explain this kind and these amounts, and the state c
 priv fn building_input() -> record.tables.domains.economy.StateBuildingInputRow {
     record.tables.domains.economy.StateBuildingInputRow {
         state: 1, owner: 3, controller: 4, extra_shared_slots: 1, local_building_slots: .Some(800_000), local_building_slots_factor: .Some(20_000), global_building_slots: .Some(200_000), global_building_slots_factor: .Some(5_000)
-        local_factories: .Some(0), local_factory_energy_consumption: .Some(0), local_factory_energy_consumption_per_infrastructure: .Some(10_000), factory_energy_consumption: .Some(0), factory_energy_factor: .Some(100_000), energy_sources: .NotRecorded, slot_sources: .NotRecorded, slot_category: .NotRecorded, resource_sources: .NotRecorded, population_sources: .NotRecorded
+        local_factories: .Some(0), local_factory_energy_consumption: .Some(0), local_factory_energy_consumption_per_infrastructure: .Some(10_000), factory_energy_consumption: .Some(0), factory_energy_factor: .Some(100_000), energy_sources: .NotRecorded, slot_sources: .NotRecorded, slot_category: .NotRecorded, resource_sources: .NotRecorded, population_sources: .NotRecorded, fuel_sources: .NotRecorded
     }
 }
 

@@ -88,27 +88,30 @@ fn Yard.building_text(yard: Yard, mut out: map.windows.land_combat.host.Bindings
         text.about = facts.about_building(kind)?
         return text
     }
-    if kind.land_fort > 0 || kind.naval_fort > 0 { out.refuse("state view building tooltip: how much the forts of ${kind.name} weaken an attack here is not recorded") }
+    if kind.land_fort > 0 || kind.naval_fort > 0 {
+        let about = try facts.about_fort(kind)
+        match about { .Ok(own) => { text.about = own.clone() }, .Err(refusal) => out.refuse("state view building tooltip: how much the forts of ${kind.name} weaken an attack here: ${refusal.why}") }
+    }
     else if !kind.local_resources.is_empty() || !kind.specialization.is_empty() { out.refuse("state view building tooltip: what ${kind.name} gives is not told") }
     else {
         text.about = facts.about_building(kind)?
     }
     if kind.anti_air {
-        // The game tells it by the levels that stand, up to what the country can reach. Without any nobody reaches that, and who knows too little of the country is told so.
+        // Who knows too little of the country is told so.
         let unseen = try facts.lacks_air_defence_intel()
-        if healthy == 0 && unseen is .Ok(true) { text.unseen = facts.say("STATE_BUILDING_AIR_UNKNOWN_ANTI_AIR", [])? }
-        // Our own protects by nothing then, however much our technologies add to each level.
-        else if healthy == 0 && is_ours {
-            let none: content.texts.localisation.Argument = .Fixed5(0)
-            text.unseen = "${game.text.trim_end(facts.say("AIR_DEFENSE_IN_STATE", [("TOT_INDUSTRY", none.clone()), ("TOT", none.clone()), ("AA", none)])?)}"
-        } else {
-            out.refuse("state view building tooltip: how well ${kind.name} protects the state is not told${if unseen is .Err(refusal) { ": ${refusal.why}" } else { "" }}")
+        if unseen is .Ok(true) { text.unseen = facts.say("STATE_BUILDING_AIR_UNKNOWN_ANTI_AIR", [])? } else {
+            let defence: Result<str, content.Refused> = if unseen is .Err(refusal) && !is_ours { .Err(refusal.clone()) } else { try facts.air_defence_text() }
+            match defence { .Ok(own) => { text.unseen = own.clone() }, .Err(refusal) => out.refuse("state view building tooltip: how well ${kind.name} protects the state: ${refusal.why}") }
         }
     }
     if kind.show_modifier {
         let changes = try facts.changes_of(kind, healthy)
         match changes { .Ok(lines) => { text.changes = lines.clone() }, .Err(refusal) => out.refuse("state view building tooltip: what ${kind.name} changes in the country: ${refusal.why}") }
-        out.refuse("state view building tooltip: by how much the country changes what ${kind.name} gives is not recorded")
+        let fuel = try facts.fuel_text(kind, healthy)
+        match fuel {
+            .Ok(lines) => if !lines.is_empty() { text.changes = "${map.base.with_newlines(text.changes, 2)}$lines" }
+            .Err(refusal) => out.refuse("state view building tooltip: by how much the country changes what ${kind.name} gives: ${refusal.why}")
+        }
     }
     if kind.allied_build { text.allied = facts.say("CAN_BE_BUILT_IN_ALLIED_TERRITORY", [])? }
     text

@@ -15,7 +15,7 @@ test "what a state can build is told whole in its hour and then not looked at" {
         let told = told_of(mut inputs, 3)
         assert told == .Whole([record.tables.domains.economy.StateBuildingInputRow {
             state: 9, owner: 3, controller: 4, extra_shared_slots: -1, local_building_slots: .Some(200_000), local_building_slots_factor: .Some(-50_000), global_building_slots: .None, global_building_slots_factor: .None
-            local_factories: .Some(-30_000), local_factory_energy_consumption: .Some(10_000), local_factory_energy_consumption_per_infrastructure: .Some(5), factory_energy_consumption: .Some(0), factory_energy_factor: .None, energy_sources: .Value(.None), slot_sources: .Value(.None), slot_category: .Value(.None), resource_sources: .Value(.None), population_sources: .Value(.None)
+            local_factories: .Some(-30_000), local_factory_energy_consumption: .Some(10_000), local_factory_energy_consumption_per_infrastructure: .Some(5), factory_energy_consumption: .Some(0), factory_energy_factor: .None, energy_sources: .Value(.None), slot_sources: .Value(.None), slot_category: .Value(.None), resource_sources: .Value(.None), population_sources: .Value(.None), fuel_sources: .Value(.None)
         }])
         let .Whole(rows) = told else { assert false; return }
         let row = rows[0].clone()
@@ -30,6 +30,7 @@ test "what a state can build is told whole in its hour and then not looked at" {
             local: [[], [], [], []], national_state: 9, has_factor: false
             national: .Some(record.tables.domains.economy.NationalPopulation { trees: [[], [], [], []], has_factor: true, faction_share: .Some(10_000) })
         }))
+        row.fuel_sources = .Value(.Some(record.tables.domains.economy.HolderTree { state: 9, nodes: [game.values.modifier_breakdown.Node { children: 0, name: [71], value: -45_000 }] }))
         row.resource_sources = .Value(.Some(record.tables.domains.economy.StateResourceTrees {
             global_factor: [], resources: [record.tables.domains.economy.ResourceTrees {
                 token: 5, keys: [7, 9, 13], addition: [], factor: [], cost: [game.values.modifier_breakdown.Node { children: 0, name: [70], value: 8 }]
@@ -42,11 +43,11 @@ test "what a state can build is told whole in its hour and then not looked at" {
         assert stored[0] == row && at == out.len()
         let cells = record.rows.Cells.new()
         record.rows.put_row_cells(row, std.u64.MAX, mut cells)?
-        for i in 1..6u64 { cells.states[cells.len() - i] = .Unrecorded }
-        assert cells.len() == 17
+        for i in 1..7u64 { cells.states[cells.len() - i] = .Unrecorded }
+        assert cells.len() == 18
         let old: record.tables.domains.economy.StateBuildingInputRow = record.rows.row_from_cells(record.rows.Row.key(row), std.u64.MAX, cells)?
         assert old.slot_category is .NotRecorded && old.slot_sources is .NotRecorded && old.energy_sources is .NotRecorded && old.local_factory_energy_consumption == .Some(10_000)
-        assert old.resource_sources is .NotRecorded && old.population_sources is .NotRecorded
+        assert old.resource_sources is .NotRecorded && old.population_sources is .NotRecorded && old.fuel_sources is .NotRecorded
         assert told_of(mut inputs, 4) is .NotRead
     }
 }

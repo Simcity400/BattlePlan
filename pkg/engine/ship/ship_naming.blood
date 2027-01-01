@@ -12,12 +12,10 @@ pub struct NamingOperands {
     pub equipment: Option<u64>
 }
 
-priv const NAMING_EQUIPMENT: u64 = 0x50
-
 /// The operands from the bytes of a ship's member of its group of names. The override's text is pushed onto `overrides`.
 priv fn naming_of(member: [u8; 170], mut overrides: Vec<u8>, mut designs: Map<u64, u64>) -> NamingOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
     if exe.sites.at(engine.army.NameGroupMember.VTABLE_RVA) != .Some(std.bytes.load_u64_le(member, 0)) { fail engine.memory.Refused { why: "ship naming member identity invalid" } }
-    let pointer = std.bytes.load_u64_le(member, NAMING_EQUIPMENT)
+    let pointer = std.bytes.load_u64_le(member, engine.army.NameGroupMember.DESIGN)
     let equipment: Option<u64> = .None
     if pointer != 0 {
         if !designs.contains(pointer) {
