@@ -54,7 +54,7 @@ pkg/views/ *: Fault.Rewritten through the names and keys of Work; all else stand
 pkg/record/file/ahead.blood Container.read_ahead: what isn't read ahead is read when it is asked for
 pkg/record/file/epoch_pages.blood Container.pages_from Container.read_all_pages Container.read_pages Recording.hold_epochs Recording.hold_epochs_of Recording.lay_epochs: a page that a silent drive kept is noted (EpochPages.unread), and whoever asks for it reads it himself
 pkg/record/file/recording.blood Container.every_run Container.some_runs: a result for each run, and the opening hands the first refusal on
-pkg/record/file/sections.blood Container.read_one Container.read_spread Container.sections Container.sections_beside Container.shelf: each section with its own refusal
+pkg/record/file/sections.blood Container.key_sections_beside Container.read_one Container.read_spread Container.sections Container.sections_beside Container.shelf: each section with its own refusal
 pkg/record/file/census.blood Container.settle Container.weights_of: a table of weights for the maintainers, printed once
 pkg/record/derive/engaged/stored.blood found_marks hourly_marks marks_in_file: marks that can't be read are worked out from the hours again
 pkg/record/looks/section.blood held_at_hour held_for: looks that can't be read are worked out from the hours again
@@ -206,7 +206,7 @@ pkg/record/hour/following.blood Following.tables_at: Standing.Unreadable of the 
 pkg/record/hour/read.blood keys_together: a result for each table, with its refusal
 pkg/record/hour/rows.blood rows_following: TableRefused.Unread, held for no hour
 pkg/record/file/epoch_place.blood Container.hold_last_epochs: a page that wasn't read has its refusal, in the run of one sweep alone
-pkg/record/file/sections.blood Container.sections_near: each section with its own refusal
+pkg/record/file/sections.blood Container.key_sections Container.sections_near: each section with its own refusal
 pkg/map/input/places.blood opening_at: where the camera begins; read_still asks the file behind it
 pkg/map/raids/raid_sheet.blood bind_window: MapJob.run asks the file behind it: the answer is not taken in (MapDone.unread) and the room goes with the bench
 pkg/map/windows/land_combat/host/window_room.blood WindowRoom.read_raid: MapJob.run asks the file behind it: the answer is not taken in (MapDone.unread) and the room goes with the bench

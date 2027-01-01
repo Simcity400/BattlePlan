@@ -22,7 +22,7 @@ priv fn hours_of(container: record.file.Container, run: record.file.RunDirectory
     let .Some(directory) = run.table(.Recorded(wanted.table)) else { return Legible { hours: [] } }
     let unpacker = container.unpacker()
     defer unpacker.close()
-    let keys_read = container.key_sections(directory.key_blocks, mut unpacker)
+    let keys_read = container.sections_near([block.section.extent for block in directory.key_blocks], mut unpacker)
     if keys_of(keys_read, directory)? is .None { return Legible { hours: [], is_damaged: true } }
     let fields: Vec<record.file.Field> = [.Alive]
     for field in wanted.fields { fields.push(.Value(field.column)) }
