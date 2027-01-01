@@ -24,36 +24,47 @@ namespace map.counters.land
 /// come there by `arrive`.
 pub struct LandCounters {
     pub defines: CounterDefines
-    /// The small pictures of kinds of divisions, all on one.
+    /// The small pictures of kinds of divisions, all on one, and its number on the card once `arrive` has put the first of it there.
     pub types: map.base.TypeAtlas
-    /// That picture until `arrive` puts it on the card, and its number there.
-    types_waiting: Option<content.image.Rgba>
     types_picture: Option<map.gui.files.PictureId>
+    /// The looks whose kinds were asked for (`StackLooks.version`).
+    kinds_of: Option<u64> = .None
     pub abilities: content.units.abilities.AbilitySprites
     portraits: Portraits
 }
 
 priv const MAPICONS_GUI: str = "interface/mapicons.gui"
 
-pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { LandCounters.read(given.basis, mut notes)? }
+pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let part = LandCounters.read(given.basis, mut notes)?
+    // The pictures of the first hour come with the part, so that the map's first picture has them.
+    if given.ahead is .Some(view_) && !part.types.is_whole() {
+        for own in view_.first.kinds { part.want_kind(own) }
+        let mounted = given.basis.layers()
+        let read = map.base.TypeFilesRead.of(part.types.take_asked(false), given.basis.interface.stack(mounted), given.basis.decode)
+        let _ = part.types.lay(read, mut notes)
+    }
+    part
+}
 
-priv enum CountersPiece { Types(content.graphics.gfx.SpriteSet, map.base.TypeAtlasRead), Authored(Result<AuthoredPictures, content.Failure>) }
+priv enum CountersPiece { Types(content.graphics.gfx.SpriteSet, Result<map.base.TypeAtlasRead, content.Failure>), Authored(Result<AuthoredPictures, content.Failure>) }
 priv fn read_land_art(basis: map.world.Basis, layers: content.layers.Layers, mut notes: Vec<str>) -> (map.base.TypeAtlasRead, Portraits) needs { map.world.Loading } fails { content.Failure } {
     // Neither needs the other, and each takes a quarter of a second at a first opening.
     let pieces: Vec<CountersPiece> = std.tasks.par_map_dynamic([false, true], 1) { is_authored =>
         if is_authored { return .Authored(try AuthoredPictures.held(basis)) }
         let sprites = content.graphics.gfx.of_registry(layers, basis.interface.registry)
-        let types = map.base.TypeAtlas.read(layers, sprites, basis.decode)
+        let types = try map.base.TypeAtlas.read(layers, sprites, basis.decode)
         .Types(sprites, types)
     }
-    let (drawn, people): (Vec<(content.graphics.gfx.SpriteSet, map.base.TypeAtlasRead)>, Vec<Result<AuthoredPictures, content.Failure>>) = ([], [])
+    let (drawn, people): (Vec<(content.graphics.gfx.SpriteSet, Result<map.base.TypeAtlasRead, content.Failure>)>, Vec<Result<AuthoredPictures, content.Failure>>) = ([], [])
     for piece in move pieces {
         match move piece {
             .Types(sprites, types) => drawn.push((sprites, types))
             .Authored(read) => people.push(read)
         }
     }
-    let (sprites, types) = drawn.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("the counters were not read") }
+    let (sprites, laid) = drawn.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("the counters were not read") }
+    let types = (move laid)?
     let authored = people.swap_remove(0) catch { std.NotFound {} => fail content.Failure.invalid("the characters were not read") }
     for line in types.warnings { notes.push(line.clone()) }
     (types, Portraits.of((move authored)?, sprites, mut notes))
@@ -69,7 +80,7 @@ fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounter
     let layouts = Layouts.read(basis.interface.guis())
     layouts.tell(basis.interface.registry, mut notes)
     let (types, portraits) = read_land_art(basis, layers, mut notes)?
-    let map.base.TypeAtlasRead { atlas, picture, .. } = types
+    let map.base.TypeAtlasRead { atlas, .. } = types
     let abilities = content.units.abilities.AbilitySprites.default()
     // Without a row for them no counter shows any.
     if layouts.abilities is .Some(_) {
@@ -82,7 +93,7 @@ fn LandCounters.read(basis: map.world.Basis, mut notes: Vec<str>) -> LandCounter
             .Err(failure) => notes.push("common/abilities cannot be read (${failure.why}); the counter ability grid is not drawn")
         }
     }
-    LandCounters { defines, types: atlas, types_waiting: .Some(picture), types_picture: .None, abilities, portraits }
+    LandCounters { defines, types: atlas, types_picture: .None, abilities, portraits }
 }
 
 /// The interface's shaders draw it.
@@ -130,10 +141,27 @@ pub fn counter_font(interface: map.gui.files.Interface) -> Option<str> {
     if layouts.of(false) is .Some(layout) { layout.count.font.clone() } else { .None }
 }
 
-/// Finds out what the portraits of an hour's headquarters are: once for each name, then a look for each headquarters. Between two pictures, after an
-/// hour with other leaders. Until it was called a counter shows none. It reads no file: that is asked for by the first counter that shows it.
+/// Asks for the small pictures of an hour's divisions, and finds out what the portraits of its headquarters are: once for each name, then a look for each headquarters. Between two pictures, after an
+/// hour with other leaders or kinds. Until it was called a counter shows none. It reads no file: that is asked for by the first counter that shows it.
 pub fn LandCounters.want_portraits(mut part: LandCounters, looks: StackLooks, interface: map.gui.files.Interface) {
     for own in looks.portraits { if name_in(own.1) is .Some(name) { part.portraits.know(name, interface) } }
+    if part.lacks_kinds_of(looks) {
+        for own in looks.templates { part.want_kind(KindAsked { name: looks.names[own.name.to_u64()].clone(), custom_icon: own.custom_icon, custom_icon_nato: own.custom_icon_nato }) }
+        part.kinds_of = .Some(looks.version)
+    }
+}
+/// Whether the part came with pictures in its sheet, and nobody has put that on the card yet.
+fn LandCounters.has_sheet_to_put(part: LandCounters) -> bool { part.types_picture is .None && part.types.has_any() }
+/// Whether nobody has asked yet for the kinds that these may show. Never once all are here.
+fn LandCounters.lacks_kinds_of(part: LandCounters, looks: StackLooks) -> bool { !part.types.is_whole() && part.kinds_of != .Some(looks.version) }
+/// However the player may have counters drawn.
+priv fn LandCounters.want_kind(part: LandCounters, own: KindAsked) {
+    for nato in [false, true] {
+        if part.types.cell(map.base.no_intel_icon(nato)) is .Some(cell) { let _ = part.types.shows(cell) }
+        for custom in [-1i32, map.base.counter_custom_icon(own.custom_icon, own.custom_icon_nato, nato)] {
+            if part.types.cell(map.base.type_icon(own.name, custom, nato, { spelled => part.types.declares(spelled) })) is .Some(cell) { let _ = part.types.shows(cell) }
+        }
+    }
 }
 /// The same for the portrait of an operative, by the name that a recording has for it. Nobody has to have shown it before.
 pub fn LandCounters.want_portrait(mut part: LandCounters, name: [u8], interface: map.gui.files.Interface) {
@@ -143,10 +171,10 @@ pub fn LandCounters.want_portrait(mut part: LandCounters, name: [u8], interface:
 }
 priv fn ask_for(found: NamedPictures) { found.is_asked.store(1u32, .Relaxed) }
 
-/// What counters looked for in vain since the last time. Between two pictures: a look at each name that was ever shown.
-pub fn LandCounters.take_asked(mut part: LandCounters) -> PortraitsAsked {
+/// What counters looked for in vain since the last time. Between two pictures: a look at each name that was ever shown. `and_rest`: nobody waits for anything, so the kinds of divisions that nobody has shown come as well.
+pub fn LandCounters.take_asked(mut part: LandCounters, and_rest: bool = false) -> PortraitsAsked {
     part.portraits.shelf.next_frame()
-    let out = PortraitsAsked { shelf: map.gui.sprites.Shelf.new("HQ portrait") }
+    let out = PortraitsAsked { shelf: map.gui.sprites.Shelf.new("HQ portrait"), kinds: part.types.take_asked(and_rest) }
     for name in part.portraits.known.keys_view() {
         let .Some(own) = part.portraits.known.get_view(name) else { continue }
         if !take_ask(own.is_asked) { continue }
@@ -159,21 +187,25 @@ pub fn LandCounters.take_asked(mut part: LandCounters) -> PortraitsAsked {
     out
 }
 /// Reads them and puts them on the card. On a thread that doesn't draw, one at a time, beside `Sprites.read_asked`. Milliseconds for each portrait.
-pub fn PortraitsAsked.read(move asked: PortraitsAsked, basis: map.world.Basis, sprites: map.gui.sprites.Sprites, card: wgpu.Card) -> map.gui.sprites.ShelfDelivery needs { map.world.Loading } fails { wgpu.CardFault } {
+pub fn PortraitsAsked.read(move asked: PortraitsAsked, basis: map.world.Basis, sprites: map.gui.sprites.Sprites, card: wgpu.Card) -> PortraitsRead needs { map.world.Loading } fails { wgpu.CardFault } {
     let mounted = basis.layers()
-    let PortraitsAsked { shelf } = move asked
-    shelf.read(sprites.stack(mounted), basis.decode, card)?
+    let PortraitsAsked { shelf, kinds } = move asked
+    PortraitsRead { shelf: shelf.read(sprites.stack(mounted), basis.decode, card)?, kinds: map.base.TypeFilesRead.of(kinds, basis.interface.stack(mounted), basis.decode) }
 }
 
-/// Puts that among the interface's pictures, and the first time the small pictures of divisions as well: before that no counter shows its kind, so
-/// it is called once before the first picture. Between two pictures, beside `Sprites.arrive`; the uploads go to the card before the next one.
-pub fn LandCounters.arrive(mut part: LandCounters, move read: map.gui.sprites.ShelfDelivery, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: map.gui.sprites.Art) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
-    if part.types_picture is .None && part.types_waiting is .Some(sheet) {
-        part.types_picture = .Some(art.add_picture(card, mut uploads, content.image.Texture.from_rgba(content.image.Rgba { width: sheet.width, height: sheet.height, pixels: sheet.pixels.clone() }))?)
-        part.types_waiting = .None
+/// Puts that among the interface's pictures: a counter shows its kind once that is here. Between two pictures, beside `Sprites.arrive`; the uploads go to the card before the next one.
+pub fn LandCounters.arrive(mut part: LandCounters, move read: PortraitsRead, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: map.gui.sprites.Art) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    let PortraitsRead { shelf, kinds } = move read
+    let is_news = part.types.lay(kinds, mut part.portraits.shelf.warnings) || !shelf.is_empty()
+    if !kinds.is_empty() && is_news || part.has_sheet_to_put() {
+        let sheet: view content.image.Rgba = part.types.picture
+        let picture = content.image.Texture.from_rgba(content.image.Rgba { width: sheet.width, height: sheet.height, pixels: sheet.pixels.clone() })
+        if part.types_picture is .Some(own) { art.fill_again(card, mut uploads, own, picture)? } else { part.types_picture = .Some(art.add_picture(card, mut uploads, picture)?) }
+        if part.types.is_whole() { part.types.picture = content.image.Rgba { width: 0, height: 0, pixels: [] } }
     }
-    part.portraits.version += 1
-    part.portraits.shelf.take(move read, mut art)
+    // A file that could not be read just now is asked for again by whoever draws next, and not at once.
+    if is_news { part.portraits.version += 1 }
+    part.portraits.shelf.take(move shelf, mut art)
 }
 
 /// The portrait of an operative by the name that a recording has for it (M18, M21). None until it was read, and for a name without a picture.

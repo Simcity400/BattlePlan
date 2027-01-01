@@ -115,21 +115,46 @@ priv struct Sources {
     errors: Vec<str>
     files: Vec<(Vec<u8>, Program)>
 }
-priv fn Sources.bytes(mut sources: Sources, layers: content.layers.Layers, path: [u8]) -> Option<Vec<u8>> needs { content.Reading } {
-    let found = if sources.reported { try layers.read(path) } else { try layers.read_uncovered(path) }
-    sources.read.push_u64_le(path.len())
-    sources.read.push_bytes(path)
-    sources.read.push_byte(if found is .Ok(_) { 1 } else { 0 })
-    match move found {
-        .Ok(bytes) => {
-            sources.read.push_u64_le(bytes.len())
-            sources.read.push_bytes(bytes)
-            .Some(bytes)
+/// The file's bytes, and what `parse` makes of them unless `is_plain`. None for one that isn't there or can't be read.
+///
+/// The effects of a map include the same few files, so each is read and taken apart once for a mount (`Mount.shader_files`). Whoever comes while another one reads waits for him: all begin with the same ones.
+priv fn Sources.file(mut sources: Sources, layers: content.layers.Layers, path: [u8], is_plain: bool) -> Option<(Vec<u8>, Program, Vec<Vec<u8>>)> needs { content.Reading } fails { content.Refused } {
+    let place = if sources.reported { Option<Vec<u8>>.None } else { layers.place_once(path, is_plain) }
+    let .Some(key) = place else { return sources.read_file(layers, path, is_plain)? }
+    let answer = layers.mount.shader_files().with { mut held =>
+        if held.get_cloned(key) is .Some(own) {
+            sources.note(path, if own is .Some(file) { .Some(file.0.clone()) } else { .None })
+            return Result<Option<(Vec<u8>, Program, Vec<Vec<u8>>)>, content.Refused>.Ok(own)
         }
+        let errors = sources.errors.len()
+        let read = try sources.read_file(layers, path, is_plain)
+        // One that could not be read may be there the next time.
+        if read is .Ok(own) && sources.errors.len() == errors { held.insert(key, own.clone()) }
+        read
+    }
+    (move answer)?
+}
+priv fn Sources.read_file(mut sources: Sources, layers: content.layers.Layers, path: [u8], is_plain: bool) -> Option<(Vec<u8>, Program, Vec<Vec<u8>>)> needs { content.Reading } fails { content.Refused } {
+    let found: Option<Vec<u8>> = match move (if sources.reported { try layers.read(path) } else { try layers.read_uncovered(path) }) {
+        .Ok(bytes) => .Some(bytes)
         .Err(failure) => {
             if failure.cause != .NotFound { sources.errors.push("${lossy(path)}: ${failure.why}") }
             .None
         }
+    }
+    sources.note(path, found)
+    let .Some(bytes) = found else { return .None }
+    let (program, includes): (Program, Vec<Vec<u8>>) = if is_plain { (empty_program(""), []) } else { parse(layers.grammar(), lossy(path), bytes)? }
+    .Some((bytes, program, includes))
+}
+/// What the program's identity says of the file.
+priv fn Sources.note(mut sources: Sources, path: [u8], found: Option<Vec<u8>>) {
+    sources.read.push_u64_le(path.len())
+    sources.read.push_bytes(path)
+    sources.read.push_byte(if found is .Some(_) { 1 } else { 0 })
+    if found is .Some(bytes) {
+        sources.read.push_u64_le(bytes.len())
+        sources.read.push_bytes(bytes)
     }
 }
 priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
@@ -160,12 +185,11 @@ priv const HEADER: str = "gfx/FX/defines_hlsl_dx11.fxh"
 priv fn assembled(layers: content.layers.Layers, effect: [u8], mut sources: Sources) -> Program needs { content.Reading } fails { content.Refused } {
     let program = empty_program(lossy(effect))
     let path = content.gui.pdxshader.effect_path(effect)
-    let .Some(bytes) = sources.bytes(layers, path) else {
+    let .Some((_, root, includes)) = sources.file(layers, path, false)? else {
         program.warnings.push("effect ${game.text.quoted(program.effect)}: missing ${lossy(path)}; empty technique record")
         program.dependencies.push(path)
         return program
     }
-    let (root, includes) = parse(layers.grammar(), lossy(path), bytes)?
     for include in includes { walk(layers, include, mut sources)? }
     sources.seen.for_each { own => if std.slice.find_index(sources.files, { file => file.0 == own }) is .None { program.warnings.push("shader include ${game.text.quoted(lossy(own))} not loaded") } }
     for (name, file) in sources.files { program.add(name, file) }
@@ -174,7 +198,7 @@ priv fn assembled(layers: content.layers.Layers, effect: [u8], mut sources: Sour
     program.blends = root.blends.clone()
     program.depth_stencils = root.depth_stencils.clone()
     program.rasterizers = root.rasterizers.clone()
-    let .Some(header) = sources.bytes(layers, HEADER) else { fail content.Refused { why: "missing $HEADER" } }
+    let .Some((header, _, _)) = sources.file(layers, HEADER, true)? else { fail content.Refused { why: "missing $HEADER" } }
     if no_text(header) is .Some(why) { fail content.Refused { why: "$HEADER: $why" } }
     program.header = Source { path: HEADER, text: lossy(header) }
     program.dependencies.push([byte for byte in std.bytes.of_str(HEADER)])
@@ -185,8 +209,7 @@ priv fn walk(layers: content.layers.Layers, name: [u8], mut sources: Sources) ne
     let path: Vec<u8> = b"gfx/FX/"
     path.push_bytes(name)
     if !sources.seen.insert(path.clone()) { return }
-    let .Some(bytes) = sources.bytes(layers, path) else { return }
-    let (file, includes) = parse(layers.grammar(), lossy(path), bytes)?
+    let .Some((_, file, includes)) = sources.file(layers, path, false)? else { return }
     for include in includes { walk(layers, include, mut sources)? }
     sources.files.push((path, file))
 }

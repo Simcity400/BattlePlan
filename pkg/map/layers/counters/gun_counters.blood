@@ -328,6 +328,23 @@ priv fn spelling_of(hour: map.hour.Hour, token: u32, mut room: Vec<u8>) -> str f
     spelled
 }
 
+/// The kinds of an hour's guns by the spelling of their tokens, each once. Nothing where the hour doesn't tell.
+pub fn gun_kinds_of(hour: map.hour.Hour) -> Vec<str> { match (try read_gun_kinds(hour)) { .Ok(kinds) => kinds, .Err(_) => [] } }
+priv fn read_gun_kinds(hour: map.hour.Hour) -> Vec<str> fails { map.hour.Withheld } {
+    let table = rows_there(hour, .RailwayGunCounterInputs)?
+    let .Some(guns) = lent(table) else { return [] }
+    let (rows, tokens, kinds, room, lanes): (Vec<u32>, Vec<u32>, Vec<str>, Vec<u8>, Lanes) = ([], [], [], [], Lanes.nothing())
+    let count = guns.there(mut rows).len()
+    lanes.read(.Some(guns), GUN_COLUMNS, rows[0..count])?
+    for at in 0..count {
+        let token = lanes.raw(GUN_TOKEN, at).to_u32()
+        if tokens.contains(token) { continue }
+        tokens.push(token)
+        if (try spelling_of(hour, token, mut room)) is .Ok(spelled) { kinds.push(spelled) }
+    }
+    kinds
+}
+
 /// The kind of the gun, as the files name it.
 pub fn GunCounters.name_of(guns: GunCounters, gun: GunMember) -> view str from { guns } { guns.kinds[gun.name.to_u64()] }
 /// Its way, for `map.reads.routes`.

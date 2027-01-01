@@ -77,10 +77,10 @@ impl content.kept.InPlace for Registry {
     fn lay(mut x: Self, move held: content.kept.Held) { x.packed.lay(move held) }
 }
 /// What `Registry.load` would have read of the same layers, out of a registry that was read with the objects that lie beside the models: their files come last.
-pub fn Registry.without_objects(registry: Registry) -> Registry {
+pub fn Registry.without_objects(registry: Registry) -> Registry needs { sys.files.Native } {
     let count = registry.file_names.len()
     while count > 0 && registry.file_names[count - 1].starts_with(content.gui.native.sprites.OBJECTS_FOLDER) { count -= 1 }
-    if count == registry.file_names.len() { return registry.clone() }
+    if count == registry.file_names.len() { return registry.twin() }
     let has_object_sprite = false
     for f in registry.sprite_files { if f.to_u64() >= count { has_object_sprite = true; break } }
     let (fonts, text_colors, cursor_offset, selection_offset, file_refusals, all_refusals, refused_names, refused_lines_list, overlay_fallbacks_list) = match registry.pre_object_meta {
@@ -94,7 +94,7 @@ pub fn Registry.without_objects(registry: Registry) -> Registry {
     if !has_object_sprite && registry.pre_object_overrides.is_empty() {
         return Registry {
             base: registry.base.clone(), file_names: kept_files, names_data: registry.names_data.clone(), names_off: registry.names_off.clone()
-            sprite_files: registry.sprite_files.clone(), packed: registry.packed.clone(), objects: [], file_refusals, all_refusals
+            sprite_files: registry.sprite_files.clone(), packed: registry.packed.twin(), objects: [], file_refusals, all_refusals
             refused_names, refused_lines_list, overlay_fallbacks_list, pre_object_overrides: [], pre_object_meta: .None
             fonts, text_colors, cursor_offset, selection_offset
         }
