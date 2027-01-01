@@ -20,3 +20,14 @@ test "a map that is put first is told apart from anything else that is missing" 
     order.puts_map_first(false)
     assert !order.is_map_first()
 }
+test "what can wait until the user rests waits while the hour moves too, though nothing of the picture is missing" {
+    let order = Order.new()
+    assert order.is_at_rest()
+    order.moves(true)
+    assert !order.is_at_rest() && !order.gives_way()
+    order.lacks(true)
+    order.moves(false)
+    assert !order.is_at_rest() && order.gives_way()
+    order.lacks(false)
+    assert order.is_at_rest()
+}

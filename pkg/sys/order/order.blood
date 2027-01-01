@@ -10,12 +10,16 @@
 namespace sys.order
 
 /// Lent to all tasks of a run.
-pub struct Order { priv is_lacking: std.sync.Atomic<bool>, priv is_map_first: std.sync.Atomic<bool>, priv is_map_awaited: std.sync.Atomic<bool> }
-pub fn Order.new() -> Order { Order { is_lacking: std.sync.Atomic.new(false), is_map_first: std.sync.Atomic.new(false), is_map_awaited: std.sync.Atomic.new(false) } }
+pub struct Order { priv is_lacking: std.sync.Atomic<bool>, priv is_map_first: std.sync.Atomic<bool>, priv is_map_awaited: std.sync.Atomic<bool>, priv is_moving: std.sync.Atomic<bool> }
+pub fn Order.new() -> Order { Order { is_lacking: std.sync.Atomic.new(false), is_map_first: std.sync.Atomic.new(false), is_map_awaited: std.sync.Atomic.new(false), is_moving: std.sync.Atomic.new(false) } }
 /// Whether something of the screen is not there yet. From the task that draws alone.
 pub fn Order.lacks(order: Order, is_lacking: bool) { order.is_lacking.store(is_lacking, std.sync.Ordering.Release) }
 /// Whether work that nobody waits for has to stop, or may not begin. Two nanoseconds.
 pub fn Order.gives_way(order: Order) -> bool { order.is_lacking.load(std.sync.Ordering.Acquire) }
+/// Whether time plays or a hand pulls the hour. From the task that draws alone.
+pub fn Order.moves(order: Order, is_moving: bool) { order.is_moving.store(is_moving, std.sync.Ordering.Release) }
+/// Whether nobody would miss the processor: nothing of the screen is missing, and the hour stands. A picture of a play that is whole already has the next one behind it. For what can wait until the user rests, however long that takes.
+pub fn Order.is_at_rest(order: Order) -> bool { !order.gives_way() && !order.is_moving.load(std.sync.Ordering.Acquire) }
 /// Whether a map is still being loaded or drawn that somebody looks at, and no page waits for more. From the task that draws alone.
 pub fn Order.puts_map_first(order: Order, is_map_first: bool) { order.is_map_first.store(is_map_first, std.sync.Ordering.Release) }
 /// Whether work that a page would wait for goes on with only what that map leaves.

@@ -471,7 +471,7 @@ priv const NO_HAND: str = "The recording could not be opened beside the one that
 priv const CHECK_QUIET_MS: u64 = 30_000
 priv const CHECK_SLICE_NS: u64 = 10_000_000
 priv const CHECK_PAUSE_MS: i64 = 20
-/// Reads even what no page asks for, once the app is quiet, in short slices that give way to active work. It ends as soon as the keeper leaves this revision or the campaign stops. `sounds`: one or none, what the scans before have found whole.
+/// Reads even what no page asks for, once the app is quiet, in short slices that give way to active work, and not at all while the hour moves. It ends as soon as the keeper leaves this revision or the campaign stops. `sounds`: one or none, what the scans before have found whole.
 priv fn check_parts(ask: OpeningAsk, known: campaign.open.Known, sounds: std.sync.Channel<record.file.Sound>, stop: record.write.Stop, parent: record.write.Stop, inbox: Inbox) needs { Outside } {
     if !wait_for_check_quiet(CHECK_QUIET_MS, stop, parent, inbox.order) { return }
     let sound = sounds.try_recv().ok() ?? record.file.Sound.nothing()
@@ -479,13 +479,13 @@ priv fn check_parts(ask: OpeningAsk, known: campaign.open.Known, sounds: std.syn
     let first_slice = std.sync.Atomic.new(true)
     let found = campaign.open.check_yielding(
         known, stop, mut sound,
-        { => parent.is_asked() || inbox.order.gives_way() || std.perf.now_ns() >= slice_end.load(.Acquire) },
+        { => parent.is_asked() || !inbox.order.is_at_rest() || std.perf.now_ns() >= slice_end.load(.Acquire) },
         { =>
             if !first_slice.swap(false, .AcqRel) {
                 if stop.is_asked() || parent.is_asked() { return false }
                 std.sys.Clock.sleep(std.time.millis(CHECK_PAUSE_MS))
             }
-            while inbox.order.gives_way() || !sys.process.memory_fits(map.view.ROOM_BESIDE) {
+            while !inbox.order.is_at_rest() || !sys.process.memory_fits(map.view.ROOM_BESIDE) {
                 if stop.is_asked() || parent.is_asked() { return false }
                 std.sys.Clock.sleep(std.time.millis(50))
             }
@@ -502,7 +502,7 @@ priv fn wait_for_check_quiet(quiet_ms: u64, stop: record.write.Stop, parent: rec
     let quiet: u64 = 0
     while quiet < quiet_ms {
         if stop.is_asked() || parent.is_asked() { return false }
-        if order.gives_way() { quiet = 0 } else { quiet += 50 }
+        if !order.is_at_rest() { quiet = 0 } else { quiet += 50 }
         std.sys.Clock.sleep(std.time.millis(50))
     }
     !stop.is_asked() && !parent.is_asked()
