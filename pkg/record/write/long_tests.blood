@@ -565,6 +565,39 @@ test "regrouping packs large sibling columns of the same reader and span togethe
     }
 }
 
+test "keys that lie in packs are packed anew within the same limit" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        for table in 0..40u64 {
+            let _ = writer.declare(0, table_of(.Recorded(table.to_u16()), .State, [(.Alive, .Number, 2)]))?
+            // Of eight bytes each, so all of them together are longer than one pack may be.
+            for key in 1..=1_200u64 { let _ = writer.runs[0].states[table].born(record.file.Key { high: 0, low: (key + table * 2_000).wrapping_mul(0x9e37_79b9_7f4a_7c15) })? }
+        }
+        for hour in 1_000..1_010i32 { writer.end_hour(0, hour)? }
+        writer.finish_run(0, [])?
+        for (from, to) in [("a", "b"), ("b", "c")] {
+            let container = record.file.Container.open(from, .Today)?
+            defer container.close()
+            let _ = treat(container, std.sys.Fs.open(to, .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+            let laid = record.file.Container.open(to, .Today)?
+            defer laid.close()
+            tells_the_same(container, laid, Stop.new())?
+            let unpacker = laid.unpacker()
+            defer unpacker.close()
+            let directory = laid.run_directory(laid.runs[0], mut unpacker)?
+            let packs: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+            for table in directory.tables { for block in table.key_blocks {
+                // The head of a pack names the length of each of its parts.
+                assert block.section.slot is .Some(_) && block.section.extent.raw.to_u64() <= KEY_PACK_BYTES + 1_024
+                packs.insert(block.section.extent.offset, true)
+            } }
+            assert packs.len() == 2
+        }
+    }
+}
+
 test "regrouping does not cut a growing or short column when remaining hours cannot pay for a new state" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
