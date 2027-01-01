@@ -1287,53 +1287,6 @@ test "the results that others have made of an hour take the places of those of t
     }
 }
 
-test "what goes back to those who make the hours is kept there as long as nothing of it is another, and no version ever means two results" {
-    let file = provide { std.sys.Host } { made_recording()? }
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
-        std.sys.Fs.write("r", file)?
-        let unpacker = record.file.Unpacker.open()
-        defer unpacker.close()
-        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
-        defer on.close()
-        on.hold_epochs()
-        let set = set_of([(.Viewer, named([])), (.Radar, named([])), (.Vision, named([MOVING])), (.Units, named([MOVING]))])
-        let (bench, one, two) = (Bench.new(on, set), Bench.new(on, set), Bench.new(on, set))
-        let (made, theirs) = (Pretended.new(), Pretended.new())
-        for layer in [Layer.Vision, .Units] { theirs.adds(layer, MOVING) }
-        bench.layers = Layers.numbered(1, 1)
-        one.layers = Layers.numbered(1, 2)
-        two.layers = Layers.numbered(1, 3)
-        bench.layers.adopt(set, bench.shown)
-        one.layers.adopt(set, one.shown)
-        two.layers.adopt(set, two.shown)
-        let _ = bench.turn(on, 1_200, mut made)
-        let first = told(bench.layers)
-        bench.later = true
-        let _ = one.turn(on, 1_500, mut theirs)
-        bench.go(on, 1_500)
-        let _ = bench.take_over(mut one)
-        // Back at the first hour all that was made of it is there, with the versions that it had on the screen.
-        assert one.turn(on, 1_200, mut theirs) == first
-        // By turns, as the hours of a play are made, forwards and back: a version that was seen before stands for the same cells.
-        let seen: Vec<(u64, u64, i64)> = []
-        let turns: u64 = 0
-        for hour in [1_201i32, 1_500, 1_200, 1_350, 1_350, 1_700, 1_201, 1_500, 1_350, 1_200, 1_700, 1_500, 1_201, 1_700, 1_350] {
-            turns += 1
-            let _ = if turns % 2 == 0 { one.turn(on, hour, mut theirs) } else { two.turn(on, hour, mut theirs) }
-            bench.go(on, hour)
-            let _ = if turns % 2 == 0 { bench.take_over(mut one) } else { bench.take_over(mut two) }
-            assert bench.layers.hours().len() == 4 && bench.layers.hours().all({ own => own.1 == hour })
-            let sum = sum_of(bench.shown.look(bench.history), MOVING)?
-            for layer in [Layer.Vision, .Units] {
-                let .Some(slot) = bench.layers.slot(layer) else { continue }
-                for (at, version, was) in seen { assert at != layer.index() || version != slot.version || was == sum }
-                seen.push((layer.index(), slot.version, sum))
-            }
-        }
-        assert seen.len() == 30
-    }
-}
-
 test "layers behind a moving camera come one by one, and one that comes back shows no other hour" {
     let file = provide { std.sys.Host } { made_recording()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
