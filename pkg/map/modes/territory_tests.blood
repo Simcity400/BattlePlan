@@ -118,36 +118,3 @@ test "a long list ends in dots" {
     assert first_twelve(items) == "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, …" && first_twelve(items[0..2]) == "0, 1" && first_twelve([]) == ""
     assert place_of_slot([3, 5, 9], 5) == .Some(1) && place_of_slot([3, 5, 9], 4) is .None && place_of_slot([], 4) is .None
 }
-
-test "land that goes on from hour to hour is what it would be from nothing, also behind an hour that is refused and where somebody holds nothing any more" {
-    let (going, viewer) = (Territory.nothing(), map.reads.Viewer.nothing())
-    let (random, refused, repainted): (u64, u64, u64) = (11, 0, 0)
-    let held: Vec<(i64, i64, i64)> = PLAIN_LAND.to_vec()
-    for turn in 0..300u64 {
-        // None to two provinces are another's. Now and then one has nobody, or a country that the hour doesn't know, which refuses the hour.
-        for _ in 0..turn % 3 {
-            random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
-            let (at, owner, holder) = ((random >> 33) % 4, ((random >> 40) % 4).to_i64() + 1, ((random >> 50) % 4).to_i64() + 1)
-            held[at] = (held[at].0, owner, if turn % 23 == 5 { 0 } else if turn % 31 == 7 { 9 } else { holder })
-        }
-        if turn % 31 == 9 { for at in 0..4u64 { held[at] = (at.to_i64() + 1, 1, 2) } }
-        let made = made_countries()
-        made.push(made_provinces(held))
-        let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made)
-        let hour = columns.look(history)
-        viewer.read(hour, .Recorded, false)?
-        let fresh = Territory.nothing()
-        let could_go_on = going.painted.of is .Some(_)
-        let (one, other) = (try going.read(hour, viewer, made_land()), try fresh.read(hour, viewer, made_land()))
-        if other is .Err(why) {
-            refused += 1
-            assert one is .Err(own) && own.why == why.why
-            continue
-        }
-        assert one is .Ok(_)
-        assert going.holders == fresh.holders && going.owners == fresh.owners && going.states == fresh.states && going.all_states == fresh.all_states && going.places == fresh.places
-        assert going.first_held == fresh.first_held && going.colors == fresh.colors && going.wears == fresh.wears && going.warnings == fresh.warnings
-        if could_go_on { repainted += 1 }
-    }
-    assert refused > 5 && repainted > 150
-}

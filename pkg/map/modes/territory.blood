@@ -40,14 +40,7 @@ pub struct Territory {
     priv two: Vec<i64>
     priv three: Vec<i64>
     priv text: Vec<u8>
-    /// What the land was painted from last, for `repaint`.
-    priv painted: Painted
 }
-
-/// The rows of the provinces with their states, owners and holders, as the land was painted from them. `of`: what the numbers meant then, none when it has to be painted whole. `lines`: what painting told.
-struct Painted { of: Option<PaintedOf> = .None, rows: Vec<u32> = [], states: Vec<i64> = [], owners: Vec<i64> = [], holders: Vec<i64> = [], lines: Vec<str> = [] }
-@derive(Copy, Eq)
-struct PaintedOf { run: u32, chapter: u64, is_own: bool, viewer: u64, size: [u32; 2], count: u64 }
 
 /// What a province is.
 const NO_PROVINCE: u8 = 0
@@ -90,7 +83,7 @@ pub fn Territory.nothing() -> Territory {
     Territory {
         holders: [], owners: [], states: [], colors: [], warnings: [], told_of_ties: 0, all_states: [], places: [], numbers: [], wears: [], first_held: []
         ground: Ground.nothing(), ties: ColourTies.nothing()
-        nobody: [], by_number: [], ids: [], rows: [], one: [], two: [], three: [], text: [], painted: Painted {}
+        nobody: [], by_number: [], ids: [], rows: [], one: [], two: [], three: [], text: []
     }
 }
 
@@ -117,21 +110,14 @@ fn Territory.read_hour(mut territory: Territory, hour: map.hour.Hour, viewer: ma
     territory.read_numbers(hour, viewer)?
     territory.ties.read(hour, viewer, mut territory.ground, mut territory.rows, mut territory.text)?
     let rows = provinces.there(mut territory.rows)
-    let count = rows.len()
+    territory.ids.clear()
+    territory.ids.reserve(rows.len())
+    for row in rows { territory.ids.push(provinces.key(row.to_u64()).low.to_u32()) }
     let _ = provinces.numbers(PROVINCE_STATE)?.of_rows(rows, map.reads.NOTHING, mut territory.one)
     let _ = provinces.numbers(PROVINCE_OWNER)?.of_rows(rows, map.reads.NOTHING, mut territory.two)
     let _ = provinces.numbers(PROVINCE_HOLDER)?.of_rows(rows, map.reads.NOTHING, mut territory.three)
     territory.ties.tell(mut territory.warnings)
-    let now: Option<PaintedOf> = if provinces.last_change([])? is .Some(own) { .Some(PaintedOf { run: own.run, chapter: own.chapter, is_own: own.is_own, viewer: viewer.version, size: territory.ground.size, count: territory.ground.count }) } else { .None }
-    let in_land: Option<Fault> = .None
-    if !territory.repaint(viewer, now, count) {
-        territory.ids.clear()
-        territory.ids.reserve(count)
-        for at in 0..count { territory.ids.push(provinces.key(territory.rows[at].to_u64()).low.to_u32()) }
-        let told = territory.warnings.len()
-        in_land = territory.paint(viewer)
-        territory.note_painted(now, count, told, in_land is .None)
-    }
+    let in_land = territory.paint(viewer)
     let in_colors = territory.find_sources(viewer)
     territory.told_of_ties = territory.warnings.len()
     territory.tell_nobody()
@@ -150,7 +136,6 @@ pub fn Territory.take_away(mut territory: Territory, provinces: u64) {
     // A painting finds the country of a province by this one, and there is none any more.
     map.reads.fill(mut territory.places, provinces, 0u32)
     territory.colors.clear()
-    territory.painted.of = .None
 }
 
 /// The line about land without a holder.
@@ -330,53 +315,6 @@ priv fn Territory.paint(mut territory: Territory, viewer: map.reads.Viewer) -> O
     if unknown > 0 { territory.warnings.push("The map in today's files has provinces that the recording doesn't know ($unknown). They have no owner and no colour.") }
     if left_out > 0 { territory.warnings.push("The recording has provinces that the map in today's files doesn't know ($left_out). They are not drawn.") }
     fault
-}
-
-/// Goes on from the land that was painted last: only the provinces of which the recording says something else by now are painted. In most hours they are two or three of 13,413. False: it has to be painted whole.
-priv fn Territory.repaint(mut territory: Territory, viewer: map.reads.Viewer, now: Option<PaintedOf>, count: u64) -> bool {
-    if now is .None || now != territory.painted.of || territory.ids.len() != count || territory.painted.rows.view_of() != territory.rows.view_of()[0..count] { return false }
-    let is_other = false
-    for at in 0..count {
-        let (state, owner, holder) = (territory.one[at], territory.two[at], territory.three[at])
-        if state == territory.painted.states[at] && owner == territory.painted.owners[at] && holder == territory.painted.holders[at] { continue }
-        // Land without a holder is listed, and what the recording doesn't say is a fault: both are left to the whole way.
-        if holder == 0 || territory.painted.holders[at] == 0 || state == map.reads.NOTHING || owner == map.reads.NOTHING || holder == map.reads.NOTHING { return false }
-        let id = territory.ids[at]
-        territory.painted.states[at] = state
-        territory.painted.owners[at] = owner
-        territory.painted.holders[at] = holder
-        if id.to_u64() >= territory.ground.kinds.len() { continue }
-        territory.all_states[id.to_u64()] = state.to_u32()
-        let kind = territory.ground.kinds[id.to_u64()]
-        if kind == IS_SEA || kind == NO_PROVINCE { continue }
-        territory.places[id.to_u64()] = 0
-        let told = territory.warnings.len()
-        if territory.paint_one(viewer, id, state.to_u32(), owner.to_u32(), holder.to_u32()) is .Some(_) || territory.warnings.len() != told {
-            territory.warnings.truncate(told)
-            territory.painted.of = .None
-            return false
-        }
-        is_other = true
-    }
-    if is_other {
-        map.reads.fill(mut territory.first_held, viewer.slots.len(), map.reads.NO_SLOT)
-        for id in 0..territory.places.len() {
-            let place = territory.places[id]
-            if place != 0 && territory.first_held[place.to_u64() - 1] == map.reads.NO_SLOT { territory.first_held[place.to_u64() - 1] = id.to_u32() }
-        }
-    }
-    for line in territory.painted.lines { territory.warnings.push(line.clone()) }
-    true
-}
-/// `told`: how many warnings there were before the land was painted. An hour with a fault, or with a holder that has no row among the countries, is none to go on from.
-priv fn Territory.note_painted(mut territory: Territory, now: Option<PaintedOf>, count: u64, told: u64, is_right: bool) {
-    let lines = [line.clone() for line in territory.warnings.view_of()[told..]]
-    territory.painted.of = if is_right && !lines.any({ line => line.starts_with("Controller link ") }) { now } else { .None }
-    territory.painted.lines = lines
-    territory.painted.rows = territory.rows.view_of()[0..count].to_vec()
-    territory.painted.states = territory.one.view_of()[0..count].to_vec()
-    territory.painted.owners = territory.two.view_of()[0..count].to_vec()
-    territory.painted.holders = territory.three.view_of()[0..count].to_vec()
 }
 
 @inline

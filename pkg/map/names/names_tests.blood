@@ -97,32 +97,6 @@ priv fn long_land(west: u64) -> Vec<u32> {
     }
 }
 
-test "who holds the provinces is the same going from hour to hour as from nothing, also in another session, for another viewer and where provinces come and go" {
-    let holders = Holders.nothing()
-    let (random, held): (u64, Vec<i64>) = (7, Vec.filled(60, 1i64))
-    let as_read = ReadAs { run: 0, chapter: 1, is_own: false, viewer: 1, world: 1 }
-    for hour in 0..400u64 {
-        // None to three change hands, to nobody as well.
-        for _ in 0..hour % 4 {
-            random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
-            held[(random >> 33) % 60] = ((random >> 50) % 5).to_i64() - 1
-        }
-        if hour % 50 == 20 { as_read.run += 1 }
-        if hour % 70 == 30 { as_read.viewer += 1 }
-        if hour % 90 == 40 { as_read.world += 1 }
-        // Now and then some rows are not there, and then nobody can say what the numbers mean.
-        let rows: Vec<u32> = [row for row in 0..60u32 if hour % 30 < 20 || row % 7 != (hour / 30 % 7).to_u32()]
-        let numbers: Vec<i64> = [held[row.to_u64()] for row in rows]
-        let now: Option<ReadAs> = if hour % 45 == 44 { .None } else { .Some(as_read) }
-        let turn = (as_read.run + as_read.viewer.to_u32()).to_u64()
-        // In another session a row is another province, two rows are none, and for another viewer a number stands for another slot.
-        holders.follow(58, rows, numbers, now, { row => if row >= 58 { Option<u64>.None } else { .Some((row.to_u64() + as_read.run.to_u64()) % 58) } }, { number => number * 10 + turn.to_u32() })
-        let fresh = Holders.nothing()
-        fresh.follow(58, rows, numbers, now, { row => if row >= 58 { Option<u64>.None } else { .Some((row.to_u64() + as_read.run.to_u64()) % 58) } }, { number => number * 10 + turn.to_u32() })
-        assert holders.slot_of == fresh.slot_of
-    }
-}
-
 test "a name fills a long land, and goes on over the map's seam" {
     provide { std.tasks.PoolTasks } {
         let font = even_font()

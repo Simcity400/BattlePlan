@@ -346,7 +346,7 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     if next.is_made && next.gives_up(plays) { return }
     if next.is_made {
         next.slot.build_ahead(source, ask, next.is_awaited())
-        next.layers_told = next.slot.layers.told()
+        next.layers_told = "@${next.at.at.hour} ${if next.is_start { "start" } else if next.is_near { "near" } else if next.is_sought { "sought" } else { "play" }} ${next.slot.layers.told()}"
         if next.is_checked {
             let others = next.slot.layers.against_nothing(scene_beside(next.slot.pair, source, ask, next.is_awaited()))
             next.layers_told = if others.is_empty() { "SAME ${next.at.at.hour}" } else { "OTHER ${next.at.at.hour}: ${std.text.join(others, ", ")}" }
