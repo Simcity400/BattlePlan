@@ -157,7 +157,7 @@ tier = "check"
 kind = "files"
 toolchain = "python"
 inputs = ["pkg/**/*.blood", "apps/**/*.blood"]
-shared = ["tools/blood/faults.py", "tools/blood/source.py", "tools/check_support.py"]
+shared = ["tools/blood/faults.py", "tools/blood/graph.py", "tools/blood/source.py", "tools/check_support.py"]
 command = ["{python}", "tools/blood/faults.py", "{files}"]
 whole = ["{python}", "tools/blood/faults.py"]
 

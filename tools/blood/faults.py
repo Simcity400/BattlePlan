@@ -21,6 +21,7 @@ import sys
 sys.path[:0] = [str(Path(__file__).resolve().parents[1])]
 
 from check_support import workspace
+import graph
 import source
 
 TREE = workspace(Path(__file__).resolve().parents[2])
@@ -39,7 +40,6 @@ CHECKED = {
     "pkg/map/gui/sprites/painter.blood": "a shader may have room for less than a whole matrix",
     "pkg/record/file/trace.blood": "both sides are as long as the count",
 }
-SKIPPED = {".blood", ".blood-copy", ".blood-fresh", "build"}
 
 
 def single(number):
@@ -91,7 +91,7 @@ def files(tree, folders):
     for folder in folders:
         at = Path(folder) if Path(folder).is_absolute() else tree / folder
         for path in [at] if at.is_file() else sorted(at.rglob("*.blood")):
-            if not SKIPPED.intersection(path.relative_to(tree).parts):
+            if not graph.is_generated(path.relative_to(tree)):
                 yield path
 
 
