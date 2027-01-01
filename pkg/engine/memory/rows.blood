@@ -42,7 +42,7 @@ pub fn Shape.parts<Of>(shape: Shape<Of>) -> [Part] from { shape } { shape.parts.
 
 /// Where a row keeps a field, when it keeps all of it side by side.
 @inline
-fn Shape.place<Of>(shape: Shape<Of>, offset: u64, width: u64) -> Option<u64> {
+pub fn Shape.place<Of>(shape: Shape<Of>, offset: u64, width: u64) -> Option<u64> {
     if offset >= shape.places.len() { return .None }
     let place = shape.places[offset].to_u64()
     if place == 0 || place & 0xffff < width { .None } else { .Some(place >> 16) }

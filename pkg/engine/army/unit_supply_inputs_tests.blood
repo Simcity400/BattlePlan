@@ -85,6 +85,28 @@ test "many units keep their own numbers and origins" {
     }
 }
 
+/// A unit as whoever compares its bytes has copied it.
+priv fn copy_of_unit(unit: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let copied: Vec<u8> = []
+    for part in UnitSupplyInputs.AMOUNTS.parts() { engine.memory.push_bytes(unit + part.from, part.length, mut copied, "amounts")? }
+    engine.memory.push_bytes(unit + UnitSupplyInputs.ORIGINS.offset, 16, mut copied, "head")?
+    let .Some(list) = engine.memory.List.read(unit + UnitSupplyInputs.ORIGINS.offset, UnitSupplyInputsOrigin.STRIDE) else { return copied }
+    for i in 0..list.count.to_u64() { for part in UnitSupplyInputsOrigin.SAID.parts() { engine.memory.push_bytes(list.data + i * UnitSupplyInputsOrigin.STRIDE + part.from, part.length, mut copied, "origin")? } }
+    copied
+}
+test "a copied unit says what the unit says, and one that lacks anything says nothing" {
+    let origins = [some_origins(unit, unit) for unit in 0..5]
+    provide { engine.memory.Memory.Recorded(supply_scene(origins).image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        for index in 0..5 {
+            let copied = copy_of_unit(supply_unit(index))?
+            let found: Vec<UnitSupplyInputsOrigin> = []
+            assert UnitSupplyInputs.from_copy(copied, mut found) == .Some(supply_of(index, .Ok(index)))
+            assert found == origins[index]
+            for length in 0..copied.len() { assert UnitSupplyInputs.from_copy(copied[..length], mut found).is_none() && found.len() == index }
+        }
+    }
+}
+
 test "an impossible header of origins is not the same as no origins" {
     let scene = supply_scene([[]])
     let unit = supply_unit(0)
