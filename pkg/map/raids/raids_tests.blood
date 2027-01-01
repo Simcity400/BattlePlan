@@ -43,6 +43,22 @@ test "an hour without raids says so only when nothing is still to be told" {
     assert made.quiet(.None, reach) == .None
 }
 
+test "the map places targets once while their table stands, including the unresolved ones" {
+    let room = OfferRoom.new()
+    let rows = [record.tables.domains.projects.RaidTargetStatusRow { scope_province: province, valid, ..record.rows.Row.blank(uint.U128.ZERO) } for (province, valid) in [(8u32, 1u8), (3, 1), (8, 1), (4, 0), (0, 1), (0, 0)]]
+    let span = record.hour.Held { from: 10, until: 13 }
+    room.arrange(11, span, rows, { scope => if scope.province == 0 { .None } else { .Some(scope.province) } })
+    assert room.places == [(3, 1), (8, 0), (8, 2)] && room.unresolved == 2
+    for now in [12i32, 10] {
+        room.arrange(now, span, rows, { _ => .None })
+        assert room.places == [(3, 1), (8, 0), (8, 2)] && room.unresolved == 2
+    }
+    room.arrange(13, record.hour.Held.at(13), rows[0..1], { _ => .Some(5) })
+    assert room.places == [(5, 0)] && room.unresolved == 0
+    room.arrange(10, span, rows, { _ => .None })
+    assert room.places.is_empty() && room.unresolved == rows.len()
+}
+
 priv fn bare_scope() -> record.tables.domains.projects.RaidScope { record.tables.domains.projects.RaidScope { province: 0, state: 0, leader_reference: 0, leader_province: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None } }
 priv fn bare_rules() -> RaidRules { rules_with(200_000) }
 priv fn rules_with(faster: i64) -> RaidRules {

@@ -92,12 +92,15 @@ fn RaidHour.told_building(hour: RaidHour, mut e: script.triggers.Evaluator, toke
 
 /// The province that a target stands for: its own, that of its building or of a captured leader, or the one in the middle of its state.
 fn RaidHour.province_of(hour: RaidHour, scope: record.tables.domains.projects.RaidScope) -> Option<u32> {
+    target_province(hour.ways, scope)
+}
+fn target_province(ways: map.reads.moves.MoveContent, scope: record.tables.domains.projects.RaidScope) -> Option<u32> {
     if scope.province != 0 { return .Some(scope.province) }
     if scope.building_type != 0 && scope.building_flags & 1 != 0 { return .Some(scope.building_location) }
     if scope.leader_province != 0 { return .Some(scope.leader_province) }
     let state: u32 = if scope.state != 0 { scope.state } else if scope.building_type != 0 && scope.building_flags & 2 != 0 { scope.building_location } else { 0 }
-    let .Some(provinces) = hour.ways.state_provinces.get_view(state) else { return .None }
-    hour.ways.geometry.nearest_to_centre(provinces.view_of())
+    let .Some(provinces) = ways.state_provinces.get_view(state) else { return .None }
+    ways.geometry.nearest_to_centre(provinces.view_of())
 }
 
 /// The provinces of a state in the game's order, if the recording has the same ones.
