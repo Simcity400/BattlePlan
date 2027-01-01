@@ -252,8 +252,8 @@ priv fn Bench.planned(bench: Bench, destination: str, told: (FilmNews) -> ()) ->
     let schedule = Schedule.of(bench.line, ScheduleAsk.of(config, bench.recipe.by)) catch { NoSchedule { why } => fail bench.failed(why) }
     let length = schedule.length(config)
     let .Some(fits) = app.dialogs.estimate(config, length.seconds, length.frames, need) else { fail bench.failed(PROBE_EMPTY) }
-    // A size that the app chooses itself is one that has room in memory.
-    let size = if config.auto_size { fitting(bench.recipe.memory().at(fits.size)) { bytes => sys.process.memory_fits(bytes) } } else { fits.size }
+    // A size that the app chooses itself is one that the computer carries without the page file. Whoever has named a size gets it as long as the system gives the memory (`Recipe.check_room`).
+    let size = if config.auto_size { fitting(bench.recipe.memory().at(fits.size)) { bytes => sys.process.memory_carries(bytes) } } else { fits.size }
     if size != fits.size {
         let fixed = settings.export.ExportConfig { auto_size: false, width: size[0], height: size[1], ..config }
         let .Some(again) = app.dialogs.estimate(fixed, length.seconds, length.frames, need) else { fail bench.failed(PROBE_EMPTY) }
