@@ -124,6 +124,11 @@ fn NavyKit.plate_rect(kit: NavyKit, tile: NavyTile, origin: [i32; 2], mut notes:
 /// How a counter is told of to whoever points at it.
 struct TileHit { rect: [f32; 4], plate: Option<[f32; 4]>, layer: u64, family: map.gui.sprites.IconFamily, is_ours: bool }
 
+/// A ship counter in a port, mission or battle belongs to its host's layer and is clipped to its grid.
+fn TilePlace.grid_hit(lies: TilePlace, size: [i32; 2], layer: u64, family: map.gui.sprites.IconFamily, is_ours: bool) -> TileHit {
+    TileHit { rect: held_bounds(lies.holder, lies.place, size, lies.origin), plate: .None, layer, family, is_ours }
+}
+
 /// Notes where a counter and its parts are hit. The parts come first in the app's lists, and name the counter by its place.
 fn NavyKit.put_hits(kit: NavyKit, tile: NavyTile, own: Flotilla, hit: TileHit, origin: [i32; 2], now: Picture, mut canvas: Canvas) {
     let number = canvas.hits.flotillas.len().to_u32()
@@ -136,9 +141,13 @@ fn NavyKit.put_hits(kit: NavyKit, tile: NavyTile, own: Flotilla, hit: TileHit, o
         let control = if own.is_port { kit.port_control(held.path) } else { kit.sea_control(held.path) }
         canvas.hits.parts.push(ForceHit { control, flotilla: number, rect: lies.rect, reach: lies.area, is_supported: lies.supported, spot: held.path, is_disabled: lies.disabled, has_words: map.gui.sprites.AuthoredTip.is_given(window.element(held.path).common, lies.disabled) })
     }
+    canvas.hits.flotillas.push(hit.of_force(own))
+}
+
+fn TileHit.of_force(hit: TileHit, own: Flotilla) -> FlotillaHit {
     let detail: ForceDetail = if own.is_port { .InPort { country: own.country, visibility: own.byte, is_enemy: if own.plate is .Some(side) { .Some(side == .Enemy) } else { .None }, orders: own.orders } } else { .AtSea { is_ours: hit.is_ours, is_coarse: own.coarse, is_hidden: own.hidden } }
     let unit = map.gui.sprites.UnitHit { ours: hit.is_ours, port: own.is_port, rect: hit.rect, kind: .TaskForce, members: own.members.clone(), layer: hit.layer, plate: hit.plate }
-    canvas.hits.flotillas.push(FlotillaHit { unit, family: hit.family, detail })
+    FlotillaHit { unit, family: hit.family, detail }
 }
 
 /// Notes where the wings on its carriers are hit.

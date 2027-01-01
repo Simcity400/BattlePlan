@@ -67,6 +67,26 @@ test "the rectangle of a window in a holder is cut by it" {
     assert holder_stamp(holder, [3, 4]) != holder_stamp(cut, [3, 4]) && holder_stamp(holder, [3, 4]) != holder_stamp(holder, [4, 3])
 }
 
+test "a spillover that inherits another battle's grid cannot select its ships" {
+    let first = BattleOwner { province: 3, battle: 42 }
+    let next = BattleOwner { province: 3, battle: 43 }
+    let grid = BattleGridSource { battle: first.battle, stamp: 7 }
+    assert first.owns_grid(.Some(grid)) && !next.owns_grid(.Some(grid)) && !next.owns_grid(.None)
+    let refilled = BattleGridSource { battle: next.battle, stamp: 7 }
+    assert grid != refilled && next.owns_grid(.Some(refilled))
+}
+
+test "a battle grid hits its own task forces where the counter is still visible" {
+    let holder = map.gui.files.Holder { path: map.gui.files.Spot { window: 0, at: 0 }, child: .None, content: [0, 0], origin: [10.0, 20.0], scale: 2.0, logical: [0, 0], clip: .Some([0, 0, 20, 30]), opacity: 1.0, before: 0, position: .None, within: map.gui.files.NOTHING }
+    let lies = TilePlace { holder, place: [3, 4], origin: [100, 200], around: 1 }
+    let force = Flotilla.empty()
+    force.is_port = true
+    force.members = [45, 63]
+    let hit = lies.grid_hit([5, 6], 19, .Combats, true).of_force(force)
+    assert hit.family == .Combats && hit.unit.layer == 19 && hit.unit.ours && hit.unit.members == [45, 63]
+    assert hit.unit.contains([118.0f32, 229.0]) && !hit.unit.contains([121.0f32, 229.0])
+}
+
 priv fn count_of(open: bool, planes: i64) -> SiteCount { SiteCount { planes, capacity: 100, open, stationed: .None, occupied: .None, foreign: .None } }
 test "the picture of an air base" {
     let ours = count_of(true, 5)
