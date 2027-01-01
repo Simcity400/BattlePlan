@@ -2959,7 +2959,6 @@ test "a room that goes from one memory to the one that takes its place tells of 
         on.hold_epochs()
         let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, from_a_thousand(record.file.RunHour { run: 1, hour: 1_200 }))
         fill_all(mut held, on)
-        let shown: u64 = 0
         for (from, to) in [((1u32, 1_050i32), (3u32, 1_400i32)), ((3, 1_050), (1, 1_400)), ((1, 1_050), (1, 1_700)), ((3, 1_500), (3, 1_900))] {
             // Whole, and while only some of their columns have come: these lie in the order in which they came.
             for most in [5_000u64, 2, 3, 5, 9] {
@@ -2969,23 +2968,53 @@ test "a room that goes from one memory to the one that takes its place tells of 
                 other.waits_at(there, there.hour + 60)
                 fill_some(mut one, on, most)
                 fill_some(mut other, on, most)
-                let room = map.hour.Pair.of(one.history, held.all)
-                // Twice in the first, so that it stands somewhere in its changes, and three times in the other.
-                for hour in [here.hour, here.hour + 7] { let _ = room.go_held(on, one.history, from_a_thousand(record.file.RunHour { run: here.run, hour }), room.shown.choose(held.all)) }
-                for hour in [there.hour, there.hour + 7, there.hour + 20] {
-                    let at = record.file.RunHour { run: there.run, hour }
-                    let _ = room.shown.follow(other.history)
-                    let _ = room.spare.follow(other.history)
-                    let chosen = room.shown.choose(held.all)
-                    if !room.go_held(on, other.history, from_a_thousand(at), chosen) { continue }
-                    let cells: u64 = 0
-                    assert room.shown.differences(other.history, on, chosen, mut cells).is_empty()
-                    shown += cells
-                }
+                // Twice in the first, so that it stands somewhere in the changes, and three times in the other.
+                let guest = Guest { room: map.hour.Pair.of(one.history, held.all), reads: [], since: .None, cells: 0, rows: 0 }
+                for hour in [here.hour, here.hour + 7] { guest.look_in(on, one, held.all, record.file.RunHour { run: here.run, hour })? }
+                guest.since = .None
+                (guest.cells, guest.rows) = (0, 0)
+                for hour in [there.hour, there.hour + 7, there.hour + 20] { guest.look_in(on, other, held.all, record.file.RunHour { run: there.run, hour })? }
+                assert most < 5_000 || guest.cells > 0 && guest.rows > 0
             }
         }
-        assert shown > 0
     }
+}
+/// Somebody who shows hours out of one memory and then out of another, with the same room, and who asks each time which rows have changed since the hour before.
+priv struct Guest {
+    room: map.hour.Pair
+    /// How far it has gone through the changes of each table.
+    reads: Vec<map.hour.RowsRead>
+    since: Option<map.hour.RowsHour>
+    /// What it has compared.
+    cells: u64
+    rows: u64
+}
+/// Shows the hour and holds every cell against the file, and the rows that it is told against those that one without a past is told.
+priv fn Guest.look_in(mut guest: Guest, on: record.file.Recording, held: Held, all: map.hour.Wanted, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+    let _ = guest.room.shown.follow(held.history)
+    let _ = guest.room.spare.follow(held.history)
+    let chosen = guest.room.shown.choose(all)
+    if !guest.room.go_held(on, held.history, from_a_thousand(at), chosen) { return }
+    // What stays with the file nobody has read yet.
+    let told = map.hour.Wanted.nothing()
+    for place in chosen.columns { if guest.room.shown.columns[place].is_read { told.add(guest.room.shown.columns[place].column) } }
+    assert guest.room.shown.differences(held.history, on, guest.room.shown.choose(told), mut guest.cells).is_empty()
+    let hour = guest.room.shown.look(held.history)
+    while guest.reads.len() < guest.room.shown.tables.len() { guest.reads.push(map.hour.RowsRead.nothing()) }
+    if guest.since is .Some(since) {
+        for place in guest.room.shown.choose(told).tables {
+            if !guest.room.shown.tables[place].standing.has_values() { continue }
+            let table = hour.table_of(guest.room.shown.tables[place].table)?
+            let columns: Vec<record.file.Column> = []
+            for column in guest.room.shown.columns { if column.table == place && column.is_read { columns.push(column.column) } }
+            let (rows, plain, anew): (Vec<u32>, Vec<u32>, map.hour.RowsRead) = ([], [], map.hour.RowsRead.nothing())
+            let is_told = table.rows_changed(columns, since, std.u64.MAX, mut guest.reads[place], mut rows)?
+            assert is_told == table.rows_changed(columns, since, std.u64.MAX, mut anew, mut plain)?
+            if is_told { assert plain.all({ row => rows.contains(row) }) && rows.all({ row => plain.contains(row) }) }
+            guest.rows += plain.len()
+        }
+    }
+    guest.since = hour.rows_hour()
 }
 /// This hour, in a run that is read from its thousandth on.
 priv fn from_a_thousand(at: record.file.RunHour) -> map.hour.Moment { map.hour.Moment { at, read_from: 1_000 } }
