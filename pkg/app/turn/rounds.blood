@@ -1204,11 +1204,11 @@ fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving(
 /// hour is there.
 priv fn App.has_ground_alone(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].has_ground_alone() }
 /// Whether the memories change places. Not under a hand that pulls over a border: the one that comes would have nothing of what is shown, and the map would stand until the hand rests.
-/// Nor while time stands before the hour at the hand is on the screen: it is made all the same, and would be made once more behind it. What the map's place wants says nothing there, for that stays with the hour before until the sought one has come.
-priv fn App.goes_elsewhere(a: App, source: map.view.Source) -> bool { source.is_elsewhere() && !a.has_ground_alone() && (a.is_playing() || a.shows_hand(source)) }
-priv fn App.shows_hand(a: App, source: map.view.Source) -> bool { a.own.maps.stands() is .Some(stands) && is_at(stands.shown, source.line.id, source.held.hand_hour().hour) }
-/// Whether this hour of this history is on the screen, and not the one before it that waits for its place to be taken.
-fn is_at(shown: Option<map.input.MapShown>, line: u64, hour: i32) -> bool { shown is .Some(own) && own.branch == line && own.hour == hour && !own.is_stale }
+/// Nor while the hour to which somebody has gone is on its way to the screen: it would be thrown away and made once more behind it. The picture waits for the memories only where nobody has gone anywhere (`HourSlot.goal_for`), as at the end of a play, so the two never
+/// wait for each other.
+priv fn App.goes_elsewhere(a: App, source: map.view.Source) -> bool { source.is_elsewhere() && !a.has_ground_alone() && !a.expects_sought() }
+/// Of the large map, and while somebody sees it: without pictures none would end it.
+priv fn App.expects_sought(a: App) -> bool { a.own.maps.stands() is .Some(_) && a.own.maps.live[0].expects_sought() }
 /// Whether the hour to which somebody has gone is being worked out.
 priv fn App.awaits_sought(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].awaits_sought() }
 /// What somebody clicks ends the work for other hours. Nothing of it is lost: a step gives what it has.
