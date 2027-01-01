@@ -800,7 +800,7 @@ priv fn with_scripts(
     // Each job is lent the state of its hour in the place of this one (`MapGiven.look`).
     let nothing = record.hour.Kept.nothing()
     let files = map.input.MapFiles {
-        source, kept: nothing, load: with_.load, passes: with_.passes, rules: words.rules, scripts, events: with_.events, program: words.program.get_view(0), cursors, folding, stop, marks: .Some(around.inbox.marks), takes_both: true, level: .Some(sys.process.standing()), hour: .Some(queue.hour()), way: .Some(queue.way())
+        source, kept: nothing, weather: .Some(benches.weather), load: with_.load, passes: with_.passes, rules: words.rules, scripts, events: with_.events, program: words.program.get_view(0), cursors, folding, stop, marks: .Some(around.inbox.marks), takes_both: true, level: .Some(sys.process.standing()), hour: .Some(queue.hour()), way: .Some(queue.way())
     }
     let there: Vec<OtherStill> = []
     for at in 0..others.hours.len() {
@@ -809,7 +809,7 @@ priv fn with_scripts(
         let its_given = map.view.MapGiven { facts: its_facts, state: .Some(own.shelf), world: own.world(given.world), ..given }
         // The hour of the queue is the shown campaign's: work for this one doesn't end by it.
         let its_source = map.view.Source { read_delay_ms: .Some(around.inbox.read_delay_ms), ..source_of(own.hours) }
-        there.push(OtherStill { key: own.key, lent: app.film.MapLent { given: its_given, held: own.hours.held, are_scripts_coming: own.contents.is_empty() }, source: its_source, files: map.input.MapFiles { source: its_source, scripts: others.scripts[at], state: .Some(own.shelf), hour: .None, ..own.files(files) }, own })
+        there.push(OtherStill { key: own.key, lent: app.film.MapLent { given: its_given, held: own.hours.held, are_scripts_coming: own.contents.is_empty() }, source: its_source, files: map.input.MapFiles { source: its_source, scripts: others.scripts[at], weather: .Some(own.weather), state: .Some(own.shelf), hour: .None, ..own.files(files) }, own })
     }
     let theirs = [map.input.JobsOf { whose: own.key.role.number, given: own.lent.given, files: own.files, still: own.own.still_number() } for own in there]
     let telling: view std.sync.Mutex<Vec<map.input.MapBench>> = benches.of(.Telling)

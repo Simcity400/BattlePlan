@@ -86,22 +86,46 @@ fn RowsGiven.clock(given: RowsGiven, province: u32, absent: str) -> LocalClock f
     LocalClock.resolve(row, { id => given.updated_clock(id) }, { => given.weather_gates() })?
 }
 
-/// The temperatures of all provinces, worked out from the last hour that recorded them. Keep one for each thread: the next hour goes on from the one before, and the same hour
-/// is one look into a list.
-pub struct Temperatures {
-    priv memo: record.tables.domains.weather.temperature.Memo
-    /// The run and the hour that the answer in `memo` is of.
-    priv at: Option<(u32, i32)>
-    /// Why there is none.
-    priv refused: Option<str>
+/// One replay of the weather per campaign, shared by all its cards and windows. Work on the pass takes the lock, reading rows never does.
+pub linear struct Weather { priv pass: std.sync.Mutex<WeatherPass> }
+priv struct WeatherPass {
+    memo: record.tables.domains.weather.temperature.Memo
+    window: Option<i32> = .None
+    card: Option<i32> = .None
 }
-pub fn Temperatures.new() -> Temperatures { Temperatures { memo: record.tables.domains.weather.temperature.Memo.holding(), at: .None, refused: .None } }
+pub fn Weather.new() -> Weather { Weather { pass: std.sync.Mutex.new(WeatherPass { memo: record.tables.domains.weather.temperature.Memo.holding() }) } }
+pub fn Weather.close(move weather: Weather) {
+    let Weather { pass } = move weather
+    let _ = pass.into_inner()
+}
+
+/// A text asks for one province. Take its answer before another job can move the replay to another hour.
+pub struct Temperatures {
+    priv for_window: bool
+    priv at: Option<(record.file.RunHour, u32)> = .None
+    priv degrees: Option<i64> = .None
+    priv refused: Option<str> = .None
+}
+pub fn Temperatures.new(for_window: bool = false) -> Temperatures { Temperatures { for_window } }
+priv fn Temperatures.take(mut own: Temperatures, mut memo: record.tables.domains.weather.temperature.Memo, at: record.file.RunHour, province: u32, why: Option<str>) {
+    if memo.was_stopped() { return }
+    own.at = .Some((at, province))
+    own.refused = why.clone()
+    own.degrees = if why.is_none() { memo.temperature(province.to_u64()) } else { .None }
+}
+/// A window and the card under the pointer advance at different speeds. A run of cards must leave the window its starting point and conversely.
+priv fn WeatherPass.answer(mut replay: WeatherPass, mut own: Temperatures, at: record.file.RunHour, province: u32, why: Option<str>) {
+    own.take(mut replay.memo, at, province, why)
+    if replay.memo.was_stopped() || why.is_some() { return }
+    if own.for_window { replay.window = .Some(at.hour) } else { replay.card = .Some(at.hour) }
+    replay.memo.keep_recent(HOURS_KEPT, if own.for_window { replay.card } else { replay.window })
+}
 pub const TEMPERATURE_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .WeatherProvinces, columns: "temperature.temperature temperature.drift temperature.staged temperature.working temperature_pass" }]
 const TEMPERATURE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(TEMPERATURE_READS)
 /// What of it a later hour of the same pass tells.
 priv const PASS: record.derive.Wanted = record.derive.wanted_of(.WeatherProvinces, "temperature_pass")
-/// How many hours around the last one stay at hand for whoever goes back: each takes 32 bytes for a province.
-priv const HOURS_KEPT: i32 = 3
+/// The last answer and three before it, at 32 bytes a province each. In a fast play a card can be a picture behind the window, many hours apart.
+priv const HOURS_KEPT: u64 = 4
 
 /// The rows of the provinces as columns. A row in the types of `record.tables` has all of its columns made, for some 13,000 provinces in every hour.
 priv struct WeatherCells { cells: [record.derive.LooseColumn; 4], pass: record.derive.LooseColumn }
@@ -123,60 +147,73 @@ priv fn weather_cell(column: record.derive.LooseColumn, at: u64) -> record.rows.
         .NotRecorded => .NotRecorded
     }
 }
-/// In the game's fixed numbers. `run` is the run of the recording that the rows are of. Whoever has a task to himself asks `bring` first, for here one thread works out what nobody has worked out yet.
+/// In the game's fixed numbers. Whoever writes straight from a frame can ask without first calling `follow`.
 pub fn Temperatures.at(mut own: Temperatures, given: RowsGiven, run: u32, province: u32) -> i64 fails { content.Refused } {
-    if own.at != .Some((run, given.frame.hour)) { own.work_out(given, run, { mut memo, rows, plan => refusal_of(try memo.states(run.to_u64(), given.frame.hour, rows, plan, .None)) })? }
-    if own.refused is .Some(why) { fail refused(why) }
-    present(own.memo.temperature(province.to_u64()), "province weather absent")?
-}
-/// Works them out by all threads, before a text is written that tells one. What is refused stands where `at` is asked. `way`: nobody waits for them, so they may be left for something else; what is worked out stays for the next call.
-pub fn Temperatures.bring(mut own: Temperatures, given: RowsGiven, run: u32, way: Option<view map.base.GiveWay>) needs { std.tasks.Tasks } {
-    if own.at == .Some((run, given.frame.hour)) { return }
-    let _ = try own.work_out(given, run, { mut memo, rows, plan => refusal_of(try memo.states_by_all(run.to_u64(), given.frame.hour, rows, plan, { => map.base.gives_way(way) })) })
-}
-/// The same for whoever has not read the provinces of the hour. Half a year of hours goes on from the same beginning, and for those the recording is asked for one cell: how the pass went on. Behind a jump out of it all provinces are read.
-fn Temperatures.follow(mut own: Temperatures, mut book: record.derive.RowBook, on: record.file.Recording, kept: record.hour.Kept, world: map.world.World, at: record.file.RunHour, way: Option<view map.base.GiveWay>) needs { record.file.Reading, std.tasks.Tasks } {
-    if own.at == .Some((at.run, at.hour)) { return }
-    // The pass stands in the row of province 0.
-    let rows = book.read(on, kept, [record.derive.RowsAsked { is_long: true, ..record.derive.RowsAsked.of(PASS, [0]) }], at)
-    if (try own.go_on(world, rows[0], at, way)) is .Ok(true) {
-        own.at = .Some((at.run, at.hour))
-        own.refused = .None
-        own.forget_far(at.hour)
-        return
+    let at = record.file.RunHour { run, hour: given.frame.hour }
+    if own.at != .Some((at, province)) {
+        let memo = record.tables.domains.weather.temperature.Memo.new()
+        let why = refusal_of(try memo.states(run.to_u64(), at.hour, weather_rows(given.frame)?, cards_of(given.world)?.temperatures, .None))
+        own.take(mut memo, at, province, why)
     }
-    if map.base.gives_way(way) { return }
+    own.answer()?
+}
+fn Temperatures.answer(own: Temperatures) -> i64 fails { content.Refused } {
+    if own.refused is .Some(why) { fail refused(why) }
+    present(own.degrees, "province weather absent")?
+}
+/// The recording holds the start of the pass in the provinces and how it went on in a single cell. Ask for that cell first.
+fn Temperatures.follow(mut own: Temperatures, mut book: record.derive.RowBook, on: record.file.Recording, kept: record.hour.Kept, world: map.world.World, at: record.file.RunHour, province: u32, weather: Option<view Weather>, way: Option<view map.base.GiveWay>) needs { record.file.Reading, std.tasks.Tasks } {
+    if own.at == .Some((at, province)) { return }
+    if weather is .Some(shared) {
+        let rows = book.read(on, kept, [record.derive.RowsAsked { is_long: true, ..record.derive.RowsAsked.of(PASS, [0]) }], at)
+        if (try cards_of(world)) is .Ok(cards) {
+            shared.resume(mut own, at, province, weather_pass(rows[0], at.hour), cards.temperatures, way)
+        }
+        if own.at == .Some((at, province)) || map.base.gives_way(way) { return }
+    }
     let (frame, _) = record.derive.read_frame(on, kept, TEMPERATURE_READS, at)
     let links = record.derive.Links.of([])
-    own.bring(RowsGiven { world, frame, links }, at.run, way)
+    own.bring(RowsGiven { world, frame, links }, at, province, weather, way)
 }
-priv fn Temperatures.go_on(mut own: Temperatures, world: map.world.World, rows: record.derive.Held, at: record.file.RunHour, way: Option<view map.base.GiveWay>) -> bool fails { content.Refused } {
-    if rows.stand != .Complete || rows.keys.len() != 1 { return false }
-    let column = rows.loose_column(at.hour, "temperature_pass") catch { _ => return false }
-    let pass: record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>> = column.nested(0) catch { _ => return false }
-    let plan: view Result<record.tables.domains.weather.temperature.Plan, str> = cards_of(world)?.temperatures
-    // As in `work_out`.
-    own.at = .None
-    own.memo.goes_on(at.run.to_u64(), at.hour, .Some(pass), plan, { => map.base.gives_way(way) })
+priv fn weather_pass(rows: record.derive.Held, hour: i32) -> Option<record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>>> {
+    if rows.stand != .Complete || rows.keys.len() != 1 { return .None }
+    let column = (try rows.loose_column(hour, "temperature_pass")).ok()?
+    (try column.nested<record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>>>(0)).ok()
+}
+fn Weather.resume(shared: Weather, mut own: Temperatures, at: record.file.RunHour, province: u32, pass: Option<record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>>>, plan: Result<record.tables.domains.weather.temperature.Plan, str>, way: Option<view map.base.GiveWay>) {
+    shared.pass.with { mut replay =>
+        if replay.memo.goes_on(at.run.to_u64(), at.hour, pass, plan, { => map.base.gives_way(way) }) {
+            replay.answer(mut own, at, province, .None)
+        }
+    }
+}
+/// Read the full starting state behind a jump. A task holding the pass never waits for work on another lane.
+fn Temperatures.bring(mut own: Temperatures, given: RowsGiven, at: record.file.RunHour, province: u32, weather: Option<view Weather>, way: Option<view map.base.GiveWay>) needs { std.tasks.Tasks } {
+    if own.at == .Some((at, province)) { return }
+    let .Ok(rows) = try weather_rows(given.frame) else { return }
+    let .Ok(cards) = try cards_of(given.world) else { return }
+    if weather is .Some(shared) {
+        shared.read(mut own, at, province, rows, cards.temperatures, way)
+    } else {
+        let memo = record.tables.domains.weather.temperature.Memo.new()
+        let why = refusal_of(try memo.states_by_all(at.run.to_u64(), at.hour, rows, cards.temperatures, { => map.base.gives_way(way) }))
+        own.take(mut memo, at, province, why)
+    }
+}
+fn Weather.read<R: record.tables.domains.weather.temperature.ProvinceRows>(shared: Weather, mut own: Temperatures, at: record.file.RunHour, province: u32, rows: R, plan: Result<record.tables.domains.weather.temperature.Plan, str>, way: Option<view map.base.GiveWay>) {
+    shared.pass.with { mut replay =>
+        let why = refusal_of(try replay.memo.states_until(at.run.to_u64(), at.hour, rows, plan, { => map.base.gives_way(way) }))
+        replay.answer(mut own, at, province, why)
+    }
 }
 priv fn refusal_of(worked: Result<[record.tables.domains.weather.temperature.State], game.Refused>) -> Option<str> { if worked is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
-priv fn Temperatures.work_out(mut own: Temperatures, given: RowsGiven, run: u32, go: (mut record.tables.domains.weather.temperature.Memo, WeatherCells, Result<record.tables.domains.weather.temperature.Plan, str>) -> Option<str>) fails { content.Refused } {
-    let (frame, hour) = (given.frame, given.frame.hour)
+priv fn weather_rows(frame: record.derive.Frame) -> WeatherCells from { frame } fails { content.Refused } {
     told(try frame.check_reads(TEMPERATURE_NEEDS))?
-    let rows = WeatherCells {
+    WeatherCells {
         cells: [weather_column(frame, "temperature.temperature")?, weather_column(frame, "temperature.drift")?, weather_column(frame, "temperature.staged")?, weather_column(frame, "temperature.working")?], pass: weather_column(frame, "temperature_pass")?
     }
-    let plan: view Result<record.tables.domains.weather.temperature.Plan, str> = cards_of(given.world)?.temperatures
-    // `memo` tells the hour that was worked on last, also where it was given up half-way: until the answer stands there is none.
-    own.at = .None
-    let why = go(mut own.memo, rows, plan)
-    if own.memo.was_stopped() { return }
-    own.refused = why
-    own.at = .Some((run, hour))
-    own.forget_far(hour)
 }
 priv fn weather_column(frame: record.derive.Frame, name: str) -> record.derive.LooseColumn from { frame } fails { content.Refused } { loose_column_in(frame, .WeatherProvinces, name)? }
-priv fn Temperatures.forget_far(mut own: Temperatures, hour: i32) { own.memo.retain_held({ _, held => held.saturating_sub(hour) <= HOURS_KEPT && hour.saturating_sub(held) <= HOURS_KEPT }) }
 
 /// Who dominates a sea region, as a country sees it.
 pub struct RegionDominance {

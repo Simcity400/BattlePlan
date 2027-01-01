@@ -198,7 +198,6 @@ pkg/map/cards/hour_rows.blood silent_catch 1
 pkg/map/cards/own_rows.blood silent_catch 1
 pkg/map/cards/plans/execution.blood redundant_self_copy 2
 pkg/map/cards/provinces.blood redundant_self_copy 2
-pkg/map/cards/regions.blood silent_catch 2
 pkg/map/cards/routes.blood redundant_self_copy 2
 pkg/map/cards/sea_rows.blood silent_catch 3
 pkg/map/cards/selection.blood silent_catch 1

@@ -523,3 +523,51 @@ test "a country without a link is refused, and nobody needs no link" {
     assert linked_slot(cut, 7)? == 3 && linked_slot(cut, 0)? == 0
     assert why_of(try linked_slot(cut, 8)) == .Some("the country links table is truncated this hour (2 rows not reached) and holds no row for country 8")
 }
+
+test "the window and card share a weather pass, each keeps its own province and a different run must begin again" {
+    let provinces = [game.weather.temperature.Province { active: true, neighbours: [], area: .None, terrain: .Ok(.None) } for _ in 0..2]
+    let settings = game.weather.temperature.Settings { variation: 0, max_change: 0, smoothing: 0, change_smoothing: 0, provinces_per_update: 1, terrain: [] }
+    let plan: Result<record.tables.domains.weather.temperature.Plan, str> = .Ok(record.tables.domains.weather.temperature.Plan.new(game.weather.temperature.Content { provinces, settings, periods: std.BTreeMap.new() }))
+    let shared = Weather.new()
+    defer shared.close()
+    let at = record.file.RunHour { run: 1, hour: 101 }
+    let (window, card) = (Temperatures.new(true), Temperatures.new())
+    let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = []
+    for slot in 0..2u64 {
+        let row: record.tables.domains.weather.WeatherProvinceRow = record.rows.Row.blank(uint.U128.from_u64(slot))
+        row.temperature_temperature = .Value(10 + slot.to_i64())
+        row.temperature_drift = .Value(0)
+        row.temperature_staged = row.temperature_temperature
+        row.temperature_working = .Value(0)
+        rows.push(row)
+    }
+    let pass = record.tables.domains.weather.TemperaturePass { anchor: 100, cursor: 0, anchor_seed: .None, hours: [.None], witness: .Some(record.tables.domains.weather.temperature.witness([10, 11])) }
+    rows[0].temperature_pass = .Value(.Some(pass.clone()))
+    shared.read(mut window, at, 0, rows, plan, .None)
+    // A step would have to stop. The answer is already there, even for a second reader on another province.
+    let stop = map.base.GiveWay.new()
+    stop.ask(true)
+    shared.resume(mut card, at, 1, .Some(.Value(.Some(pass.clone()))), plan, .Some(stop))
+    assert card.answer()? == 11 && window.answer()? == 10
+    // Even after six cards far ahead, the window can go back to its last hour without taking a step.
+    let longer = pass.clone()
+    for hour in 102..=107i32 {
+        longer.hours.push(.None)
+        let ahead = Temperatures.new()
+        shared.resume(mut ahead, record.file.RunHour { hour, ..at }, 1, .Some(.Value(.Some(longer.clone()))), plan, .None)
+        assert ahead.answer()? == 11
+    }
+    let behind = Temperatures.new(true)
+    shared.resume(mut behind, at, 0, .Some(.Value(.Some(pass.clone()))), plan, .Some(stop))
+    assert behind.answer()? == 10
+    let other = record.file.RunHour { run: 2, ..at }
+    let next = Temperatures.new()
+    shared.resume(mut next, other, 0, .Some(.Value(.Some(pass.clone()))), plan, .None)
+    assert (try next.answer()).is_err()
+    rows[0].temperature_temperature = .Value(20)
+    shared.read(mut next, other, 0, rows, plan, .None)
+    assert (try next.answer()) is .Err(why) && why.why.contains("witness")
+    rows[0].temperature_pass = .Value(.Some(record.tables.domains.weather.TemperaturePass { witness: .Some(record.tables.domains.weather.temperature.witness([20, 11])), ..pass }))
+    shared.read(mut next, other, 0, rows, plan, .None)
+    assert next.answer()? == 20 && card.answer()? == 11 && window.answer()? == 10
+}

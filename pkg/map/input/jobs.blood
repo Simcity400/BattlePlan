@@ -373,6 +373,7 @@ fn JobSeen.rosters(seen: JobSeen, files: MapFiles) -> map.cards.AirRosters needs
 pub struct MapFiles {
     pub source: map.view.Source
     pub kept: view record.hour.Kept
+    pub weather: Option<view map.cards.Weather> = .None
     pub load: map.world.LoadGiven
     pub passes: view shade.Passes
     pub rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
@@ -707,14 +708,14 @@ fn click_told(move ask: map.input.clicks.ClickAsk, at: record.file.RunHour, give
 }
 fn card_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.MapGiven, files: MapFiles) -> map.cards.CardGiven from { seen, rosters, given, files } {
     map.cards.CardGiven {
-        on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, rules: files.rules, scripts: files.scripts, rosters, style: seen.style, way: files.way
+        on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, rules: files.rules, scripts: files.scripts, rosters, style: seen.style, way: files.way, weather: files.weather
     }
 }
 fn window_given(seen: JobSeen, rosters: map.cards.AirRosters, given: map.view.MapGiven, files: MapFiles) -> map.windows.land_combat.host.WindowGiven from { seen, rosters, given, files } {
     map.windows.land_combat.host.WindowGiven {
         on: files.source.on, kept: files.kept, line: seen.line, moment: seen.moment, world: given.world, viewer: seen.viewer, vision: seen.vision, engagements: seen.engagements
         // Who looks and what he sees was copied for this hour, and nobody knows how long it stays.
-        settled: record.hour.Held.at(seen.moment.at.hour), rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming, way: files.way
+        settled: record.hour.Held.at(seen.moment.at.hour), weather: files.weather, rosters, rules: files.rules, events: files.events, program: files.program, pictures: seen.pictures, coming: files.coming, way: files.way
     }
 }
 fn read_names(seen: JobSeen, given: map.view.MapGiven, files: MapFiles) -> map.windows.controls.SearchIndex needs { MapWorking } fails { map.hour.Withheld } {
@@ -881,14 +882,15 @@ fn discard_sprites(move own: map.gui.sprites.SpriteArrival) needs { wgpu.Gpu } {
 
 priv const LANES: u64 = 5
 /// Each task takes its own bench for the round, even the two that share the Hours queue. Moving the vector keeps the large bench off the worker's stack.
-pub linear struct MapBenches { lanes: Vec<std.sync.Mutex<Vec<MapBench>>> }
+pub linear struct MapBenches { lanes: Vec<std.sync.Mutex<Vec<MapBench>>>, pub weather: map.cards.Weather }
 pub fn MapBenches.new() -> MapBenches {
     let lanes: Vec<std.sync.Mutex<Vec<MapBench>>> = Vec.new_linear()
     for _ in 0u64..=LANES { lanes.push_linear(std.sync.Mutex.new<Vec<MapBench>>([MapBench.new()])) }
-    MapBenches { lanes: move lanes }
+    MapBenches { lanes: move lanes, weather: map.cards.Weather.new() }
 }
 pub fn MapBenches.close(move benches: MapBenches) {
-    let MapBenches { lanes } = move benches
+    let MapBenches { lanes, weather } = move benches
+    weather.close()
     lanes.drain_with { move one => let _ = one.into_inner() }
 }
 pub fn MapBenches.other_hours(benches: MapBenches) -> view std.sync.Mutex<Vec<MapBench>> from { benches } { benches.lanes[LANES] }

@@ -48,6 +48,7 @@ linear struct OtherHours {
     contents: Vec<campaign.content.Content>
     edition: u64 = 0
     shelf: record.hour.StateShelf
+    weather: map.cards.Weather
     asked: HoursAsked = HoursAsked { options: [], reads: 0 }
     /// Not before this time, in seconds of the clock, a newer state of its file is tried once more, and a step of its hours behind one that found no memory.
     newer_from: f64 = 0.0
@@ -59,7 +60,8 @@ linear struct OtherHours {
     lacks_all: bool = false
 }
 fn OtherHours.close(move own: OtherHours, shaders: shade.Store) needs { std.sys.Fs, wgpu.Gpu } {
-    let OtherHours { hours, contents, shelf, still, begun, .. } = move own
+    let OtherHours { hours, contents, shelf, weather, still, begun, .. } = move own
+    weather.close()
     begun.release()
     for one in move still { one.close(shaders) }
     for one in move contents { one.close() }
@@ -568,7 +570,7 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
                 hours.first = []
                 a.own.maps.note_other(key, .There)
                 a.own.maps.others[a.own.maps.others.len() - 1].has_own_still = !still.is_empty()
-                others.push_linear(OtherHours { key, hours: move hours, still: move still, contents: Vec.new_linear(), begun: std.sync.Channel.unbounded<map.hour.StepBegun>(), shelf: map.input.state_shelf() })
+                others.push_linear(OtherHours { key, hours: move hours, still: move still, contents: Vec.new_linear(), begun: std.sync.Channel.unbounded<map.hour.StepBegun>(), shelf: map.input.state_shelf(), weather: map.cards.Weather.new() })
             } else {
                 a.own.maps.others.retain({ own => own.key != key })
                 for one in move still { one.close(with_.shades.store) }
