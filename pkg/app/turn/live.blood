@@ -535,6 +535,7 @@ struct LiveAsk {
     choices: LiveChoices
     scale: f32
     scale_note: Option<str>
+    check: map.layers.run.LayerCheck
     reveal: f32
     fonts: draw.shapes.OwnFonts
 }
@@ -580,7 +581,7 @@ fn App.live_ask_now(mut a: App, basis: map.world.Basis, hours: StillHours, place
     .Some(LiveAsk {
         partial: hours.partial.clone()
         kept, opening: hours.place, format: a.own.screen[0].format, capture: hours.capture, now, options: a.own.maps.options.clone(), shown: a.own.maps.shown.clone()
-        camera: a.own.maps.wanted[0].camera.clone(), choices: a.own.maps.choices.clone(), scale: a.own.maps.scale, scale_note: a.own.maps.scale_note.clone(), reveal: a.first_fade()
+        camera: a.own.maps.wanted[0].camera.clone(), choices: a.own.maps.choices.clone(), scale: a.own.maps.scale, scale_note: a.own.maps.scale_note.clone(), check: a.layer_check, reveal: a.first_fade()
         fonts: draw.shapes.OwnFonts.of(a.own.text, a.dress.families)
     })
 }
@@ -617,7 +618,7 @@ priv fn opened_live(ask: LiveAsk, card: wgpu.Card, given: map.view.MapGiven, sou
     marks.end(from, { => "opening the map: pipelines" })
     from = marks.begin()
     defer marks.end(from, { => "opening the map: targets, lists and painter" })
-    let begins = map.input.MapBegins { kept: ask.kept, opening: ask.opening, format: ask.format, capture: ask.capture, partial: if ask.partial is .Some(reason) { .Some(reason) } else { .None } }
+    let begins = map.input.MapBegins { kept: ask.kept, opening: ask.opening, format: ask.format, capture: ask.capture, partial: if ask.partial is .Some(reason) { .Some(reason) } else { .None }, check: ask.check }
     try map.input.LiveMap.open(card, given, source, begins, ask.now, wants_of(ask.options, ask.shown, ask.camera, ask.scale, ask.scale_note, ask.choices, false, ask.reveal), move passes, move first)
 }
 /// In the turn: it stands where the state wants it, or nobody wants it any more. `load`: the one that it was opened for. What became of it says nothing about another recording that was chosen meanwhile,

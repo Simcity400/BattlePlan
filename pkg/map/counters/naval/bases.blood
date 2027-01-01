@@ -112,7 +112,9 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
         .Ok(all) => .Ok(all)
         .Err(refused) => .Err(refused.why)
     }
-    read_harbors(hour, given.vision()?.seen, still, out.bonds, mut out.harbors, mut out.naval_bases, mut out.gaps)?
+    // A harbour that lies clear of the ground in view is not worked out: the camera's coming there makes the layer anew (`LayerGiven.ground`).
+    let ground = given.ground()
+    read_harbors(hour, given.vision()?.seen, still, out.bonds, { province => ground.shows(basis, province) }, mut out.harbors, mut out.naval_bases, mut out.gaps)?
     out.read_headquarters(hour, parts.places, basis, ours)?
     out.read_facilities(hour, parts.places, basis, ours)?
     for gap in out.places.gaps { out.gaps.push((gap.0, gap.1.clone(), gap.2)) }
@@ -180,7 +182,7 @@ priv fn HarborRoom.nothing() -> HarborRoom {
     HarborRoom { rows: [], bytes: [], waiting: [], base: record.tables.domains.presentation.NavalBaseRow { province: 0, country: 0, level: 0, healthy_level: 0, countries: [], countries_unreadable: false, country_tags: .NotRecorded }, provinces: map.reads.RowPairs.nothing(), orders: map.reads.RowPairs.nothing(), repairs: map.reads.RowPairs.nothing(), cells: [[], [], [], [], []], places: [] }
 }
 
-priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: map.counters.base.Counters, bonds: Bonds, mut room: HarborRoom, mut icons: Vec<NavalBaseIcon>, mut gaps: Vec<(PlaceKind, str, u64)>) fails { map.hour.Withheld } {
+priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: map.counters.base.Counters, bonds: Bonds, shows: u32 -> bool, mut room: HarborRoom, mut icons: Vec<NavalBaseIcon>, mut gaps: Vec<(PlaceKind, str, u64)>) fails { map.hour.Withheld } {
     let provinces = hour.whole(.Provinces)?
     let .Some(bases) = recorded(hour, .NavalBases)? else { return }
     let (countries, levels) = (bases.numbers(HARBOR_COUNTRY)?, bases.numbers(HARBOR_LEVEL)?)
@@ -194,6 +196,7 @@ priv fn read_harbors(hour: map.hour.Hour, seen: map.base.sight.Vision, still: ma
     let is_queue_told = find_waiting(hour, mut room.rows, mut room.waiting)?
     let own = bonds.number(seen.ours)
     by_key(bases, mut room.rows)
+    room.rows.retain { row => shows(bases.key(row.to_u64()).low.to_u32()) }
     room.provinces.match_up(bases, provinces)
     if order is .Some(table) { room.orders.match_up(bases, table) }
     if repairs is .Some(table) { room.repairs.match_up(bases, table) }

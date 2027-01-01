@@ -48,6 +48,15 @@ pub struct LayerOut {
     pub naval_results: Vec<map.counters.naval.SeaResults>
 }
 
+/// Whether both results of the layer show the same, for those of `CHECKED`.
+fn LayerOut.shows_like(out: LayerOut, layer: Layer, other: LayerOut) -> bool {
+    match layer {
+        .Political => out.political[0].shows_like(other.political[0])
+        .Names => out.names[0].shows_like(other.names[0])
+        _ => false
+    }
+}
+
 fn LayerOut.nothing() -> LayerOut {
     LayerOut {
         viewer: []

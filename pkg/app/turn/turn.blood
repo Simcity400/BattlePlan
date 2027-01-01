@@ -137,6 +137,8 @@ pub linear struct App {
     has_begun: bool
     /// The windows have gone and everything is saved: what went wrong with that, one or none.
     gone: Vec<Vec<str>>
+    /// What the marks say of each hour of the maps that is made ahead (`App.check_layers`).
+    layer_check: map.layers.run.LayerCheck = .Nothing
     /// For the snapshots of scripts.
     counted: Counted
 }

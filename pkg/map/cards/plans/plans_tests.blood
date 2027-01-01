@@ -98,6 +98,53 @@ test "how much room the armies of a group take on its front" {
     assert (try more_units(plan)) is .Err(_)
 }
 
+/// Whether the army of `GROUP` is laid out. Province n lies at n * 10, and the picture shows 1,000 to 1,200 of a map 5,000 wide.
+priv fn near(rows: PlanRows) -> bool {
+    rows.armies_near([GROUP], 5_000.0f32, { province => if province == 0 { .None } else { .Some([province.to_f32() * 10.0f32, 0.0f32, province.to_f32() * 10.0f32 + 4.0f32, 4.0f32]) } }, { unit => if unit == 27 { .Some(110i64) } else { .None } }, { box => box[0] <= 1_200.0f32 && box[2] >= 1_000.0f32 }) == [GROUP]
+}
+
+test "an army is laid out where something of it may lie in the picture, and always where its provinces don't say where that is" {
+    let rows = linked([(1, [], []), (2, [], [])])
+    // Nobody knows where it is.
+    assert near(rows)
+    rows.orders[0].path.append_copy([20u32, 30])
+    assert !near(rows)
+    // Nearer than its arrows may reach, and then the picture lies between two of its provinces.
+    rows.orders[1].path.push(89)
+    assert near(rows)
+    rows.orders[1].path = [20u32]
+    assert !near(rows)
+    rows.orders[1].path = [220u32]
+    assert near(rows)
+    rows.orders[1].path = [20u32]
+    // A front that isn't recorded, and one that reaches into the picture.
+    rows.plans[1].front_valid = 1
+    assert near(rows)
+    rows.fronts.push(record.tables.domains.land.FrontRow { front: 3, section_ids: [], section_ends: [], province_pairs: [20, 21] })
+    assert !near(rows)
+    rows.fronts[0].province_pairs.push(105)
+    assert near(rows)
+    rows.fronts[0].province_pairs = [20u32, 21]
+    // Who sails goes another way than from province to province.
+    for order_type in [TYPE_INVASION, TYPE_PARADROP] {
+        rows.orders[1].order_type = order_type
+        assert near(rows)
+    }
+    rows.orders[1].order_type = TYPE_MOVE
+    rows.orders[1].target_states.push(5)
+    assert near(rows)
+    rows.orders[1].target_states.clear()
+    assert !near(rows)
+    // The general stands in the picture, his army doesn't: the line between the two crosses it.
+    rows.groups.push(record.tables.domains.land.OrdersGroupRow { handle: GROUP, country: 1, is_army_group: 0, motorization_level: 0, theatre: 0, theatre_ordinal: .None, theater_group: 0, parent: 0, leader: 3, hq_provider: 27, name: .NotRecorded })
+    assert near(rows)
+    rows.groups[0].hq_provider = 28
+    assert !near(rows)
+    // Over the map's seam the box goes the long way round.
+    rows.orders[1].path = [480u32]
+    assert near(rows)
+}
+
 test "an order that two others lead to follows the first of them" {
     let (rows, tally) = (linked([(1, [], [2, 3]), (2, [1], [4]), (3, [1], [4]), (4, [2, 3], [])]), Tally.new())
     let visits = rows.visits([GROUP], mut tally)

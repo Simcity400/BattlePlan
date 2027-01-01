@@ -248,6 +248,35 @@ fn PlanRows.front(rows: PlanRows, id: u64) -> Option<view record.tables.domains.
     if at < rows.fronts.len() && rows.fronts[at].front == id { rows.fronts.get_view(at) } else { .None }
 }
 
+/// How far from its provinces a plan is drawn at most, its arrows, labels and plates with it, in map units.
+priv const REACH: f32 = 120.0
+/// The groups of which something may lie on the ground that `meets` knows, in their order: by the box around all provinces that their orders, their fronts and their headquarters name. One that sails, jumps or holds whole states is kept whatever the ground is, for its
+/// provinces don't say where it is drawn, and so is one whose box is no use: of no province, over the map's seam, or of a front that isn't there.
+fn PlanRows.armies_near(rows: PlanRows, groups: [u64], width: f32, box_of: u32 -> Option<[f32; 4]>, headquarters: u64 -> Option<i64>, meets: [f32; 4] -> bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for handle in groups {
+        let (box, is_kept): (Option<[f32; 4]>, bool) = (.None, false)
+        let first = rows.orders.view_of().partition_point({ own => own.owner_group < handle })
+        for at in first..rows.orders.len() {
+            let order: view record.tables.domains.land.ArmyOrderRow = rows.orders[at]
+            if order.owner_group != handle { break }
+            if order.order_type == TYPE_INVASION || order.order_type == TYPE_PARADROP || !order.target_states.is_empty() { is_kept = true }
+            for province in order.path { widen(mut box, box_of(province)) }
+            if rows.plan(OrderPlace.of(order)) is .Some(plan) && plan.front_valid != 0 {
+                if rows.front(plan.front) is .Some(front) { for province in front.province_pairs { widen(mut box, box_of(province)) } } else { is_kept = true }
+            }
+        }
+        if rows.group(handle) is .Some(group) && group.hq_provider != 0 && headquarters(group.hq_provider) is .Some(province) { widen(mut box, box_of(province.to_u32())) }
+        let is_near = if box is .Some(own) { own[2] - own[0] > width / 2.0 || meets([own[0] - REACH, own[1] - REACH, own[2] + REACH, own[3] + REACH]) } else { true }
+        if is_kept || is_near { out.push(handle) }
+    }
+    out
+}
+priv fn widen(mut box: Option<[f32; 4]>, own: Option<[f32; 4]>) {
+    let .Some(one) = own else { return }
+    box = .Some(if box is .Some(held) { [held[0].min(one[0]), held[1].min(one[1]), held[2].max(one[2]), held[3].max(one[3])] } else { one })
+}
+
 /// The orders in the order in which the game comes to them: from the first orders of each group along those that follow. One that two orders lead to comes twice.
 fn PlanRows.visits(rows: PlanRows, groups: [u64], mut tally: Tally) -> Vec<OrderPlace> {
     let out: Vec<OrderPlace> = []

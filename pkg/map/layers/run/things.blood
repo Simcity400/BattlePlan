@@ -1,0 +1,107 @@
+/// For whoever measures: the things that the layers show, one by one, and which of them lie on a piece of ground. So it can be told how much of a layer's work ends in a picture.
+namespace map.layers.run
+
+/// `mark` is the same for two things that look alike and stand in one place.
+@derive(Copy)
+struct Thing { mark: u64, is_seen: bool }
+
+priv fn mixed(mark: u64, value: u64) -> u64 { (mark ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ mark >> 29 }
+priv fn mark_of(values: [u64]) -> u64 {
+    let out: u64 = 1
+    for value in values { out = mixed(out, value) }
+    out
+}
+priv fn bits(value: f32) -> u64 { value.to_bits().to_u64() }
+
+struct Sight { ground: Ground, width: f32 }
+priv fn Sight.box(sight: Sight, bounds: [f32; 4]) -> bool { sight.ground.meets(bounds, sight.width) }
+priv fn Sight.point(sight: Sight, at: [f32; 3]) -> bool { sight.box([at[0], at[2], at[0], at[2]]) }
+
+/// None for a layer whose things have no place of their own, like who sees what, or that isn't listed here.
+fn LayerOut.things(out: LayerOut, layer: Layer, basis: map.world.Basis, ground: Ground) -> Option<Vec<Thing>> {
+    let sight = Sight { ground, width: basis.size().x() }
+    let all: Vec<Thing> = []
+    match layer {
+        .Names => {
+            let land: view map.names.NamedLand = out.names[0].far
+            for own in land.areas {
+                let .Some(name) = own.name else { continue }
+                let text = land.writing.texts[name.to_u64()]
+                all.push(Thing { mark: mark_of([bits(text.low[0]), bits(text.low[2]), bits(text.high[0]), bits(text.high[2]), bits(own.font_size)]), is_seen: sight.box([text.low[0], text.low[2], text.high[0], text.high[2]]) })
+            }
+        }
+        .Aircraft => {
+            for own in out.aircraft[0].flights.sorties { all.push(Thing { mark: mark_of([own.scene.to_u64(), own.province.to_u64(), bits(own.origin[0]), bits(own.origin[2]), bits(own.phase)]), is_seen: ground.shows(basis, own.province) || sight.point(own.origin) }) }
+            for own in out.aircraft[0].flights.launches { all.push(Thing { mark: mark_of([own.wing, bits(own.position[0]), bits(own.position[2])]), is_seen: sight.point(own.position) }) }
+        }
+        .Orders => {
+            for own in out.orders[0].plans.ribbons.rows { all.push(Thing { mark: mark_of([own.arrow.to_u64(), bits(own.bounds[0]), bits(own.bounds[1]), bits(own.bounds[2]), bits(own.bounds[3]), bits(own.cut)]), is_seen: sight.box(own.bounds) }) }
+            for own in out.orders[0].plans.labels.texts { all.push(Thing { mark: mark_of([own.count.to_u64(), bits(own.low[0]), bits(own.low[2]), bits(own.high[0]), bits(own.high[2])]), is_seen: sight.box([own.low[0], own.low[2], own.high[0], own.high[2]]) }) }
+            for own in out.orders[0].plans.plates.rows { all.push(Thing { mark: mark_of([own.country.to_u64(), bits(own.position[0]), bits(own.position[2])]), is_seen: sight.point(own.position) }) }
+        }
+        .BaseCounters => {
+            for own in out.base_counters[0].sites.sites {
+                let is_seen = if basis.states.get(own.state) is .Some(state) { state.provinces.any({ province => ground.shows(basis, province) }) } else { false }
+                all.push(Thing { mark: mark_of([own.state.to_u64(), own.bases.from.to_u64()]), is_seen })
+            }
+        }
+        .Installations => {
+            for own in out.installations[0].naval_bases { all.push(Thing { mark: mark_of([own.province.to_u64(), own.frame.to_u64(), if own.enabled { 1 } else { 0 }]), is_seen: ground.shows(basis, own.province) }) }
+            for own in out.installations[0].headquarters { all.push(Thing { mark: mark_of([own.province.to_u64(), own.sprite.len()]), is_seen: ground.shows(basis, own.province) }) }
+            for own in out.installations[0].facilities { all.push(Thing { mark: mark_of([own.province.to_u64(), own.sprite.len()]), is_seen: ground.shows(basis, own.province) }) }
+            for own in out.installations[0].locations { all.push(Thing { mark: mark_of([own.province.to_u64(), own.sprite.len()]), is_seen: ground.shows(basis, own.province) }) }
+        }
+        .NavalMissions => {
+            for own in out.naval_missions[0].missions.areas { all.push(Thing { mark: mark_of([own.area.to_u64(), own.entries.to.to_u64() - own.entries.from.to_u64()]), is_seen: region_shows(basis, ground, own.area) }) }
+            for own in out.naval_missions[0].areas.areas { all.push(Thing { mark: mark_of([own.area.to_u64(), 7]), is_seen: region_shows(basis, ground, own.area) }) }
+        }
+        .NavalMarkers => { for own in out.naval_markers[0].battles.icons { all.push(Thing { mark: mark_of([own.battle, own.province.to_u64(), own.variant.to_u64()]), is_seen: sight.point(own.place) }) } }
+        .NavalForces => {
+            for own in out.naval_forces[0].at_sea { all.push(Thing { mark: mark_of([own.id, own.province.to_u64(), own.mission.to_u64()]), is_seen: ground.shows(basis, own.province) }) }
+            for own in out.naval_forces[0].in_port { all.push(Thing { mark: mark_of([own.id, own.province.to_u64(), own.mission.to_u64()]), is_seen: ground.shows(basis, own.province) }) }
+        }
+        .Labels => { for own in out.labels[0].places { all.push(Thing { mark: mark_of([own.province.to_u64(), if own.capital { 1 } else { 0 }]), is_seen: ground.shows(basis, own.province) }) } }
+        _ => { return .None }
+    }
+    .Some(all)
+}
+/// The marks of the things that lie on the ground, rising.
+fn LayerOut.seen_marks(out: LayerOut, layer: Layer, basis: map.world.Basis, ground: Ground) -> Option<Vec<u64>> {
+    let .Some(things) = out.things(layer, basis, ground) else { return .None }
+    let marks: Vec<u64> = [thing.mark for thing in things if thing.is_seen]
+    marks.sort()
+    .Some(marks)
+}
+priv fn region_shows(basis: map.world.Basis, ground: Ground, area: u32) -> bool { if basis.regions.get_view(area) is .Some(own) { own.provinces.any({ province => ground.shows(basis, province) }) } else { false } }
+
+/// What is told of each hour that the lane makes, in the marks, for whoever checks a campaign or measures: whether its layers show what they would from nothing (`Layers.against_nothing`), or how many things they show and where (`Layers.things_told`).
+@derive(Copy, Eq)
+pub enum LayerCheck { Nothing, Twice, Counted }
+/// By the word that somebody has set.
+pub fn LayerCheck.of(word: str) -> LayerCheck { if word == "count" { .Counted } else { .Twice } }
+
+/// What the layers of an hour showed, by their number, each thing by its mark, rising.
+pub struct ThingsBefore { priv marks: Vec<Vec<u64>> = [] }
+/// `NAME#ALL/SEEN/SAME@MICROSECONDS` for each layer that is listed above: how many things it shows, how many of them lie on the ground, how many were there alike in the hour that this asked about before, and how long it took when it was built last.
+pub fn Layers.things_told(layers: Layers, basis: map.world.Basis, ground: Ground, mut before: ThingsBefore) -> str {
+    while before.marks.len() < LAYER_COUNT { before.marks.push([]) }
+    let all: Vec<str> = []
+    for wave in layers.waves { for slot in wave {
+        if slot.version == 0 || slot.fault is .Some(_) || slot.refused { continue }
+        let .Some(things) = slot.out.things(slot.layer, basis, ground) else { continue }
+        let marks: Vec<u64> = [thing.mark for thing in things]
+        marks.sort()
+        let (seen, same, at): (u64, u64, u64) = (things.count({ thing => thing.is_seen }), 0, 0)
+        let old: view Vec<u64> = before.marks[slot.layer.index()]
+        for mark in marks {
+            while at < old.len() && old[at] < mark { at += 1 }
+            if at < old.len() && old[at] == mark {
+                same += 1
+                at += 1
+            }
+        }
+        all.push("${slot.layer.name()}#${things.len()}/$seen/$same@${slot.took / 1000}")
+        before.marks[slot.layer.index()] = marks
+    } }
+    std.text.join(all, " ")
+}

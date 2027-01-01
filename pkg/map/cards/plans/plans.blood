@@ -147,7 +147,11 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
         hour, world: given.world.to_owned(), straits, rows, arrows, kinds, viewer, ours: viewer.ours, links: viewer.links, font: label_font(given, arrows)
         land: Land { geometry: basis.geometry, provinces: basis.provinces, ways: movement.map, heights: basis.heights(), links: viewer.links, holders, controllers: holders.numbers(CONTROLLER)? }
     }
-    let visits = rows.visits(groups, mut tally)
+    // Armies hang together within themselves and not with each other, so one whose plans can't come near the ground in view is left out as a whole. The camera's coming there makes the layer anew (`LayerGiven.ground`).
+    let (ground, divisions) = (given.ground(), hour.known(.Divisions)?)
+    let (width, province_of) = (basis.size().x(), divisions.numbers(map.hour.number(.Divisions, "province"))?)
+    let near = rows.armies_near(groups, width, { province => basis.box_of(province) }, { unit => if divisions.find(record.file.Key { high: 0, low: unit }) is .Some(row) { province_of.value(row) } else { .None } }, { box => ground.meets(box, width) })
+    let visits = rows.visits(near, mut tally)
     out.chains.begin(given.parts_version())
     out.room.begin(given.parts_version())
     // Taken out for the hour, so that the rest can be written meanwhile.
@@ -161,7 +165,7 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
     let gaps = Gaps { sum: 0, count: 0 }
     for place in order { drawing.put(place, made, mut readiness, mut gaps, mut out, mut tally) }
     out.room.end()
-    drawing.generals(groups, made, mut out, mut tally)
+    drawing.generals(near, made, mut out, mut tally)
     if gaps.count > 0 { out.report.gap_mean = (gaps.sum / gaps.count).to_u32() }
     out.report.refused = tally.counts
     out.rows.keep(move rows)

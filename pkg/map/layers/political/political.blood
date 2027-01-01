@@ -29,6 +29,12 @@ pub fn Political.nothing() -> Political {
     Political { territory: map.modes.Territory.nothing(), painting: map.modes.Painting.nothing(), zoned: [], refused: .None }
 }
 
+/// Whether both show the same land, colours, borders and words (`map.names.Names.shows_like`).
+pub fn Political.shows_like(made: Political, other: Political) -> bool {
+    let (own, its): (view map.modes.Territory, view map.modes.Territory) = (made.territory, other.territory)
+    made.zoned == other.zoned && made.refused == other.refused && own.holders == its.holders && own.owners == its.owners && own.states == its.states && own.colors == its.colors && own.warnings == its.warnings && made.painting.shows_like(other.painting)
+}
+
 /// The tables that the map itself is made of. Any other that is missing costs a colour or a zone.
 priv const CORE: [record.tables.Table; 3] = [.Provinces, .Countries, .CountryLinks]
 

@@ -53,6 +53,23 @@ pub struct Plane {
     pub thickness: Option<f32>
 }
 
+priv fn Plane.is_like(plane: Plane, other: Plane) -> bool { plane.area_of == other.area_of && plane.areas == other.areas && plane.thickness == other.thickness }
+/// Whether both give the same colours. A plane that neither half names holds nothing that counts.
+pub fn Painting.shows_like(painting: Painting, other: Painting) -> bool {
+    if painting.channels != other.channels || painting.warnings != other.warnings || painting.constants != other.constants { return false }
+    for source in painting.channels {
+        let is_like = match source {
+            .Strategic => painting.strategic.is_like(other.strategic)
+            .Country => painting.country.is_like(other.country)
+            .Mode => painting.mode.is_like(other.mode)
+            .Second => painting.second.is_like(other.second)
+            .Empty => true
+        }
+        if !is_like { return false }
+    }
+    true
+}
+
 fn Plane.nothing() -> Plane { Plane { area_of: [], areas: [NO_AREA], thickness: .None } }
 
 /// No area yet, and room for as many provinces.

@@ -124,6 +124,7 @@ priv fn serve_until_over(move ready: app.turn.Ready, own: Running, serves: app.a
         let app_own = app.turn.App.open(move ready, false)
         // So that scripts and pictures of a hidden session can be held against each other with and without it.
         if std.sys.Env.var("BATTLEPLAN_LAY_BESIDE") is .Some(_) { app_own.lay_beside() }
+        if std.sys.Env.var("BATTLEPLAN_CHECK_LAYERS") is .Some(word) { app_own.check_layers(map.layers.run.LayerCheck.of(word)) }
         give_sound(mut app_own, own)
         while (!app_own.has_card() || (has_recording && app_own.is_opening())) && !app_own.has_left() && !is_over.load(std.sync.Ordering.Acquire) {
             let _ = app_own.take_in(own.inbox, app.turn.MapStill.none())

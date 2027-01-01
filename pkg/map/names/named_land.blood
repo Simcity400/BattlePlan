@@ -584,6 +584,21 @@ fn NamedLand.place_names(mut land: NamedLand, rooms: Vec<FitRoom>, found: Vec<Op
     job
 }
 
+fn NamedLand.shows_like(land: NamedLand, other: NamedLand) -> bool {
+    if land.area_of != other.area_of || land.warnings != other.warnings || land.areas.len() != other.areas.len() { return false }
+    for at in 0..land.areas.len() {
+        let (own, its): (view NamedArea, view NamedArea) = (land.areas[at], other.areas[at])
+        if own.key != its.key || own.text != its.text || own.provinces != its.provinces || own.font_size != its.font_size || own.spaces != its.spaces { return false }
+        if own.name is .Some(a) {
+            let .Some(b) = its.name else { return false }
+            let (one, two) = (land.writing.texts[a.to_u64()], other.writing.texts[b.to_u64()])
+            if one.count != two.count || one.low != two.low || one.high != two.high || one.wrapped != two.wrapped || one.alpha != two.alpha { return false }
+            if land.writing.letters[one.first.to_u64()..(one.first + one.count).to_u64()] != other.writing.letters[two.first.to_u64()..(two.first + two.count).to_u64()] { return false }
+        } else if its.name is .Some(_) { return false }
+    }
+    true
+}
+
 /// Writes down what a person should hear of the names. That takes memory only when it is something else than before.
 fn NamedLand.tell(mut land: NamedLand) {
     if !land.is_changed { return }

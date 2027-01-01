@@ -864,6 +864,47 @@ pub fn Layers.refusals(layers: Layers) -> Vec<(Layer, str)> {
     refusals
 }
 
+/// The layers that keep something from hour to hour and can be held against a build from nothing (`Layers.against_nothing`). One that begins to keep something comes in here with it.
+const CHECKED: [Layer; 2] = [.Political, .Names]
+/// Those that leave out what lies clear of the ground in view: what does lie on it has to be just what a build for the whole world has there.
+const CHECKED_IN_VIEW: [Layer; 2] = [.Orders, .Installations]
+/// Builds every layer of the scene's hour once more, from nothing, and names those of `CHECKED` that show something else here, or are refused only here or there. Empty: none does. For cases and for whoever checks a campaign: it costs a whole hour.
+pub fn Layers.against_nothing(layers: Layers, scene: Scene) -> Vec<str> needs { Building } {
+    let fresh = Layers.counted_from(0)
+    fresh.camera = layers.camera
+    fresh.ships_limit = layers.ships_limit
+    for wave in 0..WAVES { for slot in layers.waves[wave] {
+        let own = LayerSlot.of(slot.layer, LayerOut.of(slot.layer), 0)
+        own.reads = slot.reads.clone()
+        own.chosen = slot.chosen.clone()
+        own.refused = slot.refused
+        own.waits = slot.waits
+        own.lacks = slot.lacks
+        own.parts = slot.parts
+        fresh.waves[wave].push(own)
+    } }
+    let size: Option<map.base.MapSize> = if scene.world.held is .Some(basis) { .Some(basis.size()) } else { .None }
+    fresh.build(Scene { later: false, ground: if size is .Some(own) { Ground { west: 0.0f32, east: own.x(), south: 0.0f32, north: own.y() } } else { scene.ground }, ..scene }, .Every)
+    let out: Vec<str> = []
+    for layer in CHECKED {
+        let (.Some(own), .Some(other)) = (layers.slot(layer), fresh.slot(layer)) else { continue }
+        if own.refused || own.waits || own.lacks { continue }
+        if own.fault.is_some() != other.fault.is_some() {
+            out.push("${layer.name()} is refused in one of both")
+            continue
+        }
+        if own.fault is .Some(_) { continue }
+        if !own.out.shows_like(layer, other.out) { out.push(layer.name()) }
+    }
+    if scene.world.held is .None { return out }
+    for layer in CHECKED_IN_VIEW {
+        let (.Some(own), .Some(other)) = (layers.slot(layer), fresh.slot(layer)) else { continue }
+        if own.refused || own.waits || own.lacks || own.fault is .Some(_) { continue }
+        let (.Some(one), .Some(two)) = (own.out.seen_marks(layer, scene.world.basis(), scene.ground), other.out.seen_marks(layer, scene.world.basis(), scene.ground)) else { continue }
+        if one != two { out.push("${layer.name()} in view (${one.len()} and ${two.len()})") }
+    }
+    out
+}
 /// The hour of every result that is shown, for whoever looks how even a picture is.
 pub fn Layers.hours(layers: Layers) -> Vec<(Layer, i32)> {
     let hours: Vec<(Layer, i32)> = []

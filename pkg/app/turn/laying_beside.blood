@@ -71,6 +71,8 @@ priv fn lay_with(mut job: dash.page.LayJob, text: glyph.Text, choice: glyph.Choi
 
 /// For a session without a window that is to go the way of one, with everything that its script does to a widget that is away.
 pub fn App.lay_beside(mut a: App) { a.lays_beside = true }
+/// For a hidden session that checks or measures the layers of its maps. Before the first one is opened.
+pub fn App.check_layers(mut a: App, check: map.layers.run.LayerCheck) { a.layer_check = check }
 
 /// Behind `build`: sends the widgets that it wants laid out.
 fn App.send_lays(mut a: App) needs { Drawing } {
