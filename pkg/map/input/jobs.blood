@@ -1010,10 +1010,10 @@ pub fn MapQueue.close(move queue: MapQueue) -> Vec<MapJob> {
     out
 }
 
-/// One lane of a round, on the thread that calls it: it sleeps while there is nothing to do, and returns behind `end`. Each answer goes into `done` as soon as it stands, one for each job. `bench`: the
+/// One lane of a round, on the thread that calls it: it sleeps while there is nothing to do, and returns behind `end`. Each answer goes to `done` as soon as it stands, one for each job. `bench`: the
 /// lane's own, from round to round. Six tasks, two for Hours, run beside whoever takes the turns; see the head of this file.
 /// `others`: the campaigns besides that of `given` and `files`. Each has a bench of its own among `benches`, of which the first is the round's.
-pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], done: std.sync.Channel<MapDone>) needs { MapWorking } {
+pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], done: (move MapDone) -> ()) needs { MapWorking } {
     // What a job has made goes to the card from here, so that no picture waits for it.
     let hand = files.load.card.again()
     let_go_benches(mut benches, others)
@@ -1029,7 +1029,7 @@ priv fn let_go_benches(mut benches: Vec<MapBench>, others: [JobsOf]) {
     }
 }
 /// With what its campaign lends, on that one's bench. One whose campaign has gone since is dropped: whoever asked is gone with it.
-priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.MapGiven, files: MapFiles, others: [JobsOf], mut hand: wgpu.Card, done: (move MapDone) -> ()) needs { MapWorking } {
     let .Some(whose) = job.whose else { return do_with(move job, mut benches[0], given, files, .None, mut hand, done) }
     let .Some(place) = others.find_index({ own => own.whose == whose }) else { return }
     let at: u64 = 0
@@ -1043,17 +1043,17 @@ priv fn do_job(move job: MapJob, mut benches: Vec<MapBench>, given: map.view.Map
     // A job that got no answer from the file leaves a new bench.
     benches[at].whose = .Some(whose)
 }
-priv fn do_with(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, still: Option<u64>, mut hand: wgpu.Card, done: std.sync.Channel<MapDone>) needs { MapWorking } {
+priv fn do_with(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, still: Option<u64>, mut hand: wgpu.Card, done: (move MapDone) -> ()) needs { MapWorking } {
     let .Some(own) = files.marks else {
         let made = sent_ahead(job.run(mut bench, given, files), mut hand)
         made.still = still
-        return answer(done, move made)
+        return done(move made)
     }
     let (from, name) = (own.begin(), if own.is_on() { job.what.told() } else { "" })
     let made = sent_ahead(job.run(mut bench, given, files), mut hand)
     own.end(from, { => "map $name" })
     made.still = still
-    answer(done, move made)
+    done(move made)
 }
 /// The two tasks of `Hours` beside `turns`, each on a thread of its own and none of the pool. The pool has a place for each processor, and whoever waits for a file keeps his: with four of those on four threads the hour that a
 /// picture waits for lay in the queue though the processors had nothing to do, and a step of the hours over all threads held it up as long. What an hour spreads over threads goes to the pool, and its own thread works
@@ -1105,14 +1105,6 @@ fn sent_ahead(move done: MapDone, mut hand: wgpu.Card) -> MapDone needs { wgpu.G
     }
     done
 }
-fn answer(done: std.sync.Channel<MapDone>, move own: MapDone) needs { wgpu.Gpu } {
-    match move done.send(move own) {
-        .Ok(_) => {}
-        // Whoever asked is gone.
-        .Err(.Full { item }) | .Err(.Closed { item }) => item.discard()
-    }
-}
-
 /// Brings a map to an hour and reads whatever its picture lacks, until it is whole: for films, single pictures and comparisons, which wait. The hour has to be recorded; what can't be drawn
 /// of it is answered by name, in the app's words, and a film stops with them. Empty: the picture is whole and laid out.
 ///
