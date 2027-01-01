@@ -22,7 +22,8 @@ pub fn World.told(world: World) -> Vec<str> {
     let out: Vec<str> = []
     if world.held is .Some(basis) {
         told_of_files(basis.mount, mut out)
-        for line in basis.warnings { out.push(line.clone()) }
+        // Whoever read the provinces may have said of them what `told_of_files` says too.
+        for line in basis.warnings { if !out.contains(line) { out.push(line.clone()) } }
     }
     for at in 0..STEPS {
         for note in world.parts.notes[at] { out.push(note.clone()) }

@@ -527,6 +527,11 @@ test "n140: an edit between mounting and the first watch still names the changed
     }
 }
 
+/// An edit that a watched folder sees as one change, for a case that counts them. `write_atomic` makes two: a file beside the old one, and its move. On a full computer the keeper begins anew between them, and rightly once more behind.
+priv fn put_in_one_step(beside: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(beside, std.bytes.of_str(text))?
+    std.sys.Fs.rename(beside, path)?
+}
 test "n140: an idle campaign hears a Workshop edit and restoration and tells the map which mod changed" {
     provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, wgpu.Calls, wgpu.Memory, value.missing.Met.Gathering, window.changes.Callbacks } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-watch-mod")?
@@ -554,9 +559,9 @@ test "n140: an idle campaign hears a Workshop edit and restoration and tells the
                 heard.hear(inbox, 2_000, { so_far => !so_far.reached.is_empty() && !so_far.found.is_empty() && so_far.contents > 1 })
                 started = heard.found.len() == 1 && heard.changed.is_empty()
                 let mod_file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
-                wrote = (try std.sys.Fs.write_atomic(mod_file, b"ideas = { b = 222 }")).is_ok()
+                wrote = (try put_in_one_step("$root/edit.txt", mod_file, "ideas = { b = 222 }")).is_ok()
                 heard.hear(inbox, 1_000, { so_far => so_far.found.len() >= 2 && so_far.contents >= 4 })
-                put_back = (try std.sys.Fs.write_atomic(mod_file, b"ideas = { b = 1 }")).is_ok()
+                put_back = (try put_in_one_step("$root/edit.txt", mod_file, "ideas = { b = 1 }")).is_ok()
                 if heard.found.len() >= 2 { heard.hear(inbox, 1_000, { so_far => so_far.found.len() >= 3 }) }
                 for one in move std.mem.replace(mut heard.reached, Vec.new_linear()) { one.stop() }
                 tending.join_ok()
