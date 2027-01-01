@@ -187,7 +187,7 @@ priv fn at_rest(of: Scene, name: str, hour: i32, held: map.view.Held, parts: map
     let path = "${of.bench.args[3]}/${name.replace(" ", "-")}.bgra"
     std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => fail Broken { why: "$path can't be written" } }
 }
-priv fn step_name(step: map.view.HoldStep) -> str { match step { .Open => "open", .Ahead => "ahead", .Runs => "runs", .Columns => "columns", .Past => "past" } }
+priv fn step_name(step: map.view.HoldStep) -> str { match step { .Open => "open", .Ahead => "ahead", .Runs => "runs", .Columns => "columns", .Notes => "notes", .Past => "past" } }
 fn done_here(of: Scene, files: map.input.MapFiles, move job: map.input.MapJob, mut live: map.input.LiveMap, mut parts: map.world.Parts, mut jobs: map.input.MapBench, mut card: wgpu.Card) needs { All } fails { Broken } {
     let (begun, name) = (std.perf.now_ns(), job.what.label())
     let done = job.run(mut jobs, files.map(parts), files)

@@ -115,6 +115,7 @@ pkg/campaign/content/windows.blood design_rows designs_in recorded_designs words
 pkg/map/hour/chapters.blood LivesRead.go_on LivesRead.of name_alive some_lives: the table is held whole and not in chapters, which costs memory and changes no answer
 pkg/map/hour/check.blood HourColumns.check_fill HourColumns.differences: tells the maintainers how two hours differ
 pkg/map/hour/follow.blood FollowBegun.name_runs Followed.take_looks History.fill_beside History.follow History.follow_if History.lanes_to_read History.read_early History.read_lanes History.renew epochs_of find_lane_epochs notes_of: the column is given up and read from the file at each hour, right all the same
+pkg/map/hour/follow.blood History.read_notes: the refusal lies in `RunNotes.notes`, and who asks when a table was read gets it (`Hour.rule_of`); what a silent drive refused is never taken in (`Held.read_on_if`)
 pkg/map/hour/history.blood History.beside History.fill: the column is given up and read from the file at each hour, right all the same
 pkg/map/hour/near.blood Near.at Near.fill: the column is read from the file at each hour, right all the same
 pkg/map/hour/read_columns.blood read_columns read_log read_piece read_pieces read_pieces_ahead: Standing.Unreadable of the table, for this hour alone

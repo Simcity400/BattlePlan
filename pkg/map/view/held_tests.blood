@@ -45,7 +45,7 @@ test "a recording is held step by step beside the pictures, and more of it for a
         let political = map.layers.run.LayerSet.of(options, at_height(1800.0f32), CUTOFFS).wanted(.Front)
         assert !political.tables.is_empty() && !held.history.lacks(political).is_empty()
         let steps = held_whole(mut held, on)
-        assert steps == [HoldStep.Ahead, .Runs, .Columns].to_vec()
+        assert steps == [HoldStep.Ahead, .Runs, .Columns, .Notes].to_vec()
         assert held.history.lacks(held.all).is_empty() && held.bytes() > 0 && held.told().is_empty()
         // The same options want nothing more, those of another mode its own columns.
         held.ask(options, CUTOFFS)
@@ -1998,18 +1998,19 @@ test "under a hand that pulls over the border of two sessions the ground goes on
         let usual = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
         let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
         let stood = moment_in(one, one.through - 1)
-        // Whether all sessions have been filled beside the shown one, and whether the first step of the hand goes over the border already.
+        // Whether the next session has been filled beside the shown one, and whether the first step of the hand goes over the border already.
         for knows in [false, true] {
             for is_over_at_once in [false, true] {
                 let (held, first) = Held.at_first_with(on, options, far, CUTOFFS, usual, stood)
                 let _ = held_whole(mut held, on)
                 let next: Vec<Held> = []
                 if knows {
-                    let whole = held.for_all(on, stood.at)
-                    whole.waits_at(stood.at, stood.at.hour + 60)
-                    let _ = held_whole(mut whole, on)
-                    assert whole.follows(two.run)
-                    next.push(whole)
+                    let border = record.file.RunHour { run: two.run, hour: two.first }
+                    let other = held.for_session(on, border)
+                    other.waits_at(border, border.hour + 60)
+                    let _ = held_whole(mut other, on)
+                    assert other.follows(two.run) && !other.follows(one.run)
+                    next.push(other)
                 }
                 let slot = HourSlot.new(held.history)
                 slot.begin_with(first, held.history)
@@ -2844,6 +2845,21 @@ test "only the session in which somebody is lies in the memory at first, another
         fill_all(mut held, on)
         assert held.follows(1) && !held.follows(3) && held.history.leaves_out(3) && !held.is_left_behind() && held.history.lacks(held.all).is_empty()
         assert held.history.follow_bytes(on, .Some(3)) < held.history.follow_bytes(on)
+        // Of the session that is left out it has the notes, and an hour there says the same with them as where nobody has any.
+        assert !held.history.lacks_notes() && !held.for_session(on, there).history.lacks_notes()
+        let (unnoted, _) = map.hour.History.at_first(on, held.all, map.hour.Moment { at: here, read_from: 1_000 })
+        let moment = map.hour.Moment { at: there, read_from: 1_000 }
+        let (with_, without) = (map.hour.Pair.of(held.history, held.all), map.hour.Pair.of(unnoted, held.all))
+        map.hour.show(on, held.history, map.hour.Near.nothing(), moment, with_.shown.choose(held.all), mut with_.shown)
+        map.hour.show(on, unnoted, map.hour.Near.nothing(), moment, without.shown.choose(held.all), mut without.shown)
+        let told: u64 = 0
+        for at in 0..1_000u64 {
+            let .Some(table) = record.tables.Table.of(at.to_u16()) else { continue }
+            let (one, other) = ((try with_.shown.look(held.history).last_read(table)).ok(), (try without.shown.look(unnoted).last_read(table)).ok())
+            assert one == other
+            if one is .Some(.Some(_)) { told += 1 }
+        }
+        assert told > 4
         // Filled by itself, only as far as a play comes in some seconds.
         let next = held.for_session(on, there)
         assert next.wants_keys(3) && !next.wants_keys(1) && !next.follows(3)
@@ -2877,15 +2893,11 @@ test "only the session in which somebody is lies in the memory at first, another
         let begun = map.hour.FollowBegun.nothing()
         let same = held.history.follow_if(on, .Some(1), mut begun, { _ => true }, { => false })
         assert !same.was_left && !same.changes(held.history)
-        // Then all of them, filled at rest for the hours that a play needs.
-        let whole = held.for_all(on, here)
-        whole.waits_at(here, 1_260)
-        fill_all(mut whole, on)
-        assert held.leaves_some_out() && whole.is_whole() && whole.follows(1) && whole.follows(3) && !whole.leaves_some_out() && whole.history.lacks(held.all).is_empty()
-        let first = held.trade(whole)
-        assert first.follows(1) && held.follows(3) && held.next() is .None
-        held.tell(there, here, held.heights_now(), true, false)
-        assert !held.is_left_behind()
+        // A film has all of them.
+        let film = held.for_session(on, here)
+        film.hold_all()
+        fill_all(mut film, on)
+        assert held.leaves_some_out() && film.follows(1) && film.follows(3) && !film.leaves_some_out() && film.history.lacks(held.all).is_empty()
     }
 }
 priv fn fill_all(mut held: Held, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {

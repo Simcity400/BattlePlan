@@ -545,4 +545,4 @@ priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.w
     asks
 }
 
-priv fn step_name(step: map.view.HoldStep) -> str { match step { .Open => "eras around the hour", .Ahead => "hours ahead", .Runs => "runs", .Columns => "columns", .Past => "battles" } }
+priv fn step_name(step: map.view.HoldStep) -> str { match step { .Open => "eras around the hour", .Ahead => "hours ahead", .Runs => "runs", .Columns => "columns", .Notes => "notes", .Past => "battles" } }

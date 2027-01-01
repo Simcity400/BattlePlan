@@ -104,10 +104,7 @@ priv fn read_pieces_ahead(on: record.file.Recording, kept: record.hour.Kept, his
                 pages = own
             }
             .Log(at, log) => out.take_log(on, asked[logs[at]].table, asked[logs[at]].places, moment, move log)
-            .Notes(at, notes) => {
-                let (none, unheld): (History, Vec<Unheld>) = (History.nothing(), [])
-                out.own = none.begin_run(on, on.runs[at], on.container.runs[at].clone(), notes, mut unheld)
-            }
+            .Notes(at, notes) => out.own = begun_alone(on, at, notes)
             .Keys(own) => for one in move own {
                 let (table, rows) = move one
                 out.tables[table].own_rows.take(rows, [])
@@ -282,6 +279,12 @@ priv fn read_piece(on: record.file.Recording, moment: Moment, logs: [record.file
     }
 }
 
+/// The run at this place as the view knows it that reads it for itself.
+priv fn begun_alone(on: record.file.Recording, at: u64, move notes: Result<Option<record.hour.ReadMarks>, record.file.Refused>) -> RunHistory {
+    let (none, unheld): (History, Vec<Unheld>) = (History.nothing(), [])
+    none.begin_run(on, on.runs[at], on.container.runs[at].clone(), notes, mut unheld)
+}
+
 /// What the history does not know of the run that is shown: its notes, and the rows of the tables of these columns, which are in ascending
 /// order. What the view has read for itself before is not read again.
 fn HourColumns.lacks(mut out: HourColumns, on: record.file.Recording, history: History, columns: [u64]) -> Vec<Piece> {
@@ -290,7 +293,9 @@ fn HourColumns.lacks(mut out: HourColumns, on: record.file.Recording, history: H
     let is_known = history.run_reaching(moment.at) is .Some(_)
     if is_known && columns.is_empty() { return lacks }
     let .Some(run) = on.runs.find_index({ held => held.directory.run == moment.at.run }) else { return lacks }
-    if !is_known && !(out.own.place is .Some(place) && place == on.container.runs[run]) { lacks.push(.Notes(run)) }
+    if !is_known && !(out.own.place is .Some(place) && place == on.container.runs[run]) {
+        if history.told_of(on.container.runs[run]) is .Some(own) { out.own = begun_alone(on, run, own.notes.clone()) } else { lacks.push(.Notes(run)) }
+    }
     let packs: Vec<(Option<record.file.Extent>, Vec<u64>)> = []
     let last = std.u64.MAX
     for at in columns {

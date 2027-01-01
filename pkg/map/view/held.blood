@@ -31,8 +31,6 @@ pub struct Held {
     asked: Vec<map.layers.run.MapOptions>
     /// What is still to be read.
     left: Vec<HoldStep>
-    /// Whether it follows all sessions of the campaign, and not only the one in which somebody is.
-    follows_all: bool = false
     /// How often it was read ahead of the first picture (`map.hour.HOURS_BESIDE`), and the hour of that one.
     ahead: u64 = 0
     first_hour: i32
@@ -201,6 +199,8 @@ pub enum HoldStep {
     Runs
     /// The columns over the whole campaign, a piece at a time: first what is seen now, around the hour that is asked for, then the others of a far camera, then those that only a camera near the ground reads.
     Columns
+    /// The recorder's notes of the sessions that are left out, one session after the other, once all else is there: a click into one of them then waits no longer than where nobody was yet in a session that is followed.
+    Notes
     /// What the hours before tell of the shown one. `next` never names it: ask `due`, or `lacks_past`, and read it with `read_past`.
     Past
 }
@@ -214,6 +214,7 @@ pub struct HeldNews {
     followed: Vec<map.hour.Followed>
     opened: Vec<map.hour.OpenNews> = []
     ahead: Vec<map.hour.SeedAhead> = []
+    notes: Option<map.hour.RunNotes> = .None
     plans: Vec<map.hour.FillPlan> = []
     /// Each with the place of its plan.
     pieces: Vec<(u64, map.hour.FillPiece)> = []
@@ -380,18 +381,19 @@ priv fn Held.next_at_rest(held: Held) -> Option<HoldStep> {
     if until == NO_HOUR || held.is_put_off { return .None }
     let near = held.near_now()
     if held.plans.any({ plan => plan.is_due_at_rest(near.asked, near.around, until.to_i32()) }) { return .Some(.Columns) }
-    if held.left.is_empty() { return .None }
+    if held.left.is_empty() { return held.next_notes() }
     // What comes before the columns, and then a plan for those that have none. What no plan can bring nobody asks for again.
     if held.plans.is_empty() && held.left[0] != .Columns { return .Some(held.left[0]) }
-    if held.lacks_plan && held.left.contains(.Columns) { .Some(.Columns) } else { .None }
+    if held.lacks_plan && held.left.contains(.Columns) { .Some(.Columns) } else { held.next_notes() }
 }
+priv fn Held.next_notes(held: Held) -> Option<HoldStep> { if held.history.lacks_notes() { .Some(.Notes) } else { .None } }
 /// Whether the next piece may come from this plan: while time stands only when the hours need it that the rest is to have. One that is finished goes with the step in which none is left.
 priv fn Held.takes_from(held: Held, plan: map.hour.FillPlan, near: map.hour.PieceNear) -> bool {
     let until = held.rests_until.load(.Acquire)
     if held.is_holding_deferred() && until != NO_HOUR { !plan.is_done() && plan.is_due_at_rest(near.asked, near.around, until.to_i32()) } else { plan.wants(near.asked, near.around) }
 }
 /// The session that is followed: of several the one in which somebody is. All of them where the whole campaign is held (`hold_all`).
-priv fn Held.session(held: Held, on: record.file.Recording) -> Option<u32> { if on.runs.len() > 1 && !held.follows_all && !held.holds_all.load(.Acquire) { .Some(held.asked_now().run) } else { .None } }
+priv fn Held.session(held: Held, on: record.file.Recording) -> Option<u32> { if on.runs.len() > 1 && !held.holds_all.load(.Acquire) { .Some(held.asked_now().run) } else { .None } }
 /// Whether somebody has gone to a session that the memory leaves out. Then it lets go of the one before (`let_go`), and begins there as behind an opening.
 pub fn Held.is_left_behind(held: Held) -> bool { held.history.leaves_out(held.asked_now().run) }
 /// Whether whole-campaign column prefill is currently deferred.
@@ -553,7 +555,7 @@ pub fn Held.next(held: Held) -> Option<HoldStep> {
     let next: Option<HoldStep> = if held.has_piece_due() { .Some(.Columns) } else if held.left.is_empty() { .None } else { .Some(held.left[0]) }
     // An hour that nobody has read keeps the picture waiting, whatever lies open.
     if next is .Some(.Ahead | .Runs | .Columns) { return next }
-    if held.wants_open() { .Some(.Open) } else { next }
+    if held.wants_open() { .Some(.Open) } else if next is .Some(_) { next } else { held.next_notes() }
 }
 /// Whether one of the plans has something to read or to be cleared away.
 priv fn Held.has_piece_due(held: Held) -> bool {
@@ -608,6 +610,7 @@ pub fn Held.trade(mut held: Held, move newer: Held) -> Held {
     // Somebody may have asked for others meanwhile.
     if !held.asked.is_empty() { own.ask_for_all(held.asked, held.limits) }
     own.ask_own(held.own)
+    own.history.learn_notes(held.history)
     own.past = std.mem.replace(mut held.past, HeldPast.new())
     own.refused = std.mem.replace(mut held.refused, [])
     own.refused_with = held.refused_with
@@ -626,20 +629,14 @@ pub fn Held.for_session(held: Held, on: record.file.Recording, at: record.file.R
     let own = Held.begun(map.hour.History.before_first(on, held.far), at, held.heights_now(), held.limits)
     own.ask_for_all(held.asked, held.limits)
     own.ask_own(held.own)
+    own.history.learn_notes(held.history)
     own.history.recording = held.history.recording
     own.holds_around = held.holds_around
     // There is no picture beside which hours could be read ahead.
     own.left = [.Runs, .Columns]
     own
 }
-/// The same for all sessions of it.
-pub fn Held.for_all(held: Held, on: record.file.Recording, at: record.file.RunHour) -> Held {
-    let own = held.for_session(on, at)
-    own.follows_all = true
-    own
-}
-/// Whether it is to follow all sessions, and whether it does so far.
-pub fn Held.is_whole(held: Held) -> bool { held.follows_all }
+/// Whether it follows fewer sessions than the recording has.
 pub fn Held.leaves_some_out(held: Held) -> bool { held.history.leaves_some_out() }
 /// It is filled as at rest, around this hour and up to `until`.
 pub fn Held.waits_at(held: Held, at: record.file.RunHour, until: i32) {
@@ -651,7 +648,7 @@ pub fn Held.waits_at(held: Held, at: record.file.RunHour, until: i32) {
 pub fn Held.is_of(held: Held, run: u32) -> bool { held.follows(run) || held.awaits_first_run() && held.asked_now().run == run }
 /// Only the keys of the session about to be shown. A failed read waits until that session is on screen, where it can be retried without starving the present one.
 pub fn Held.wants_keys(held: Held, run: u32) -> bool {
-    !held.is_whole() && held.unread.is_none() && !held.is_put_off && held.is_of(run) && held.next() == .Some(.Runs)
+    held.unread.is_none() && !held.is_put_off && held.is_of(run) && held.next() == .Some(.Runs)
 }
 priv fn Held.awaits_first_run(held: Held) -> bool { held.left.contains(.Runs) }
 /// Whether it knows this session.
@@ -729,6 +726,7 @@ priv fn Held.step_room(held: Held, on: record.file.Recording, step: HoldStep, fi
             if is_on_the_way && held.ahead < map.hour.HOURS_BESIDE.len() { BASE_ROOM + held.history.ahead_bytes(on, asked, held.direction, map.hour.HOURS_BESIDE[held.ahead]) } else { BASE_ROOM }
         }
         .Runs => BASE_ROOM + held.history.follow_bytes(on, held.session(on))
+        .Notes => BASE_ROOM + held.history.notes_bytes(on)
         .Columns => {
             let open_room = if held.wants_open() { held.history.open_near_bytes(hand, held.open_limit) } else { 0 }
             if held.lacks_plan || held.plans.is_empty() {
@@ -791,6 +789,7 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mu
         return news
     }
     match step {
+        .Notes => news.notes = held.history.read_notes(on)
         .Open => {
             let opened = held.history.open_near_if(hand, fits, held.open_limit)
             news.is_put_off = opened.is_put_off
@@ -1204,7 +1203,7 @@ priv fn Held.unheld_columns(held: Held) -> map.hour.Wanted {
 /// Takes in what was read: under 0.1 ms, no file and no copy. None when it no longer fits, because something else was taken in meanwhile: then
 /// read the step again, which `next` still names. Behind it every view shows its hour anew by itself.
 pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
-    let HeldNews { step, opened, followed, ahead, plans, pieces, is_filled, is_put_off, was_left, unread, rewritten, near, played_from, marks, straits, raids, refused, tried, works, kept } = move news
+    let HeldNews { step, opened, followed, ahead, notes, plans, pieces, is_filled, is_put_off, was_left, unread, rewritten, near, played_from, marks, straits, raids, refused, tried, works, kept } = move news
     held.is_put_off = is_put_off
     held.unread = unread.clone()
     held.rewritten = rewritten
@@ -1241,6 +1240,7 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
             return .None
         }
     }
+    if move notes is .Some(own) { held.history.take_notes(own) }
     if step == .Ahead {
         // A no means that the history is another one by now, and then nobody needs them.
         for own in move ahead { let _ = held.history.take_ahead(own) }

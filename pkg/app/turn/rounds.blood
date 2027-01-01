@@ -896,7 +896,7 @@ priv fn pass_found(from_: std.sync.Channel<map.view.HeldPast>, to: std.sync.Chan
     }
 }
 priv fn read_step(move due: HoursStep, given: map.view.MapGiven, source: map.view.Source, leaves: u64, signs: MapSigns, found: std.sync.Channel<map.view.HeldPast>, inbox: Inbox) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
-    let what = match due { .Newer(_) => "hours of the map: a newer save", .Hold(_) => "hours of the map: a step", .HoldNext(_) => "hours of the map: a step for all sessions", .Unpack(_) => "hours of the map: the shown one is unpacked", .Part(_) => "", .Past(_) => "hours of the map: what the hours before tell" }
+    let what = match due { .Newer(_) => "hours of the map: a newer save", .Hold(_) => "hours of the map: a step", .HoldNext(_) => "hours of the map: a step of the next session", .Unpack(_) => "hours of the map: the shown one is unpacked", .Part(_) => "", .Past(_) => "hours of the map: what the hours before tell" }
     let from = inbox.marks.begin()
     defer inbox.marks.end(from, { => what.clone() })
     match due {
@@ -1076,7 +1076,7 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     let due = hours.held.due(source.on, asks, a.own.maps.owes_hours && a.may_hold_hours() && wants_steps)
     let .Some(due) = due else {
         if unpacks is .Some(at) { return .Some(.Unpack(at)) }
-        if step_beside(source, fills is .Some(_)) is .Some(step) { return .Some(.HoldNext(step)) }
+        if a.step_at_rest(source, fills is .Some(_)) is .Some(step) { return .Some(.HoldNext(step)) }
         return if keeps_at_rest(source, looks, given, fills is .Some(_)) is .Some(own) { .Some(.Past(own)) } else { .None }
     }
     if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps || unpacks is .None && fills is .Some(_)) { return if unpacks is .Some(at) { .Some(.Unpack(at)) } else { .None } }
@@ -1156,7 +1156,7 @@ priv fn App.begin_due_step(mut a: App, still: MapStill, signs: MapSigns, steps: 
         return true
     }
     let .Some(due) = source.held.due_now(source.on, asks, gives_way, a.own.maps.owes_hours && wants_steps) else {
-        if !gives_way && step_beside(source, is_filled) is .Some(step) {
+        if !gives_way && a.step_at_rest(source, is_filled) is .Some(step) {
             signs.begin_reading()
             let _ = steps.send(HoursDue { step: .HoldNext(step) })
             return true
@@ -1178,12 +1178,17 @@ priv fn App.begin_due_step(mut a: App, still: MapStill, signs: MapSigns, steps: 
     }
     true
 }
-/// Only at rest, after the shown session has its hours. The session kept for a jump back needs no more work.
-fn step_beside(source: map.view.Source, fills_at_rest: bool) -> Option<map.view.HoldStep> {
-    if !fills_at_rest { return .None }
+/// The step that is due of the next session's memory: only at rest, and only once the shown session has all that it needs.
+priv fn App.step_at_rest(a: App, source: map.view.Source, fills_at_rest: bool) -> Option<map.view.HoldStep> {
+    if fills_at_rest { step_beside(source, a.border_ahead(source.line, source.held.hand_hour())?) } else { .None }
+}
+/// The same for the session behind this border. One that was kept for the way back needs no more work.
+fn step_beside(source: map.view.Source, border: record.file.RunHour) -> Option<map.view.HoldStep> {
     let next = source.next?
-    if !next.is_whole() { return .None }
+    if !next.is_of(border.run) { return .None }
     let step = next.next()?
+    // It gets those of the shown one when it takes its place.
+    if step == .Notes { return .None }
     next.orders()
     .Some(step)
 }
@@ -1202,7 +1207,8 @@ fn App.awaits_click(a: App) -> bool { a.awaits_map_click() || !a.is_hour_moving(
 /// hour is there.
 priv fn App.has_ground_alone(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].has_ground_alone() }
 /// Whether the memories change places. Not under a hand that pulls over a border: the one that comes would have nothing of what is shown, and the map would stand until the hand rests.
-priv fn App.goes_elsewhere(a: App, source: map.view.Source) -> bool { source.is_elsewhere() && !a.has_ground_alone() }
+/// Nor before the hour of a jump stands: it is made all the same, and would be made once more behind it.
+priv fn App.goes_elsewhere(a: App, source: map.view.Source) -> bool { source.is_elsewhere() && !a.has_ground_alone() && (a.is_hour_moving() || !a.lacks_shown_hour()) }
 /// Whether the hour to which somebody has gone is being worked out.
 priv fn App.awaits_sought(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].awaits_sought() }
 /// What somebody clicks ends the work for other hours. Nothing of it is lost: a step gives what it has.
@@ -1274,7 +1280,7 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
         a.clock.is_due = true
     }
     while move signs.newer.try_recv() is .Ok(one) { a.take_newer(mut hours, signs.next_begun, move one) }
-    a.follow_all(mut hours, signs)
+    a.follow_next(mut hours, signs)
     while move signs.for_still.try_recv() is .Ok(one) {
         let (own, told) = (move one).split()
         let whose = own_still_of(others, own.still)
@@ -1314,12 +1320,16 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
     if a.own.maps.live.is_empty() { return }
     ask_hours(a.own.maps, with_, mut hours, mut asked)
 }
-/// The first hour of the session that the play is about to enter.
-priv fn App.border_ahead(a: App, line: record.hour.Line, hand: record.file.RunHour) -> Option<record.file.RunHour> {
-    let at = line.stretches.find_index({ own => own.run == hand.run && own.first <= hand.hour && hand.hour <= own.last })?
-    let reaches = hand.hour.to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
-    if at + 1 == line.stretches.len() || line.stretches[at].last.to_f64() >= reaches { return .None }
-    .Some(record.file.RunHour { run: line.stretches[at + 1].run, hour: line.stretches[at + 1].first })
+/// How many hours a play goes through in `PLAYED_FROM_REST`.
+priv fn App.hours_ahead(a: App) -> f64 { a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST }
+/// Where a play comes to another session in that time: the first hour there.
+priv fn App.border_ahead(a: App, line: record.hour.Line, hand: record.file.RunHour) -> Option<record.file.RunHour> { border_within(line.stretches, hand, a.hours_ahead()) }
+/// The same within so many hours. A session that was loaded and left within the same hour has none of its own, so the play goes on into the one behind it.
+fn border_within(stretches: [record.hour.Stretch], hand: record.file.RunHour, hours: f64) -> Option<record.file.RunHour> {
+    let at = stretches.find_index({ own => own.run == hand.run && own.first <= hand.hour && hand.hour <= own.last })?
+    if stretches[at].last.to_f64() >= hand.hour.to_f64() + hours { return .None }
+    let next = stretches[at + 1..].find_index({ own => own.first <= own.last })?
+    .Some(record.file.RunHour { run: stretches[at + 1 + next].run, hour: stretches[at + 1 + next].first })
 }
 /// Share the next session's row keys with the first pictures made across the border.
 priv fn App.orders_keys(a: App, source: map.view.Source) -> bool {
@@ -1330,31 +1340,24 @@ priv fn App.orders_keys(a: App, source: map.view.Source) -> bool {
     next.orders()
     true
 }
-/// At rest, keep filling the same memory of all sessions until it can replace the shown one.
-priv fn App.follow_all(mut a: App, mut hours: StillHours, signs: MapSigns) needs { Errands } {
-    if !hours.held.leaves_some_out() || a.own.maps.is_for_films || a.has_ground_alone() { return }
+/// The memory has the session that is shown and no other one: a campaign of twenty years would lie in it whole, for a play that goes through a year in twelve seconds. Where a play comes near a border, or would from where it rests, the next session
+/// begins beside it and takes its place there. The one before stays for a hand that goes back; a play that is as far behind the border as it was before it doesn't.
+priv fn App.follow_next(mut a: App, mut hours: StillHours, signs: MapSigns) needs { Errands } {
     let hand = hours.held.hand_hour()
-    if a.is_playing() {
-        if a.said.is_short || !hours.held.follows(hand.run) { return }
-        let .Some(border) = a.border_ahead(hours.line, hand) else { return }
-        if hours.next.is_empty() || !hours.next[0].is_of(border.run) {
-            drop_next(mut hours, signs.next_begun)
-            hours.next.push(hours.held.for_session(hours.hand.recording, border))
-        }
+    if !hours.held.leaves_some_out() || !hours.held.follows(hand.run) || a.own.maps.is_for_films || a.has_ground_alone() || a.said.is_short { return }
+    if !a.is_playing() && a.fills_to(hours.line) is .None { return }
+    let .Some(border) = a.border_ahead(hours.line, hand) else {
+        let is_past = hours.line.stretches.any({ own => own.run == hand.run && own.first.to_f64() + a.hours_ahead() < hand.hour.to_f64() })
+        if a.is_playing() && is_past { drop_next(mut hours, signs.next_begun) }
         return
     }
-    let .Some(until) = a.fills_to(hours.line) else { return }
-    if hours.next.is_empty() || !hours.next[0].is_whole() {
-        if !(hours.held.next() is .None | .Some(.Open)) { return }
+    if hours.next.is_empty() || !hours.next[0].is_of(border.run) {
         drop_next(mut hours, signs.next_begun)
-        hours.next.push(hours.held.for_all(hours.hand.recording, hand))
+        hours.next.push(hours.held.for_session(hours.hand.recording, border))
     }
-    hours.next[0].waits_at(hand, until)
-    if hours.next[0].next() is .Some(_) || !hours.next[0].follows(hand.run) { return }
-    a.go_over(mut hours, signs)
-    drop_next(mut hours, signs.next_begun)
+    if !a.is_playing() { hours.next[0].waits_at(border, (border.hour.to_f64() + a.hours_ahead()).min(2.0e9).to_i64().to_i32()) }
 }
-/// Another memory takes the place of this one: that of all sessions, or where the hand has gone into a session that nobody follows, one that begins there. This one stays for the way back, unless memory is short.
+/// The memory of the session in which the hand is takes the place of this one: the one that was filled beside it, or where nobody follows that session, one that begins there. This one stays for the way back, unless memory is short.
 /// What the steps of each were at goes with it.
 fn App.go_over(mut a: App, mut hours: StillHours, signs: MapSigns) needs { Errands } {
     let hand = hours.held.hand_hour()
@@ -1540,7 +1543,9 @@ priv fn App.leaves_lent(mut a: App, still: MapStill, signs: MapSigns) -> bool {
     }
     let sample = a.state.map_sample()
     if sample is .Some(at) && still.source is .Some(own) { a.own.maps.follow_jump(at.generation, !at.playing && !own.held.is_passing()) }
-    a.own.maps.follow_first(a.clock.now, a.is_hour_moving(), a.lacks_shown_hour())
+    // A memory that doesn't know the session brings its hour no sooner: the view reads that of the file, and following the session meanwhile would take the threads from it and have the hour made once more.
+    let has_session = still.source is .Some(own) && own.held.follows(own.held.hand_hour().run)
+    a.own.maps.follow_first(a.clock.now, a.is_hour_moving(), has_session && a.lacks_shown_hour())
     let is_awaited = a.awaits_page()
     if a.own.maps.follow_page(a.clock.now, is_awaited) && signs.is_reading() { still.leave_step() }
     if still.lent is .Some(lent) && still.holds is .Some(holds) { a.request_more_parts(lent.given.world, signs, holds) }

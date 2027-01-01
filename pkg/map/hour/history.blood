@@ -115,7 +115,12 @@ pub struct History {
     named: Vec<Vec<NamedHours>>
     /// For the lanes of each plan the hours of which it has nothing left (`FillPlan.rests`).
     resting: Vec<LanesAtRest> = []
+    /// The recorder's notes of runs that are left out (`RunHistory.is_left_out`), each run once.
+    told: Vec<RunNotes> = []
 }
+
+/// The recorder's notes of one run. An hour of a run that nobody holds is read from the file, but when a table was read last may stand anywhere before it, so all notes up to it have to be gone through: a third of what the hour takes.
+pub struct RunNotes { place: record.file.RunRef, notes: Result<Option<record.hour.ReadMarks>, record.file.Refused> }
 
 /// Lanes from one up to another that a plan holds near the hand alone. In `hours` they are whole, in every run. `has_rested`: they were for some hours before.
 @derive(Copy)
@@ -171,6 +176,8 @@ fn History.lane_again(history: History, column: record.file.Column, before: Opti
 /// The bytes that it takes in memory.
 pub fn History.memory(history: History) -> u64 {
     let bytes = history.rows.memory() + history.seed.memory()
+    for own in history.told { if own.notes is .Ok(.Some(marks)) { bytes += marks.memory() } }
+    for own in history.runs { if own.notes is .Ok(.Some(marks)) { bytes += marks.memory() } }
     for chapter in history.chapters {
         bytes += 8 * chapter.marks.len()
         for lane in chapter.lanes { for era in lane { bytes += era.memory() } }

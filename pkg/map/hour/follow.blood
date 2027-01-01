@@ -92,7 +92,10 @@ pub fn FollowBegun.is_for(begun: FollowBegun, history: History, on: record.file.
 priv fn is_wanted(only: Option<u32>, run: u32) -> bool { only is .None || only == .Some(run) }
 priv fn History.begins_to_follow(history: History, on: record.file.Recording, only: Option<u32>) -> FollowBegun {
     let early: Vec<Early> = []
-    for at in 0..on.runs.len() { if history.same_run(on.container.runs[at]) is .None && is_wanted(only, on.runs[at].directory.run) { early.push(Early { run: .Some(at), notes: .None, table: 0, rows: KeysRead.nothing() }) } }
+    for at in 0..on.runs.len() {
+        if history.same_run(on.container.runs[at]) is .Some(_) || !is_wanted(only, on.runs[at].directory.run) { continue }
+        early.push(Early { run: .Some(at), notes: if history.told_of(on.container.runs[at]) is .Some(own) { .Some(own.notes.clone()) } else { .None }, table: 0, rows: KeysRead.nothing() })
+    }
     for table in 0..history.rows.tables.len() { early.push(Early { run: .None, notes: .None, table, rows: KeysRead.nothing() }) }
     FollowBegun { made_for: history.stamp, digest: on.container.digest, part: .Early, only, news: Followed.nothing(history.stamp, history.lanes.len()), early, ..FollowBegun.nothing() }
 }
@@ -582,6 +585,42 @@ priv fn Followed.keep_looks(mut news: Followed, history: History, run: u64, chap
 /// The recorder's notes of the run at this place.
 fn notes_of(on: record.file.Recording, at: u64) -> Result<Option<record.hour.ReadMarks>, record.file.Refused> needs { record.file.Reading, std.tasks.Tasks } {
     try on.read_marks_parallel(on.runs[at])
+}
+
+/// The notes of a run that is left out, as long as it lies where it did.
+fn History.told_of(history: History, place: record.file.RunRef) -> Option<view RunNotes> from { history } {
+    let .Some(at) = history.told.find_index({ own => own.place == place }) else { return .None }
+    .Some(history.told[at])
+}
+/// The next run that is left out and whose notes nobody has read.
+priv fn History.owes_notes(history: History) -> Option<u64> { history.runs.find_index({ own => own.is_left_out && own.place is .Some(place) && history.told_of(place) is .None }) }
+/// Whether there is one.
+pub fn History.lacks_notes(history: History) -> bool { history.owes_notes() is .Some(_) }
+/// How many bytes `read_notes` needs.
+pub fn History.notes_bytes(history: History, on: record.file.Recording) -> u64 {
+    let .Some(run) = history.owes_notes() else { return 0 }
+    let .Some(place) = history.runs[run].place else { return 0 }
+    if on.container.runs.find_index({ own => own == place }) is .Some(at) { on.marks_bytes(on.runs[at]) } else { 0 }
+}
+/// The notes of that one. A file that has the run elsewhere by now refuses, so that nobody asks it for the same again. None: nobody lacks any.
+pub fn History.read_notes(history: History, on: record.file.Recording) -> Option<RunNotes> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(place) = history.runs[history.owes_notes()?].place else { return .None }
+    let notes: Result<Option<record.hour.ReadMarks>, record.file.Refused> = if on.container.runs.find_index({ own => own == place }) is .Some(at) { notes_of(on, at) } else { .Err(record.file.damaged("the recorder's read marks", "lie in another place by now")) }
+    .Some(RunNotes { place: place.clone(), notes })
+}
+/// What was known of the run before goes: the file has it in another place by now.
+pub fn History.take_notes(mut history: History, move notes: RunNotes) {
+    let run = notes.place.run
+    history.told.retain { own => own.place.run != run }
+    history.told.push(notes)
+}
+/// Takes over what another history of the recording has read of runs of which this one has nothing, also of those that it follows itself: this one may leave them out.
+pub fn History.learn_notes(mut history: History, other: History) {
+    for own in other.told { history.learn(own.place, own.notes) }
+    for own in other.runs { if !own.is_left_out && own.place is .Some(place) { history.learn(place, own.notes) } }
+}
+priv fn History.learn(mut history: History, place: record.file.RunRef, notes: Result<Option<record.hour.ReadMarks>, record.file.Refused>) {
+    if !history.told.any({ own => own.place.run == place.run }) { history.told.push(RunNotes { place: place.clone(), notes: notes.clone() }) }
 }
 
 /// Brings a history that was filled beside an earlier state of this one up to its state now, so that it can join. Only the chapters that this one has

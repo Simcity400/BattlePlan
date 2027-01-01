@@ -14,14 +14,48 @@ const SLICE_READS: record.file.TableId = record.file.TableId.Recorded(185)
 /// The hours in which a table was read, or was not, against its rule.
 struct TableMarks {
     table: u16
-    read: Vec<i32>
-    unread: Vec<i32>
+    read: HourSet = HourSet {}
+    unread: HourSet = HourSet {}
     /// Read, and all of it, although the rule takes a slice.
-    whole: Vec<i32>
+    whole: HourSet = HourSet {}
 }
+/// Hours that ascend, as stretches without a hole from the first to the last one: a table that is read once a month has a note for every other hour, and a long session 700,000 notes.
+struct HourSet { stretches: Vec<(i32, i32)> = [] }
+fn HourSet.of(hours: [i32]) -> HourSet {
+    let out = HourSet {}
+    for hour in hours { out.push(hour) }
+    out
+}
+/// A later hour than all that are in it.
+fn HourSet.push(mut hours: HourSet, hour: i32) { hours.add(hour, hour) }
+priv fn HourSet.add(mut hours: HourSet, first: i32, last: i32) {
+    let count = hours.stretches.len()
+    if count > 0 && hours.stretches[count - 1].1.to_i64() + 1 == first.to_i64() { hours.stretches[count - 1].1 = last } else { hours.stretches.push((first, last)) }
+}
+/// Hours that all come later.
+priv fn HourSet.append(mut hours: HourSet, later: HourSet) { for own in later.stretches { hours.add(own.0, own.1) } }
+/// The stretch with the last of the hours up to this one.
+priv fn HourSet.up_to(hours: HourSet, hour: i32) -> Option<(i32, i32)> {
+    let count = hours.stretches.partition_point({ own => own.0 <= hour })
+    if count == 0 { .None } else { .Some(hours.stretches[count - 1]) }
+}
+fn HourSet.holds(hours: HourSet, hour: i32) -> bool { if hours.up_to(hour) is .Some(own) { hour <= own.1 } else { false } }
+/// The last of the hours that is not after `hour` nor before `floor`.
+priv fn HourSet.latest(hours: HourSet, floor: i32, hour: i32) -> Option<i32> {
+    let last = std.num.min(hours.up_to(hour)?.1, hour)
+    if last >= floor { .Some(last) } else { .None }
+}
+priv fn HourSet.first(hours: HourSet) -> Option<i32> { if hours.stretches.is_empty() { .None } else { .Some(hours.stretches[0].0) } }
+priv fn HourSet.ends_at(hours: HourSet, hour: i32) -> bool { let count = hours.stretches.len(); count > 0 && hours.stretches[count - 1].1 == hour }
 
 /// What the recorder noted in one run.
 pub struct ReadMarks { tables: Vec<TableMarks> }
+
+pub fn ReadMarks.memory(marks: ReadMarks) -> u64 {
+    let stretches: u64 = 0
+    for own in marks.tables { stretches += own.read.stretches.len() + own.unread.stretches.len() + own.whole.stretches.len() }
+    8 * stretches
+}
 
 /// The hours the values of a table are from.
 @derive(Copy, Eq)
@@ -48,6 +82,13 @@ pub struct Sampling {
     priv sliced: bool
 }
 
+/// How many bytes they take unpacked.
+pub fn record.file.Recording.marks_bytes(on: record.file.Recording, run: record.file.Run) -> u64 {
+    let .Ok(.Some(table)) = (try on.marks_log(run)) else { return 0 }
+    let bytes: u64 = 0
+    for block in table.log_blocks { bytes += block.section.extent.raw.to_u64() }
+    bytes
+}
 /// Reads the notes of a run, once for all questions about it. A recording that was made before the recorder kept them has none.
 pub fn record.file.Recording.read_marks(on: record.file.Recording, run: record.file.Run, mut unpacker: record.file.Unpacker) -> Option<ReadMarks> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(table) = on.marks_log(run)? else { return unmarked(run) }
@@ -83,12 +124,8 @@ pub fn record.file.Recording.read_marks_parallel(on: record.file.Recording, run:
         let own = part?
         for tm in move own.tables {
             let at = table_slot(mut marks, mut index, tm.table)
-            if !tm.read.is_empty() { marks.tables[at].check_next(tm.read[0])? }
-            if !tm.unread.is_empty() { marks.tables[at].check_next(tm.unread[0])? }
-            if !tm.whole.is_empty() { marks.tables[at].check_next(tm.whole[0])? }
-            if !tm.read.is_empty() { marks.tables[at].read.append_copy(tm.read) }
-            if !tm.unread.is_empty() { marks.tables[at].unread.append_copy(tm.unread) }
-            if !tm.whole.is_empty() { marks.tables[at].whole.append_copy(tm.whole) }
+            for first in [tm.read.first(), tm.unread.first(), tm.whole.first()] { if first is .Some(hour) { marks.tables[at].check_next(hour)? } }
+            marks.tables[at].append(tm)
         }
     }
     .Some(marks)
@@ -100,7 +137,7 @@ priv fn table_slot(mut marks: ReadMarks, mut index: Vec<u64>, table: u16) -> u64
     let slot = index[key]
     if slot != 0 { return slot - 1 }
     let at = marks.tables.len()
-    marks.tables.push(TableMarks { table, read: [], unread: [], whole: [] })
+    marks.tables.push(TableMarks { table })
     index[key] = at + 1
     at
 }
@@ -187,14 +224,12 @@ priv fn LastReads.read_before(mut own: LastReads, on: record.file.Recording, log
 }
 priv fn ReadMarks.put_behind(mut marks: ReadMarks, later: TableMarks, last: i32) fails { record.file.Refused } {
     if marks.tables.is_empty() {
-        marks.tables.push(TableMarks { table: later.table, read: [], unread: [], whole: [] })
-    } else if starts_at(later.read, last) || starts_at(later.unread, last) || starts_at(later.whole, last) {
+        marks.tables.push(TableMarks { table: later.table })
+    } else if later.read.first() == .Some(last) || later.unread.first() == .Some(last) || later.whole.first() == .Some(last) {
         // Only the final hour of this block can also occur in the next one.
         marks.tables[0].check_next(last)?
     }
-    marks.tables[0].read.append_copy(later.read)
-    marks.tables[0].unread.append_copy(later.unread)
-    marks.tables[0].whole.append_copy(later.whole)
+    marks.tables[0].append(later)
 }
 
 @cold
@@ -215,32 +250,13 @@ priv fn ReadMarks.add_indexed(mut marks: ReadMarks, mut index: Vec<u64>, table: 
     if whole { marks.tables[at].whole.push(hour) } else if read { marks.tables[at].read.push(hour) } else { marks.tables[at].unread.push(hour) }
 }
 
+priv fn TableMarks.append(mut marks: TableMarks, later: TableMarks) {
+    marks.read.append(later.read)
+    marks.unread.append(later.unread)
+    marks.whole.append(later.whole)
+}
 priv fn TableMarks.check_next(marks: TableMarks, hour: i32) fails { record.file.Refused } {
-    if ends_at(marks.read, hour) || ends_at(marks.unread, hour) || ends_at(marks.whole, hour) { fail marks_refused("hold two for one table and hour") }
-}
-
-priv fn starts_at(hours: [i32], hour: i32) -> bool { hours.len() > 0 && hours[0] == hour }
-priv fn ends_at(hours: [i32], hour: i32) -> bool { hours.len() > 0 && hours[hours.len() - 1] == hour }
-
-/// The number of hours up to `hour`.
-priv fn count_up_to(hours: [i32], hour: i32) -> u64 {
-    let (low, high) = (0u64, hours.len())
-    while low < high {
-        let middle = (low + high) / 2
-        if hours[middle] <= hour { low = middle + 1 } else { high = middle }
-    }
-    low
-}
-
-priv fn holds(hours: [i32], hour: i32) -> bool {
-    let count = count_up_to(hours, hour)
-    count > 0 && hours[count - 1] == hour
-}
-
-/// The last of the hours that is not after `hour` nor before `floor`.
-priv fn latest(hours: [i32], floor: i32, hour: i32) -> Option<i32> {
-    let count = count_up_to(hours, hour)
-    if count > 0 && hours[count - 1] >= floor { .Some(hours[count - 1]) } else { .None }
+    if marks.read.ends_at(hour) || marks.unread.ends_at(hour) || marks.whole.ends_at(hour) { fail marks_refused("hold two for one table and hour") }
 }
 
 /// The last hour up to `hour` that falls on `slot` of the day.
@@ -253,26 +269,14 @@ priv fn later(a: Option<i32>, b: Option<i32>) -> Option<i32> {
 
 /// Goes back from `from` in steps of the rule to the last hour that no note takes back.
 priv fn back(marks: TableMarks, from: i32, step: i32, floor: i32) -> Option<i32> {
-    let at = count_up_to(marks.unread, from)
     let hour = from.to_i64()
     while hour >= floor.to_i64() {
-        while at > 0 && marks.unread[at - 1].to_i64() > hour { at -= 1 }
-        if at == 0 || marks.unread[at - 1].to_i64() != hour { return .Some(hour.to_i32()) }
-        // A table that is read once a month or never has a note for every other hour, so the hours without a hole are passed at once.
-        at = unbroken(marks.unread, at - 1)
-        hour -= ((hour - marks.unread[at].to_i64()) / step.to_i64() + 1) * step.to_i64()
+        let Option.Some((first, last)) = marks.unread.up_to(hour.to_i32()) else { return .Some(hour.to_i32()) }
+        if last.to_i64() < hour { return .Some(hour.to_i32()) }
+        // The hours without a hole are passed at once.
+        hour -= ((hour - first.to_i64()) / step.to_i64() + 1) * step.to_i64()
     }
     .None
-}
-/// The first of the hours that lead up to the one at `last` without a hole.
-priv fn unbroken(hours: [i32], last: u64) -> u64 {
-    if last == 0 || hours[last - 1].to_i64() + 1 != hours[last].to_i64() { return last }
-    let (low, high) = (0u64, last)
-    while low < high {
-        let middle = (low + high) / 2
-        if hours[last].to_i64() - hours[middle].to_i64() == (last - middle).to_i64() { high = middle } else { low = middle + 1 }
-    }
-    low
 }
 
 priv fn sampled_from(last: Option<i32>) -> SampledAt { if last is .Some(hour) { .Hour(hour) } else { .Unread } }
@@ -294,23 +298,23 @@ pub fn sampling(table: record.file.TableDirectory, marks: Option<ReadMarks>, hou
         }
         return made
     }
-    let none = TableMarks { table: 0, read: [], unread: [], whole: [] }
+    let none = TableMarks { table: 0 }
     let own: view TableMarks = if table.table is .Recorded(id) && all.tables.find_index({ held => held.table == id }) is .Some(at) { all.tables[at] } else { none }
     let by_rule = match table.refresh {
         .Hourly | .Sliced => true
         .Static => false
         .Daily { .. } => on_slot(hour, slot) == hour
     }
-    made.read = holds(own.read, hour) || holds(own.whole, hour) || (!holds(own.unread, hour) && by_rule)
-    made.whole = holds(own.whole, hour)
-    let against = later(latest(own.read, floor, hour), latest(own.whole, floor, hour))
+    made.read = own.read.holds(hour) || own.whole.holds(hour) || (!own.unread.holds(hour) && by_rule)
+    made.whole = own.whole.holds(hour)
+    let against = later(own.read.latest(floor, hour), own.whole.latest(floor, hour))
     made.last = match table.refresh {
         .Hourly | .Sliced => later(back(own, hour, 1, floor), against)
         .Static => against
         .Daily { .. } => later(back(own, on_slot(hour, slot), PERIOD, floor), against)
     }
     if sliced {
-        let whole = latest(own.whole, floor, hour)
+        let whole = own.whole.latest(floor, hour)
         made.sampled = .ByOwner
         made.slots = [later(back(own, on_slot(hour, owner), PERIOD, floor), whole) for owner in 0..PERIOD]
     } else {

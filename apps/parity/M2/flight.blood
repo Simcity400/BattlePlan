@@ -758,7 +758,7 @@ priv fn fly_until(of: WholeHour, given: map.view.MapGiven, source: map.view.Sour
     // Whatever comes until the next picture belongs to it.
     log.begin()
 }
-priv fn name_of(step: map.view.HoldStep) -> str { match step { .Open => "open", .Ahead => "ahead", .Runs => "runs", .Columns => "columns", .Past => "past" } }
+priv fn name_of(step: map.view.HoldStep) -> str { match step { .Open => "open", .Ahead => "ahead", .Runs => "runs", .Columns => "columns", .Notes => "notes", .Past => "past" } }
 
 fn Log.begin(mut log: Log) needs { sys.process.Native } {
     if log.since != 0 { return }

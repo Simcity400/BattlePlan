@@ -7,7 +7,7 @@ priv fn table(refresh: record.file.Refresh) -> record.file.TableDirectory {
     }
 }
 
-priv fn noted(read: Vec<i32>, unread: Vec<i32>, whole: Vec<i32>) -> ReadMarks { ReadMarks { tables: [TableMarks { table: 9, read: read.clone(), unread: unread.clone(), whole: whole.clone() }] } }
+priv fn noted(read: Vec<i32>, unread: Vec<i32>, whole: Vec<i32>) -> ReadMarks { ReadMarks { tables: [TableMarks { table: 9, read: HourSet.of(read), unread: HourSet.of(unread), whole: HourSet.of(whole) }] } }
 
 test "without notes a table was read when its rule says" {
     let hourly = sampling(table(.Hourly), .None, 100, 0)
@@ -46,12 +46,12 @@ test "the last hour without a note is found over notes with and without holes" {
     // Never read from hour 3 to 200 but for two hours, and then every other hour.
     let unread: Vec<i32> = [hour for hour in 3i32..200 if hour != 60 && hour != 137]
     for hour in 200i32..240 { if hour % 2 == 0 { unread.push(hour) } }
-    let marks = TableMarks { table: 9, read: [], unread, whole: [] }
+    let marks = TableMarks { table: 9, unread: HourSet.of(unread) }
     for step in [1i32, 2, 24] {
         for floor in [0i32, 3, 61, 138] {
             for hour in 0i32..245 {
                 let wanted = hour
-                while wanted >= floor && holds(marks.unread, wanted) { wanted -= step }
+                while wanted >= floor && marks.unread.holds(wanted) { wanted -= step }
                 assert back(marks, hour, step, floor) == (if wanted >= floor { .Some(wanted) } else { .None })
             }
         }
