@@ -53,6 +53,21 @@ test "a country is looked up before the header takes it" {
     let done = header.step(.Resolved(Resolved { token, holder: .Some("SOV") }))?
     assert done.len() == 1 && done[0] is .Dropped { .. } && header.kind() == "player"
 }
+test "a chosen country goes along into another recording by its tag, and comes back where nobody has it for a while" {
+    let header = Header.new()
+    let at = Moment { branch: 1, hour: 5 }
+    assert header.step(.Bring(.Some(Pick { tag: "GER#4", slot: 4 })))?.is_empty() && header.followed() is .Gone(own) && own.tag == "GER"
+    let asked = header.step(.At(at))?
+    let .Find { token, tag, .. } = asked[0] else { assert false; return }
+    assert tag == "GER" && header.step(.Found { token, slot: .None })?.is_empty() && header.kind() == "gone"
+    let again = header.step(.At(Moment { hour: 6, ..at }))?
+    let .Find { token: next, .. } = again[0] else { assert false; return }
+    assert (try header.step(.Found { token, slot: .Some(9) })) is .Err(.Stale)
+    let _ = header.step(.Found { token: next, slot: .Some(5) })?
+    assert header.followed() is .Country(own) && own == (Pick { tag: "GER", slot: 5 }) && header.step(.At(at))?[0] is .Resolve { slot: 5, .. }
+    // Who followed the player there follows him here too.
+    assert header.step(.Bring(.None))?.is_empty() && header.kind() == "player"
+}
 test "notes that say nothing are forgotten" {
     let id = RecordingId { text: "r" }
     let notes = CampaignNotes.new()

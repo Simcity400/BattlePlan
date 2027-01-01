@@ -143,10 +143,16 @@ priv fn App.head_open(mut app: App) {
 priv fn App.follow_header(mut app: App, before: Option<settings.campaigns.Moment>, mut effects: Vec<AppEffect>) {
     app.head_open()
     let (.Some(role), .Some(at)) = (app.campaigns.shown_role(), app.moment()) else { return }
-    if before == .Some(at) && app.resume.is_none() { return }
+    let has_left = app.brings is .Some(own) && own.from != role
+    if before == .Some(at) && app.resume.is_none() && !has_left { return }
+    let is_brought = false
+    if has_left && std.mem.replace(mut app.brings, .None) is .Some(own) && own.into == role && app.headed_at(role) is .Some(i) {
+        let _ = try app.headers[i].header.step(.Bring(own.chosen))
+        is_brought = true
+    }
     if app.headed_at(role) is .Some(i) && (try app.headers[i].header.step(.At(at))) is .Ok(found) { take(mut effects, header_effects(role, found)) }
     let .Some(resumed) = std.mem.replace(mut app.resume, .None) else { return }
-    if resumed.role == role && resumed.place.header is .Some(pick) && app.headed_at(role).is_some() { add(mut effects, try app.headed(role, .Choose { pick: pick.clone(), at })) }
+    if !is_brought && resumed.role == role && resumed.place.header is .Some(pick) && app.headed_at(role).is_some() { add(mut effects, try app.headed(role, .Choose { pick: pick.clone(), at })) }
 }
 
 /// Where the map belongs now.

@@ -958,6 +958,38 @@ test "the shown file stays until the other one is open, the finger stands at the
     let _ = app.step(.Campaign(role, .Close))?
     assert app.campaigns().roles().is_empty()
 }
+/// The header asked where a tag stands, or who stands in a place, and hears it. Says what it was asked for.
+priv fn App.hears_of_country(mut app: App, effects: [AppEffect], slot: u32, tag: str) -> str fails { settings.machine.Undone } {
+    for effect in effects {
+        let .Header(role, own) = effect else { continue }
+        match own {
+            .Find { token, tag: wanted, .. } => { let _ = app.step(.Header(role, .Found { token, slot: .Some(slot) }))?; return "tag $wanted" }
+            .Resolve { token, slot: wanted, .. } => { let _ = app.step(.Header(role, .Resolved(settings.campaigns.Resolved { token, holder: .Some(tag.clone()) })))?; return "place $wanted" }
+            .Dropped { .. } => {}
+        }
+    }
+    "nothing"
+}
+priv fn App.follows(app: App) -> str { if app.campaigns().shown_role() is .Some(role) && app.followed(role) is .Country(pick) { "${pick.tag} in ${pick.slot}" } else { "nobody" } }
+test "a country that was chosen stays chosen in the campaign's other file, where it has another place" {
+    let (app, one, two) = in_two_files()?
+    let _ = app.opens(.Open(two.path.clone()), two)?
+    let role = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 9 }
+    let asked = app.step(.Header(role, .Pick(settings.campaigns.Pick { tag: "ENG", slot: 3 })))?
+    assert app.hears_of_country(asked, 3, "ENG")? == "place 3" && app.follows() == "ENG in 3"
+    let back: Vec<AppEffect> = []
+    for effect in app.step(.Playback(.Seek(30)))? {
+        if effect is .Campaign(into, .Open { token, .. }) { back = app.step(.Campaign(into, .Opened(settings.campaigns.OpenedAs { token, recording: one.clone() })))? }
+    }
+    assert app.stands_told() == "a 30" && app.hears_of_country(back, 2, "ENG")? == "tag ENG" && app.follows() == "ENG in 2"
+    let on = app.step(.Playback(.Seek(100)))?
+    assert app.stands_told() == "b 100" && app.hears_of_country(on, 3, "ENG")? == "tag ENG" && app.follows() == "ENG in 3"
+    // Whoever goes back to the player does so for both.
+    let later = app.campaigns().shown_role() ?? settings.campaigns.Role { number: 9 }
+    let _ = app.step(.Header(later, .Follow))?
+    let _ = app.step(.Playback(.Seek(30)))?
+    assert app.stands_told() == "a 30" && app.follows() == "nobody"
+}
 test "a finger that draws the time beyond the shown file comes into the other one when it lets go" {
     let (app, one, two) = in_two_files()?
     let _ = app.opens(.Open(two.path.clone()), two)?

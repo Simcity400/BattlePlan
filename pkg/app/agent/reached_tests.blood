@@ -20,7 +20,7 @@ test "every event of the app has its line" {
     let all: Vec<Vec<str>> = [
         gaps<settings.app.AppEvent>("settings.app.AppEvent", "Launch ExportWidget GameKeys MapBorrowed TimelineSpan")
         gaps<settings.campaigns.CampaignEvent>("settings.campaigns.CampaignEvent", "ChooseJoin Rejoin Superseded AnalyticsUpdated LevelsRead")
-        gaps<settings.campaigns.HeaderEvent>("settings.campaigns.HeaderEvent", "Choose At Reset")
+        gaps<settings.campaigns.HeaderEvent>("settings.campaigns.HeaderEvent", "Choose At Reset Bring Found")
         gaps<settings.campaigns.NoteEdit>("settings.campaigns.NoteEdit", "Branch Place Last")
         gaps<settings.map.MapEvent>("settings.map.MapEvent", "Shows")
         gaps<settings.map.PopOutEvent>("settings.map.PopOutEvent", "")

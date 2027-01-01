@@ -47,7 +47,7 @@ priv fn app_tables() -> Vec<agent.reach.Table> {
             ("ChooseJoin", .Command("app open", "join")), ("Rejoin", .Command("app open", "join")), ("Moved", ANSWER), ("Opened", ANSWER), ("NotOpened", ANSWER), ("Repointed", ANSWER), ("NotRepointed", ANSWER)
             ("Superseded", ANSWER), ("AnalyticsUpdated", ANSWER), ("LevelsRead", ANSWER),
         ])
-        table("settings.campaigns.HeaderEvent", [("Pick", .Click("the header's country list picks a country")), ("Choose", ANSWER), ("Follow", UNUSED), ("At", CLOCK), ("Resolved", ANSWER), ("Reset", ANSWER)])
+        table("settings.campaigns.HeaderEvent", [("Pick", .Click("the header's country list picks a country")), ("Choose", ANSWER), ("Follow", UNUSED), ("At", CLOCK), ("Resolved", ANSWER), ("Reset", ANSWER), ("Bring", ANSWER), ("Found", ANSWER)])
         table("settings.campaigns.NoteEdit", [
             ("Rename", UNUSED), ("Flag", UNUSED), ("Pin", .Click("a recording's menu in the library pins it")), ("Faction", UNUSED), ("CountryColour", .Click("Settings, Widgets gives a country its colour"))
             ("Join", .Command("app open", "join")), ("Aircraft", .Click("the aircraft list in the free camera")), ("Branch", .Command("app open", "branch")), ("Place", PLACE_LEFT), ("Last", PLACE_LEFT), ("Shared", UNUSED)
