@@ -1918,7 +1918,7 @@ priv fn write_session(mut writer: record.write.Writer, session: u32, first: i32)
     }
 }
 
-test "hold_near keeps far columns for the whole campaign while windowing near-only columns around the hand" {
+test "hold_near keeps every column around the hand alone, and the hour that a picture shows" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         write_far_and_near_recording("r")?
         let unpacker = record.file.Unpacker.open()
@@ -1937,20 +1937,22 @@ test "hold_near keeps far columns for the whole campaign while windowing near-on
         assert held.holds_around == .Some(HOLDS_AROUND)
         held.holds_around = .Some(200)
         let _ = held_whole(mut held, on)
-        // Far columns are held across the whole campaign, while near-only columns outside the window are not.
+        // The hours around the hand are held for every height of the camera, those outside of the window for none.
         assert held.bytes() < whole.bytes() && held.next() is .None && !held.plans.is_empty()
         let pair_far = map.hour.Pair.of(held.history, held.far)
         let chosen_far = pair_far.shown.choose(held.far)
-        assert pair_far.go_held(on, held.history, here, chosen_far) && pair_far.go_held(on, held.history, there, chosen_far)
+        assert pair_far.go_held(on, held.history, here, chosen_far) && !pair_far.go_held(on, held.history, there, chosen_far)
         let pair_all = map.hour.Pair.of(held.history, held.all)
         let chosen_all = pair_all.shown.choose(held.all)
         assert pair_all.go_held(on, held.history, here, chosen_all) && !pair_all.go_held(on, held.history, there, chosen_all)
-        // Moving the hand to the far end fills near-only columns there and keeps far columns at both ends.
+        // The hand goes to the far end: the hours there come.
         held.tell(there.at, here.at, at_height(100.0f32), true, false)
         assert held.next() == .Some(.Columns)
         let _ = held_whole(mut held, on)
-        assert pair_all.go_held(on, held.history, there, chosen_all) && pair_far.go_held(on, held.history, here, chosen_far) && held.next() is .None
-        // hold_all completes every remaining near-only chapter.
+        assert pair_all.go_held(on, held.history, there, chosen_all) && held.next() is .None
+        // The hour that a picture shows stays until the picture has gone on as well.
+        assert pair_far.go_held(on, held.history, here, chosen_far)
+        // hold_all brings every chapter.
         assert !held.can_follow()
         held.hold_all()
         assert held.next() == .Some(.Columns)
@@ -1960,7 +1962,7 @@ test "hold_near keeps far columns for the whole campaign while windowing near-on
     }
 }
 
-test "far-altitude jumps read zero columns from disk while near-altitude jumps read missing near columns alone" {
+test "a jump out of the held hours reads what is missing from the file at every height, and then they are held there" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         write_far_and_near_recording("r")?
         let unpacker = record.file.Unpacker.open()
@@ -1976,15 +1978,17 @@ test "far-altitude jumps read zero columns from disk while near-altitude jumps r
         held.holds_around = .Some(200)
         let _ = held_whole(mut held, on)
         let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
-        // Far altitude jump to the far end of the campaign reads zero columns from the file.
+        // From afar.
         let far_slot = HourSlot.new(held.history)
         far_slot.begin_with(first, held.history)
         let far_ask = HourAsk { options, camera: far, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
         far_slot.choose_under(held, far_ask, CUTOFFS, false)
         let there = moment_in(run, run.through)
         assert far_slot.go_later(Source { on, held, line }, there, there, far_ask, .Every)? == .Some(there)
-        assert !far_slot.is_behind && far_slot.pair.shown.read_from_file() == 0
-        // Near altitude jump to the far end reads only missing near-only columns via goes_alone and matches the file.
+        assert !far_slot.is_behind && far_slot.pair.shown.has(far_slot.every) && far_slot.pair.shown.read_from_file() > 0
+        let far_cells: u64 = 0
+        assert far_slot.pair.shown.differences(held.history, on, far_slot.every, mut far_cells).is_empty() && far_cells > 0
+        // Near the ground.
         let near_slot = HourSlot.new(held.history)
         let near_ask = HourAsk { options, camera: near, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
         near_slot.choose_under(held, near_ask, CUTOFFS, false)
@@ -1992,7 +1996,7 @@ test "far-altitude jumps read zero columns from disk while near-altitude jumps r
         assert !near_slot.is_behind && near_slot.pair.shown.has(near_slot.every) && near_slot.pair.shown.read_from_file() > 0
         let cells: u64 = 0
         assert near_slot.pair.shown.differences(held.history, on, near_slot.every, mut cells).is_empty() && cells > 0
-        // Background fill then brings near-only columns around the new hour into memory.
+        // Then the hours around the new one come into the memory.
         assert held.next() == .Some(.Columns)
         let _ = held_whole(mut held, on)
         let nearby = moment_in(run, run.through - 1)
@@ -2131,56 +2135,6 @@ priv fn changes_places(mut held: Held, mut next: Vec<Held>, slot: HourSlot, on: 
     let comes = (try next.pop()).ok() ?? held.for_session(on, hand)
     next.push(held.trade(comes))
     1
-}
-
-test "promoting a near-only column into far fills it across the whole campaign with zero disk reads at altitude" {
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
-        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
-        defer writer.close()
-        let run_idx = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
-        let tables = record.write.hours.recorded_tables(.Full)
-        let _ = writer.declare(run_idx, tables[record.tables.Table.Provinces.id().to_u64()].declared.clone())?
-        let _ = writer.declare(run_idx, tables[record.tables.Table.WeatherProvinces.id().to_u64()].declared.clone())?
-        let _ = writer.declare(run_idx, tables[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
-        for chunk in 0..24i32 {
-            let start = 1_000 + chunk * 250
-            for hour in start..start + 250 {
-                let key = record.file.Key { high: 0, low: hour.to_u64() }
-                let _ = writer.runs[run_idx].states[0].born(key)?
-                let _ = writer.runs[run_idx].states[1].born(key)?
-                let _ = writer.runs[run_idx].states[2].born(key)?
-                writer.end_hour(run_idx, hour)?
-            }
-            writer.commit()?
-        }
-        let unpacker = record.file.Unpacker.open()
-        defer unpacker.close()
-        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
-        defer on.close()
-        on.hold_epochs()
-        let run: view record.file.RunDirectory = on.runs[0].directory
-        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
-        let (options, far, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
-        let usual = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
-        let (held, first) = Held.at_first_with(on, options, far, CUTOFFS, usual, moment_in(run, run.first))
-        held.holds_around = .Some(200)
-        let _ = held_whole(mut held, on)
-        assert held.next() is .None && !held.plans.is_empty()
-        // Enabling report promotes WeatherProvinces.snow from the resting near-only plan into held.far.
-        let report_options = map.layers.run.MapOptions { report: true, ..options }
-        held.ask(report_options, CUTOFFS)
-        assert held.next() == .Some(.Columns)
-        let _ = held_whole(mut held, on)
-        assert held.next() is .None
-        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
-        let far_slot = HourSlot.new(held.history)
-        far_slot.begin_with(first, held.history)
-        let report_ask = HourAsk { options: report_options, camera: far, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
-        far_slot.choose_under(held, report_ask, CUTOFFS, false)
-        let there = moment_in(run, run.through)
-        assert far_slot.go_later(Source { on, held, line }, there, there, report_ask, .Every)? == .Some(there)
-        assert !far_slot.is_behind && far_slot.pair.shown.read_from_file() == 0
-    }
 }
 
 test "a jump through NextHour reads unpacked far near-only columns straight from the file instead of spinning" {

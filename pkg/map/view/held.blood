@@ -43,7 +43,7 @@ pub struct Held {
     plans: Vec<map.hour.FillPlan> = []
     /// Whether columns were asked for that no plan has.
     lacks_plan: bool = false
-    /// For how many hours on either side of the hand near-only columns are held (`hold_near`). None: the whole campaign, and so once `hold_all` is called.
+    /// For how many hours on either side of the hand they are held (`hold_near`). None: the whole campaign, and so once `hold_all` is called.
     holds_around: Option<i64> = .None
     holds_all: std.sync.Atomic<bool>
     /// While the map is still, read only the hour on screen.
@@ -369,9 +369,9 @@ pub fn Held.ask_own(mut held: Held, own: OwnReads) {
     held.own = own.clone()
     held.wait_for_columns()
 }
-/// A year of near-only columns on either side of the hand: keeps far columns for the whole campaign while bounding near-ground memory on multi-decade recordings.
+/// A year on either side of the hand. The rows of all sessions are known all the same, so an hour farther away is read from the file as behind a jump, and a play has the next ones long before it comes there.
 priv const HOLDS_AROUND: i64 = 8_760
-/// From now on near-only columns are held around the hand while far columns stay whole-campaign.
+/// From now on only the hours around the hand are held, and not the whole campaign.
 pub fn Held.hold_near(mut held: Held) { held.holds_around = .Some(HOLDS_AROUND) }
 /// Holds all columns across the whole campaign (for films and live recordings).
 pub fn Held.hold_all(held: Held) {
@@ -420,15 +420,8 @@ priv fn Held.near_now(held: Held) -> map.hour.PieceNear {
 fn Held.knows(held: Held, options: map.layers.run.MapOptions) -> bool { held.asked.any({ own => own == options }) }
 
 priv fn Held.wait_for_columns(mut held: Held) {
-    let promoted = false
-    for plan in mut held.plans {
-        if !plan.is_whole_campaign && plan.holds_any(held.far) {
-            held.history.promote(mut plan)
-            promoted = true
-        }
-    }
     held.lacks_plan = !held.history.lacks(held.far).is_empty() || !held.history.lacks(held.all).is_empty()
-    if held.lacks_plan || promoted || held.plans.any({ plan => plan.is_whole_campaign && !plan.is_done() }) { held.wait_for(.Columns) }
+    if held.lacks_plan { held.wait_for(.Columns) }
 }
 
 /// The columns of what is seen now: with the options that were asked for last, from where the camera looks.
@@ -577,7 +570,7 @@ priv fn Held.has_piece_due(held: Held) -> bool {
     let near = held.near_now()
     held.plans.any({ plan => plan.is_done() || plan.wants(near.asked, near.around) })
 }
-/// Whether near-only hours around the hand are due although all that was asked for had been read: it has come near the end of them, or jumped.
+/// Whether hours around the hand are due although all that was asked for had been read: it has come near the end of them, or jumped.
 pub fn Held.wants_hours(held: Held) -> bool { !held.left.contains(.Columns) && held.has_piece_due() }
 
 /// Whether columns are still to be read that a picture may ask for. Those of a damaged table are never held, and no step waits for them.
@@ -725,18 +718,13 @@ priv const BASE_ROOM: u64 = 4_096
 priv const PIECE_TIMES: u64 = 4
 priv const LEAST_OPEN_LIMIT: u64 = 16
 
-priv fn Held.column_needs(held: Held, first: map.hour.Wanted) -> (Vec<map.hour.Need>, bool) {
-    if held.holds_around is .Some(_) && !held.holds_all.load(.Acquire) {
-        if !held.history.lacks(held.far).is_empty() { return ([map.hour.Need { wanted: held.far.clone(), share: map.hour.FAR_SHARE }], true) }
-        let near_only = held.all.without(held.far)
-        if !held.history.lacks(near_only).is_empty() { return ([map.hour.Need { wanted: near_only, share: map.hour.NEAR_SHARE }], false) }
-    }
+priv fn Held.column_needs(held: Held, first: map.hour.Wanted) -> Vec<map.hour.Need> {
     let needs: Vec<map.hour.Need> = []
     // Whoever has opened the map near the ground waits for more columns, and those that are held as the near ones are there sooner.
     if !first.without(held.far).tables.is_empty() { needs.push(map.hour.Need { wanted: first.clone(), share: map.hour.NEAR_SHARE }) }
     needs.push(map.hour.Need { wanted: held.far.clone(), share: map.hour.FAR_SHARE })
     needs.push(map.hour.Need { wanted: held.all.clone(), share: map.hour.NEAR_SHARE })
-    (needs, true)
+    needs
 }
 
 priv fn Held.step_room(held: Held, on: record.file.Recording, step: HoldStep, first: map.hour.Wanted, hand: map.hour.Hand) -> u64 {
@@ -751,13 +739,12 @@ priv fn Held.step_room(held: Held, on: record.file.Recording, step: HoldStep, fi
         .Columns => {
             let open_room = if held.wants_open() { held.history.open_near_bytes(hand, held.open_limit) } else { 0 }
             if held.lacks_plan || held.plans.is_empty() {
-                let (needs, _) = held.column_needs(first)
+                let needs = held.column_needs(first)
                 return BASE_ROOM + open_room + held.history.plan_bytes(on, needs)
             }
             let (near, largest) = (held.near_now(), 0u64)
             for plan in held.plans {
-                let own_near = map.hour.PieceNear { around: plan.around_for(near.around), ..near }
-                if plan.wants(own_near.asked, own_near.around) { largest = std.num.max(largest, plan.next_bytes_near(first, held.is_at_rest(), own_near)) }
+                if plan.wants(near.asked, near.around) { largest = std.num.max(largest, plan.next_bytes_near(first, held.is_at_rest(), near)) }
             }
             BASE_ROOM + open_room + largest * PIECE_TIMES
         }
@@ -865,13 +852,12 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mu
             }
             held.begun_at.store(std.perf.now_ns(), .Release)
             if held.lacks_plan || held.plans.is_empty() {
-                let (needs, is_whole) = held.column_needs(first)
+                let needs = held.column_needs(first)
                 let (more, put_off) = held.history.plan_fill_if(on, needs, held.asked_now(), held.direction, fits)
                 if put_off {
                     news.is_put_off = true
                     return news
                 }
-                more.is_whole_campaign = is_whole
                 // One that does not fit asks for the runs, and these can only be taken in when no plan is under way.
                 if more.fits() || held.plans.is_empty() {
                     news.plans.push(more)
@@ -888,17 +874,15 @@ priv fn Held.step_read(held: Held, on: record.file.Recording, step: HoldStep, mu
             }
             let (next, soonest): (Option<u64>, u64) = (.None, std.u64.MAX)
             for at in 0..held.plans.len() {
-                let own_near = map.hour.PieceNear { around: held.plans[at].around_for(near.around), ..near }
-                if !held.takes_from(held.plans[at], own_near) { continue }
-                let comes = if held.plans.len() > 1 { held.plans[at].comes_near(held.history, first, own_near) } else { 0 }
+                if !held.takes_from(held.plans[at], near) { continue }
+                let comes = if held.plans.len() > 1 { held.plans[at].comes_near(held.history, first, near) } else { 0 }
                 if next is .None || comes < soonest {
                     soonest = comes
                     next = .Some(at)
                 }
             }
             if next is .Some(at) {
-                let own_near = map.hour.PieceNear { around: held.plans[at].around_for(near.around), ..near }
-                let piece = held.plans[at].next_piece_near_if(held.history, on, held.is_missed, first, own_near, news.opened.get_view(0), held.is_at_rest(), fits)
+                let piece = held.plans[at].next_piece_near_if(held.history, on, held.is_missed, first, near, news.opened.get_view(0), held.is_at_rest(), fits)
                 if piece.is_put_off { news.is_put_off = true }
                 news.pieces.push((at, piece))
             }
@@ -1299,7 +1283,7 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
     }
     if is_done { held.left = [own for own in held.left if own != step] }
     if is_filled {
-        // Completed whole-campaign plans retire; resting near-only plans stay with far sections on their list.
+        // A plan with nothing left retires; one that rests stays, with the sections far from the hand on its list.
         for plan in move std.mem.replace(mut held.plans, []) { if plan.is_done() { gone.plans.push(plan) } else { held.plans.push(plan) } }
         if !held.plans.is_empty() && held.history.give_seed(mut held.plans) is .Some(seed) { gone.seeds.push(seed) }
         // Somebody may have asked for others meanwhile.

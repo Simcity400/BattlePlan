@@ -121,7 +121,7 @@ pub struct History {
 /// Lanes from one up to another that a plan holds near the hand alone. In `hours` they are whole, in every run. `has_rested`: they were for some hours before.
 @derive(Copy)
 struct LanesAtRest { from: u64, to: u64, hours: Option<(i32, i32)>, has_rested: bool = false }
-/// Whether an hour lies away from those for which near-only columns were held whole, and not only among what is being read for the first time.
+/// Whether an hour lies away from those that were held whole, and not only among what is being read for the first time.
 pub fn History.is_far(history: History, hour: i32) -> bool { history.resting.any({ own => own.has_rested && !(own.hours is .Some((first, last)) && first <= hour && hour <= last) }) }
 
 /// Hours of a run that an epoch of a lane reaches, or for which a look of it is worked out.

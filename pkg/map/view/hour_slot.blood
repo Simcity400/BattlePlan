@@ -235,7 +235,7 @@ fn HourSlot.hold_back(mut slot: HourSlot, history: map.hour.History, asked: reco
 /// damaged table.
 fn HourSlot.awaits(slot: HourSlot, held: Held, chosen: map.hour.Chosen, ask: HourAsk, hour: i32) -> bool { held.awaits_runs() || !slot.pair.shown.is_filled_at(held.history, chosen, hour) && (ask.is_served || held.awaits_columns()) }
 
-/// Whether the picture reads its missing near-only columns from the file: behind a jump at once; while dragging through far near hours at most half the time goes to file reads.
+/// Whether the picture reads the columns that it misses from the file, for its hour lies away from the held ones: behind a jump at once; while a hand drags through such hours at most half the time goes to file reads.
 priv fn HourSlot.goes_alone(slot: HourSlot, held: Held, asked: map.hour.Moment) -> bool {
     if held.awaits_runs() || !held.history.is_far(asked.at.hour) || slot.pair.shown.is_filled_at(held.history, slot.every, asked.at.hour) { return false }
     if slot.pair.shown.moment() == .Some(asked) { return !slot.pair.shown.has(slot.every) }
