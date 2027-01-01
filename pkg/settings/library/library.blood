@@ -34,6 +34,8 @@ pub struct Library {
     priv moved: std.BTreeMap<settings.paths.Path, Option<LateRead>>
     /// Files that didn't answer in time and are still being read.
     priv reading: std.BTreeSet<settings.paths.Path>
+    /// Whether the look on its way takes files that have answered late. Until it ends the list doesn't say what they are.
+    priv takes_late: bool
     /// Whether it has been looked for which files are parts of one campaign, since the list was another one.
     priv has_parts: bool
     /// Whether who looks for it, or lists the folder, has heard nothing for as long as somebody waits.
@@ -84,11 +86,11 @@ pub fn LookAt.found_nothing(move look: LookAt, move reading: Vec<settings.paths.
 pub const UNREAD: str = "Couldn\u{2019}t read the recordings folder."
 
 pub fn Library.new() -> Library {
-    Library { state: .NoFolder, folder: .None, shelf: Shelf.empty(), spare: .None, edition: 0, looking: .None, moved: std.BTreeMap.new(), reading: std.BTreeSet.new(), has_parts: false, is_silent: false, mint: settings.machine.Mint.new() }
+    Library { state: .NoFolder, folder: .None, shelf: Shelf.empty(), spare: .None, edition: 0, looking: .None, moved: std.BTreeMap.new(), reading: std.BTreeSet.new(), takes_late: false, has_parts: false, is_silent: false, mint: settings.machine.Mint.new() }
 }
 /// A copy without what only the next look takes along.
 pub fn Library.light(library: Library) -> Library {
-    Library { state: library.state.clone(), folder: library.folder.clone(), shelf: library.shelf.clone(), spare: .None, edition: library.edition, looking: library.looking, moved: library.moved.clone(), reading: library.reading.clone(), has_parts: library.has_parts, is_silent: library.is_silent, mint: library.mint }
+    Library { state: library.state.clone(), folder: library.folder.clone(), shelf: library.shelf.clone(), spare: .None, edition: library.edition, looking: library.looking, moved: library.moved.clone(), reading: library.reading.clone(), takes_late: library.takes_late, has_parts: library.has_parts, is_silent: library.is_silent, mint: library.mint }
 }
 pub fn Library.state(library: Library) -> view Listing from { library } { library.state }
 pub fn Library.shelf(library: Library) -> view Shelf from { library } { library.shelf }
@@ -122,6 +124,7 @@ priv fn Library.read(mut library: Library) -> Option<LibraryEffect> fails { sett
     let .Some(folder) = library.folder.clone() else { fail .NotNow }
     let token = library.mint.next()
     library.looking = .None
+    library.takes_late = false
     library.moved = std.BTreeMap.new()
     library.state = .Reading { token, again: false }
     .Some(.List(ListFolder { token, folder, names_first: library.entries().is_empty(), elsewhere: library.reading.clone() }))
@@ -141,6 +144,7 @@ priv fn Library.look(mut library: Library) -> Option<LibraryEffect> {
     library.looking = .Some(token)
     let spare = std.mem.replace(mut library.spare, .None)
     let listed = move spare ?? library.all_entries()
+    library.takes_late = library.has_late()
     let moved = std.mem.replace(mut library.moved, std.BTreeMap.new())
     .Some(.Look(LookAt { token, folder, listed, moved }))
 }
@@ -165,6 +169,7 @@ pub fn Library.clear(mut library: Library) fails { settings.machine.Undone } {
     library.state = .NoFolder
     library.folder = .None
     library.looking = .None
+    library.takes_late = false
     library.moved = std.BTreeMap.new()
     library.hold(Shelf.empty(), .None)
 }
@@ -215,6 +220,9 @@ pub fn Library.take(mut library: Library, move answer: LibraryAnswer) -> Option<
             if !(library.state is .Listed) { fail .NotNow }
             if move shelf is .Some(other) { library.hold(move other, .Some(move spare)) } else { library.spare = .Some(move spare) }
             library.looking = .None
+            // What was only a guess until now is asked for again, also where the list stays as it was.
+            if library.takes_late { library.edition += 1 }
+            library.takes_late = false
             for path in move reading { let _ = library.reading.insert(move path) }
             library.look()
         }
@@ -252,10 +260,17 @@ pub fn Library.years_before(library: Library, path: settings.paths.Path) -> Opti
     let entry = library.shelf.entry_of(path)
     if entry is .Some(own) && own.part is .Some(part) && part.rule == PART_RULE { return .Some(library.shelf.years_before(path)) }
     let is_alone = entry is .Some(own) && !own.id.text.is_empty() && !library.shelf.has_another_of(own)
-    // One that doesn't answer can be of the same campaign.
-    if is_alone { return .Some(Years { is_unclear: !library.reading.is_empty(), is_guess: !library.reading.is_empty() }) }
+    // One that hasn't answered, or that the list doesn't name yet, can be of the same campaign.
+    let is_open = !library.reading.is_empty() || library.takes_late || library.has_late()
+    if is_alone { return .Some(Years { is_unclear: is_open, is_guess: is_open }) }
     if library.has_parts { return .Some(Years { is_unclear: entry.is_some() }) }
     if library.is_silent || library.state is .Failed { .. } { .Some(Years { is_unclear: true, is_guess: true }) } else { .None }
+}
+/// Whether one that has answered late waits for the next look.
+priv fn Library.has_late(library: Library) -> bool {
+    let is_there = false
+    library.moved.for_each { _path, late => if late.is_some() { is_there = true } }
+    is_there
 }
 /// Whether the head of this file came late, after the last look had begun.
 priv fn Library.has_read(library: Library, path: settings.paths.Path) -> bool { library.moved.get_view(path) is .Some(late) && late.is_some() }

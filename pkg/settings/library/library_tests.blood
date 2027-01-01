@@ -86,8 +86,12 @@ test "nobody waits for ever for the years in other files: not for a folder or a 
     assert library.years_before(one.path) is .None && library.years_before(alone.path) == .Some(Years { is_unclear: true, is_guess: true })
     let _ = library.take(.Silent { folder: job.folder.clone() })?
     assert library.years_before(one.path) == .Some(Years { is_unclear: true, is_guess: true }) && (try library.take(.Silent { folder: job.folder.clone() })) is .Err(.Unchanged)
-    let _ = library.take(.Read { folder: job.folder, read: [LateRead { entry: entry("c", "C:/r/late.battleplan"), stamp: .None }] })?
-    assert library.years_before(alone.path) == .Some(Years {})
+    let look = look_of(library.take(.Read { folder: job.folder, read: [LateRead { entry: entry("c", "C:/r/late.battleplan"), stamp: .None }] })?)
+    // It has answered, but the list doesn't say yet of which campaign it is. Whoever had to guess asks again when it does.
+    let told = library.edition()
+    assert library.years_before(alone.path) == .Some(Years { is_unclear: true, is_guess: true })
+    let _ = library.take(look.found_nothing([]))?
+    assert library.years_before(alone.path) == .Some(Years {}) && library.edition() > told
 }
 test "a file that answers late is taken when it does" {
     let library = Library.new()
