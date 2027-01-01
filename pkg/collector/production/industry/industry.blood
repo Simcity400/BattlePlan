@@ -1,8 +1,8 @@
 /// What every country produces, stores and trains: `ProductionLines`, `ProductionLineModifiers`, `Stockpiles`, `ProductionLicenses`, `ProductionLicenseRecords`, `DeploymentConveyors`, `DeploymentLines`,
 /// `DeploymentManpower` and `DeploymentEquipment`. Rust: `production/rest.rs` and the first half of `Captured` in `production.rs`.
 ///
-/// The pass compares each country's stock, licences and training with the previous hour. Behind the gate
-/// the crew copies only changed countries. The readers work from the copy after the gate opens.
+/// The pass compares each country's lines, stock, licences and training with the previous hour. The crew
+/// copies licences and training for changed countries. Their readers work from the copy after the gate opens.
 namespace collector.production.industry
 
 pub struct IndustryTables {
@@ -26,7 +26,7 @@ pub struct Industry {
     priv grounds: collector.governance.Grounds
     priv lines: Lines<record.tables.domains.economy.ProductionLineRow>
     priv line_modifiers: Lines<record.tables.domains.economy.ProductionLineModifiersRow>
-    priv stockpiles: collector.projection.Rows<record.tables.domains.economy.StockpileRow>
+    priv stockpiles: Lines<record.tables.domains.economy.StockpileRow>
     priv licenses: collector.projection.Rows<record.tables.domains.economy.ProductionLicenseRow>
     priv license_records: collector.projection.Rows<record.tables.domains.economy.ProductionLicenseRecordRow>
     priv conveyors: collector.projection.Rows<record.tables.domains.economy.DeploymentConveyorRow>
@@ -36,7 +36,7 @@ pub struct Industry {
 }
 pub fn Industry.new() -> Industry {
     Industry {
-        withheld: collector.memory.Withheld.nothing(), parts: parts(), census: .None, grounds: collector.governance.Grounds.new(), lines: Lines.new(.ProductionLines), line_modifiers: Lines.new(.ProductionLineModifiers), stockpiles: collector.projection.Rows.new()
+        withheld: collector.memory.Withheld.nothing(), parts: parts(), census: .None, grounds: collector.governance.Grounds.new(), lines: Lines.new(.ProductionLines), line_modifiers: Lines.new(.ProductionLineModifiers), stockpiles: Lines.new(.Stockpiles)
         licenses: collector.projection.Rows.new(), license_records: collector.projection.Rows.new(), conveyors: collector.projection.Rows.new()
         conveyor_lines: collector.projection.Rows.new(), manpower: collector.projection.Rows.new(), equipment: collector.projection.Rows.new()
     }
@@ -58,6 +58,7 @@ pub fn Industry.forget(mut industry: Industry) {
 pub fn Industry.each_picture(mut industry: Industry, visit: (mut collector.raw.Picture) -> ()) {
     industry.lines.each.each_picture(visit)
     industry.line_modifiers.each.each_picture(visit)
+    industry.stockpiles.each.each_picture(visit)
     for part in mut industry.parts { visit(mut part.picture) }
 }
 
@@ -66,6 +67,7 @@ pub fn Industry.read(mut industry: Industry, at: collector.projection.At) needs 
     let changed = industry.grounds.look(at.game) || at.is_forced
     industry.lines.read(at, industry.grounds, mut industry.withheld, { country, mut log => lines_of(country, mut log) })
     industry.line_modifiers.read(at, industry.grounds, mut industry.withheld, { country, mut log => modifiers_of(country, mut log) })
+    industry.stockpiles.read(at, industry.grounds, mut industry.withheld, { country, mut log => stock_of(country, mut log) })
     let census = collector.raw.Log.new()
     let known = industry.grounds.census.is_known()
     for part in mut industry.parts {
@@ -75,7 +77,7 @@ pub fn Industry.read(mut industry: Industry, at: collector.projection.At) needs 
     }
     if !known {
         let nobody = collector.memory.Withheld.nothing()
-        let countries = nobody.reading(.Stockpiles, { => collector.production.copy_countries(at.game, mut census) })
+        let countries = nobody.reading(.ProductionLicenses, { => collector.production.copy_countries(at.game, mut census) })
         for country in countries { industry.parts[country.canonical_slot.to_u64() % collector.production.SHARES].countries.push(country.pointer) }
     } else if changed {
         for slot in 1..industry.grounds.census.len() {
@@ -87,11 +89,14 @@ pub fn Industry.read(mut industry: Industry, at: collector.projection.At) needs 
     if move done is .Some(copies) {
         industry.parts = move copies
         industry.census = .Some(move census)
-    } else {
-        industry.parts = parts()
-        industry.grounds = collector.governance.Grounds.new()
-        industry.census = .None
-    }
+    } else { industry.lost_copies() }
+}
+/// The direct readers still have this census number. The next census must get a new one,
+/// both to refill the shares and to invalidate their country lists.
+fn Industry.lost_copies(mut industry: Industry) {
+    industry.parts = parts()
+    industry.grounds.census = collector.governance.Census.nothing()
+    industry.census = .None
 }
 
 /// Every production line by handle, from `tell` until the next one.
@@ -101,16 +106,16 @@ pub fn Industry.lines_outcome(industry: Industry) -> Option<engine.memory.Outcom
 
 /// The gate is open again: reads out of the copy alone. The deployment's four tables stand or fall together, each of the others by itself.
 pub fn Industry.tell(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.projection.At) -> IndustryTables needs { exe.sites.Sites } {
-    let hourly = Hourly { lines: industry.lines.tell(stretch, at), modifiers: industry.line_modifiers.tell(stretch, at) }
+    let hourly = Hourly { lines: industry.lines.tell(stretch, at), modifiers: industry.line_modifiers.tell(stretch, at), stockpiles: industry.stockpiles.tell(stretch, at) }
     let .Some(log) = std.mem.replace(mut industry.census, .None) else {
         return industry.missed_stores(move hourly, stretch, at, "production and training worker unavailable")
     }
     if !industry.parts.any({ part => part.changed }) && industry.stands(stretch, at.hour) {
-        let Hourly { lines, modifiers } = move hourly
+        let Hourly { lines, modifiers, stockpiles } = move hourly
         return IndustryTables {
             lines
             line_modifiers: modifiers
-            stockpiles: industry.stockpiles.goes_on(stretch.at(.Stockpiles, at.hour)) ?? .NotRead
+            stockpiles
             licenses: industry.licenses.goes_on(stretch.at(.ProductionLicenses, at.hour)) ?? .NotRead
             license_records: industry.license_records.goes_on(stretch.at(.ProductionLicenseRecords, at.hour)) ?? .NotRead
             conveyors: industry.conveyors.goes_on(stretch.at(.DeploymentConveyors, at.hour)) ?? .NotRead
@@ -130,8 +135,7 @@ pub fn Industry.tell(mut industry: Industry, stretch: collector.projection.Stret
 }
 
 priv fn Industry.stands(industry: Industry, stretch: collector.projection.Stretch, hour: i32) -> bool {
-    industry.stockpiles.stands(stretch.at(.Stockpiles, hour))
-        && industry.licenses.stands(stretch.at(.ProductionLicenses, hour))
+    industry.licenses.stands(stretch.at(.ProductionLicenses, hour))
         && industry.license_records.stands(stretch.at(.ProductionLicenseRecords, hour))
         && industry.conveyors.stands(stretch.at(.DeploymentConveyors, hour))
         && industry.conveyor_lines.stands(stretch.at(.DeploymentLines, hour))
@@ -148,16 +152,16 @@ priv fn gather(mut parts: [Part], mut log: collector.raw.Log) fails { engine.mem
     if log.refusal() is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
 }
 
-/// Production lines and their modifiers are independent of the copies of stock and training.
-priv struct Hourly { lines: collector.projection.Told<record.tables.domains.economy.ProductionLineRow>, modifiers: collector.projection.Told<record.tables.domains.economy.ProductionLineModifiersRow> }
+/// Tables read directly for each country, independently of the copies of licences and training.
+priv struct Hourly {
+    lines: collector.projection.Told<record.tables.domains.economy.ProductionLineRow>
+    modifiers: collector.projection.Told<record.tables.domains.economy.ProductionLineModifiersRow>
+    stockpiles: collector.projection.Told<record.tables.domains.economy.StockpileRow>
+}
 priv fn Industry.tell_copy(mut industry: Industry, move hourly: Hourly, stretch: collector.projection.Stretch, at: collector.projection.At) -> IndustryTables needs { engine.memory.Game } {
     let world = at.game
-    let stock: Vec<engine.equipment.StockpileRow> = []
-    let read = industry.withheld.reading(.Stockpiles, { => try engine.equipment.EquipmentVariantPool.walk_stockpiles_buffer(world, mut stock) })
-    let stock_rows = [record.tables.domains.economy.StockpileRow { country: row.country, ordinal: row.ordinal, variant_handle: row.variant_handle, amount_raw: row.amount_raw } for row in stock]
-    let told_stock = industry.stockpiles.tell(stretch.at(.Stockpiles, at.hour), collector.production.outcome_of(read, stock.len()), move stock_rows)
     let licenses: Vec<engine.equipment.LicenseRow> = []
-    read = industry.withheld.reading(.ProductionLicenses, { => try engine.equipment.ProductionStatus.walk_licenses_buffer(world, mut licenses) })
+    let read = industry.withheld.reading(.ProductionLicenses, { => try engine.equipment.ProductionStatus.walk_licenses_buffer(world, mut licenses) })
     let license_rows = [record.tables.domains.economy.ProductionLicenseRow { country: row.country, ordinal: row.ordinal, variant: row.variant } for row in licenses]
     let told_licenses = industry.licenses.tell(stretch.at(.ProductionLicenses, at.hour), collector.production.outcome_of(read, licenses.len()), move license_rows)
     let records: Vec<engine.equipment.ProductionStatusEquipmentLicenseRow> = []
@@ -171,12 +175,12 @@ priv fn Industry.tell_copy(mut industry: Industry, move hourly: Hourly, stretch:
     let conveyors = [conveyor_row(row, trained.names) for row in trained.conveyors]
     let training = [training_row(row, trained.custom_names) for row in trained.lines]
     let manpower = [record.tables.domains.economy.DeploymentManpowerRow { line: row.line, side: row.side, ordinal: row.ordinal, source_country: row.source_country, amount: row.amount } for row in trained.manpower]
-    let equipment = [record.tables.domains.economy.DeploymentEquipmentRow { line: row.line, ordinal: row.ordinal, variant_handle: row.variant_handle, amount_raw: row.amount_raw } for row in trained.equipment]
-    let Hourly { lines, modifiers } = move hourly
+    let equipment = [equipment_row(row) for row in trained.equipment]
+    let Hourly { lines, modifiers, stockpiles } = move hourly
     IndustryTables {
         lines
         line_modifiers: modifiers
-        stockpiles: told_stock
+        stockpiles
         licenses: told_licenses
         license_records: told_records
         conveyors: industry.conveyors.tell(stretch.at(.DeploymentConveyors, at.hour), collector.production.outcome_of(read, trained.conveyors.len()), move conveyors)
@@ -187,16 +191,16 @@ priv fn Industry.tell_copy(mut industry: Industry, move hourly: Hourly, stretch:
 }
 
 pub fn Industry.missed(mut industry: Industry, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> IndustryTables {
-    let hourly = Hourly { lines: industry.lines.missed(stretch, at, why), modifiers: industry.line_modifiers.missed(stretch, at, why) }
+    let hourly = Hourly { lines: industry.lines.missed(stretch, at, why), modifiers: industry.line_modifiers.missed(stretch, at, why), stockpiles: industry.stockpiles.missed(stretch, at, why) }
     industry.missed_stores(move hourly, stretch, at, why)
 }
 priv fn Industry.missed_stores(mut industry: Industry, move hourly: Hourly, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> IndustryTables {
     industry.census = .None
-    let Hourly { lines, modifiers } = move hourly
+    let Hourly { lines, modifiers, stockpiles } = move hourly
     IndustryTables {
         lines
         line_modifiers: modifiers
-        stockpiles: industry.stockpiles.missed(.Stockpiles, stretch.at(.Stockpiles, at.hour), at.is_forced, why)
+        stockpiles
         licenses: industry.licenses.missed(.ProductionLicenses, stretch.at(.ProductionLicenses, at.hour), at.is_forced, why)
         license_records: industry.license_records.missed(.ProductionLicenseRecords, stretch.at(.ProductionLicenseRecords, at.hour), at.is_forced, why)
         conveyors: industry.conveyors.missed(.DeploymentConveyors, stretch.at(.DeploymentConveyors, at.hour), at.is_forced, why)
@@ -204,6 +208,10 @@ priv fn Industry.missed_stores(mut industry: Industry, move hourly: Hourly, stre
         manpower: industry.manpower.missed(.DeploymentManpower, stretch.at(.DeploymentManpower, at.hour), at.is_forced, why)
         equipment: industry.equipment.missed(.DeploymentEquipment, stretch.at(.DeploymentEquipment, at.hour), at.is_forced, why)
     }
+}
+
+priv fn equipment_row(row: engine.research.EquipmentRow) -> record.tables.domains.economy.DeploymentEquipmentRow {
+    record.tables.domains.economy.DeploymentEquipmentRow { line: row.line, ordinal: row.ordinal, variant_handle: row.variant_handle, amount_raw: row.amount_raw }
 }
 
 priv fn record_row(row: engine.equipment.ProductionStatusEquipmentLicenseRow, handles: [u64]) -> record.tables.domains.economy.ProductionLicenseRecordRow {

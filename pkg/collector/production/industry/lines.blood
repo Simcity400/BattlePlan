@@ -1,10 +1,10 @@
-/// `ProductionLines` and `ProductionLineModifiers`: every line of every country, and what its output is worked out from, as the game has them in this hour.
+/// Production lines, their modifiers and stockpiles, by country.
 ///
 /// **What it costs a frame.** The game writes to lines without a hook of ours, so each country is a piece of a kept picture: the pass compares what its lines were read from, and only a country of which a byte is another one is read again. What a line has made, which grows all the
 /// time and is recorded by nobody, isn't among the bytes.
 namespace collector.production.industry
 
-/// A table with rows for each line.
+/// A table with an independent list of rows for each country.
 struct Lines<R> {
     table: record.tables.Table
     each: collector.governance.EachCountry<Result<Vec<R>, engine.memory.Refused>>
@@ -37,10 +37,10 @@ fn Lines.read<R: std.Storable>(
         return
     }
     lines.each.forget()
-    lines.lone = .Some(withheld.reading(table, { => try of_all(at.game, read) }))
+    lines.lone = .Some(withheld.reading(table, { => try of_all(at.game, table, read) }))
 }
 /// Whoever looks for the countries himself finds out why the hour doesn't know them.
-priv fn of_all<R>(game: u64, read: (engine.memory.Country, mut collector.raw.Log) -> Result<Vec<R>, engine.memory.Refused> from {}) -> Vec<R> needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn of_all<R>(game: u64, table: record.tables.Table, read: (engine.memory.Country, mut collector.raw.Log) -> Result<Vec<R>, engine.memory.Refused> from {}) -> Vec<R> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game)?
     let (all, has_country): (Vec<R>, bool) = ([], false)
     for slot in 1..std.num.max(countries.count(), 1) {
@@ -51,7 +51,7 @@ priv fn of_all<R>(game: u64, read: (engine.memory.Country, mut collector.raw.Log
         let own = (read(country, mut nobodys))?
         for row in move own { all.push(move row) }
     }
-    if !has_country { fail engine.memory.Refused { why: "country table has no readable countries" } }
+    if !has_country { fail engine.memory.Refused { why: if table is .Stockpiles { engine.equipment.NO_STOCKPILE_COUNTRIES } else { "country table has no readable countries" } } }
     all
 }
 
@@ -85,6 +85,19 @@ priv fn push_lines<R: std.Clone>(read: Result<Vec<R>, engine.memory.Refused>, mu
     match read {
         .Ok(own) => for row in own { all.push(row.clone()) }
         .Err(refused) => if why.is_none() { why = .Some(refused.why.clone()) }
+    }
+}
+
+fn stock_of(country: engine.memory.Country, mut log: collector.raw.Log) -> Result<Vec<record.tables.domains.economy.StockpileRow>, engine.memory.Refused> needs { engine.memory.Game } {
+    provide { engine.memory.Memory.Noting() } {
+        let stock: Vec<engine.equipment.StockpileRow> = []
+        let read = try engine.equipment.EquipmentVariantPool.walk_country_stockpile(country, mut stock)
+        log.add(collector.raw.Noted.taken())
+        if read is .Err(refused) {
+            log.fail_tables(collector.production.HERE)
+            return .Err(refused.clone())
+        }
+        .Ok([record.tables.domains.economy.StockpileRow { country: row.country, ordinal: row.ordinal, variant_handle: row.variant_handle, amount_raw: row.amount_raw } for row in stock])
     }
 }
 

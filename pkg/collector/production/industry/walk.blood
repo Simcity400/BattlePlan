@@ -1,4 +1,4 @@
-/// What is copied behind the gate of a country's production and of the divisions that it trains. Rust: `copy_production_*` and `copy_deployment_*` in `rest.rs`.
+/// What is copied behind the gate of a country's licences and of the divisions that it trains.
 namespace collector.production.industry
 
 /// Slots stay in the same share from hour to hour. The picture has one piece per country.
@@ -9,7 +9,7 @@ struct Part {
     refusal: Option<str>
 }
 fn parts() -> Vec<Part> {
-    Vec.from_fn(collector.production.SHARES) { _ => Part { countries: [], picture: collector.raw.Picture.new(record.tables.Table.Stockpiles.name()), changed: true, refusal: .None } }
+    Vec.from_fn(collector.production.SHARES) { _ => Part { countries: [], picture: collector.raw.Picture.new(record.tables.Table.ProductionLicenses.name()), changed: true, refusal: .None } }
 }
 fn copied(move part: Part) -> Part needs { engine.memory.Game } {
     if !part.changed && part.picture.is_quiet() {
@@ -40,9 +40,6 @@ fn industry_door(job: u64) -> u32 {
     }
 }
 
-/// The stretch of a production status that holds its licences, its stock and its country.
-priv const STOCK_FROM: u64 = engine.equipment.ProductionStatus.LICENSES.offset
-priv const STOCK_END: u64 = engine.equipment.ProductionStatus.COUNTRY.offset + 8
 /// What their readers take of these in one go.
 priv const RECORD_LENGTH: u64 = 88
 priv const CONVEYOR_LENGTH: u64 = 156
@@ -58,13 +55,10 @@ priv fn copy_production(country: u64, mut log: collector.raw.Log) needs { engine
     if status == 0 { return }
     // What it is.
     let _ = log.take(status, 8, collector.production.HERE)
-    let .Some(stock) = log.take(status.wrapping_add(STOCK_FROM), STOCK_END - STOCK_FROM, collector.production.HERE) else { return }
-    if log.value<u64>(stock + engine.equipment.ProductionStatus.COUNTRY.offset - STOCK_FROM) != country { return }
-    let entries = collector.production.copy_elements(stock + engine.equipment.ProductionStatus.STOCKPILE.offset - STOCK_FROM, engine.equipment.EquipmentEntry.STRIDE, mut log)
-    collector.production.copy_heads(entries, engine.equipment.EquipmentEntry.STRIDE, mut log)
-    let licenses = collector.production.copy_elements(stock + engine.equipment.ProductionStatus.LICENSES.offset - STOCK_FROM, 8, mut log)
+    if pointer(status.wrapping_add(engine.equipment.ProductionStatus.COUNTRY.offset), mut log) != country { return }
+    let licenses = collector.production.copy_list(status.wrapping_add(engine.equipment.ProductionStatus.LICENSES.offset), 8, mut log)
     collector.production.copy_heads(licenses, 8, mut log)
-    let records = collector.production.copy_elements(stock + engine.equipment.ProductionStatus.LICENSE_RECORDS.offset - STOCK_FROM, 8, mut log)
+    let records = collector.production.copy_list(status.wrapping_add(engine.equipment.ProductionStatus.LICENSE_RECORDS.offset), 8, mut log)
     for i in 0..records.whole { copy_record(log.value<u64>(records.at + i * 8), mut log) }
 }
 

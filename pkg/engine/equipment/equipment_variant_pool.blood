@@ -71,31 +71,38 @@ priv fn variant_flags(variant: u64) -> u64 needs { engine.memory.Game } fails { 
 
 /// Pushes the stockpiles of all countries.
 pub fn EquipmentVariantPool.walk_stockpiles_buffer(game_state: u64, mut output: Vec<StockpileRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    visit_stockpiles(game_state) { country, items =>
-        for ordinal in 0..items.count {
-            let entry = EquipmentEntry.read(need(items.element(ordinal, EquipmentEntry.STRIDE), "stockpile entry address overflow")?, ordinal)?
-            output.push(StockpileRow { country, ordinal, variant_handle: entry.variant_handle, amount_raw: entry.amount_raw })
-        }
-    }?
+    visit_stockpiles(game_state) { country => EquipmentVariantPool.walk_country_stockpile(country, mut output)? }?
+}
+/// A country's stock in its own order, including empty entries.
+pub fn EquipmentVariantPool.walk_country_stockpile(country: engine.memory.Country, mut output: Vec<StockpileRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let items = stock_of(country)?
+    for ordinal in 0..items.count {
+        let entry = EquipmentEntry.read(need(items.element(ordinal, EquipmentEntry.STRIDE), "stockpile entry address overflow")?, ordinal)?
+        output.push(StockpileRow { country: country.id, ordinal, variant_handle: entry.variant_handle, amount_raw: entry.amount_raw })
+    }
 }
 /// How many rows that would be.
 pub fn EquipmentVariantPool.count_stockpiles(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let rows: u64 = 0
-    visit_stockpiles(game_state) { _country, items => rows += items.count.to_u64() }?
+    visit_stockpiles(game_state) { country => rows += stock_of(country)?.count.to_u64() }?
     rows
 }
 
-priv fn visit_stockpiles(game_state: u64, each: (u32, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+priv fn stock_of(country: engine.memory.Country) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool = need(plus(ProductionStatus.manager(country)?, ProductionStatus.STOCKPILE_POOL.offset), "stockpile pool address overflow")?
+    EquipmentVariantPool.entries(pool)?
+}
+pub const NO_STOCKPILE_COUNTRIES: str = "stockpile country census contains no countries"
+priv fn visit_stockpiles(game_state: u64, each: (engine.memory.Country) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let countries = engine.country.CountryReader.new(game_state)?
     let has_country = false
     for slot in 1..std.num.max(countries.count(), 1) {
         let found = countries.at(slot)?
         let .Some(country) = found else { continue }
         has_country = true
-        let pool = need(plus(ProductionStatus.manager(country)?, ProductionStatus.STOCKPILE_POOL.offset), "stockpile pool address overflow")?
-        each(country.id, EquipmentVariantPool.entries(pool)?)?
+        each(country)?
     }
-    if !has_country { return refuse("stockpile country census contains no countries")? }
+    if !has_country { return refuse(NO_STOCKPILE_COUNTRIES)? }
 }
 
 /// Pushes the equipment of these divisions.
