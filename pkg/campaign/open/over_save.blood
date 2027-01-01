@@ -41,7 +41,7 @@ fn Missing.years_for(missing: Missing, datasets: [facts.all.Dataset]) -> Vec<Bef
 fn BeforeSave.entry(own: BeforeSave, dataset: facts.all.Dataset, found: [facts.all.Found]) -> Option<facts.all.Entry> needs { facts.kit.Content } {
     for held in own.told {
         if held.dataset != dataset { continue }
-        let .Some((brought, left)) = held.brought.over_save(own.numbers, found, own.run) else { return .None }
+        let .Some((brought, left)) = held.brought.over_save(held.dataset, own.numbers, found, own.run) else { return .None }
         return .Some(facts.all.Entry { brought: move brought, lost: false, years: std.num.max(held.years, if left > 0 { .SomeOfThem } else { .Nothing }) })
     }
     .None
