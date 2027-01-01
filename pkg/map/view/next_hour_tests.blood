@@ -733,6 +733,36 @@ priv fn comes(mut lane: NextLane, hour: i32) { lane.receive(NextHour { fills: tr
 /// The hour that a picture goes to whose hand is there, from the one that it shows.
 priv fn goes_to(mut lane: NextLane, shown: i32, hand: i32) -> i32 { if lane.goal(.Some(at_hour(shown)), 1, 7, at_hour(hand), Plays { speed: 1_440.0, position: hand.to_f64() }) is .Come(at) { at.at.hour } else { 0 } }
 
+/// The first hour for Play from there, at 720 hours a second and for a picture that stands 1/60 of one: 12 hours each. Three pictures are the usual pace.
+priv fn first_start(mut lane: NextLane, from: i32) {
+    lane.beat = 1.0 / 60.0
+    assert start_from(mut lane, from, 720.0, 0, 9_000) == from + 12
+}
+priv fn start_made(from: i32, took: f64) -> NextHour { NextHour { fills: true, starts_from: .Some(at_hour(from).at), start_speed: 720_000, ..made(from + 12, 7, took) } }
+test "the second hour of a play is made for the time that the first one of this rest took, and for that of the last play at most" {
+    for (took, second) in [(0.006f64, 1_024i32), (0.02, 1_024), (0.03, 1_024), (0.045, 1_036), (0.2, 1_036)] {
+        let lane = NextLane.new()
+        first_start(mut lane, 1_000)
+        lane.receive(start_made(1_000, took))
+        assert start_from(mut lane, 1_000, 720.0, 0, 9_000) == second
+        // The next rest knows nothing of it.
+        first_start(mut lane, 2_000)
+        assert start_from(mut lane, 2_000, 720.0, 0, 9_000) == 2_036
+    }
+    // One that comes when its rest is over says nothing to the next.
+    let left = NextLane.new()
+    first_start(mut left, 1_000)
+    left.leaves()
+    left.receive(start_made(1_000, 0.006))
+    first_start(mut left, 2_000)
+    assert start_from(mut left, 2_000, 720.0, 0, 9_000) == 2_036
+    // And an hour of the play before is none of this rest.
+    let played = NextLane.new()
+    first_start(mut played, 1_000)
+    played.receive(NextHour { fills: true, ..made(990, 7, 0.006) })
+    assert start_from(mut played, 1_000, 720.0, 0, 9_000) == 1_036
+}
+
 test "a step takes its exact hour already made for Play if it still serves the picture" {
     let step = AskedHour { line: 1, seek: 2, hour: 1_001, pace: .Stands }
     for (wish, serves, takes) in [(step, true, true), (step, false, false), (AskedHour { line: 2, ..step }, true, false), (AskedHour { pace: .Jumps, ..step }, true, false)] {
@@ -806,7 +836,7 @@ test "only a slow hour of a running play makes the next start reach further ahea
         }
         lane.rest(at_hour(1_001), 1)
         assert start_from(mut lane, 1_001, 24.0, 0, 9_000) == 1_002
-        lane.receive(NextHour { fills: true, starts_from: .Some(at_hour(1_001).at), start_speed: 24_000, ..made(1_002, 7, 0.05) })
+        lane.receive(NextHour { fills: true, starts_from: .Some(at_hour(1_001).at), start_speed: 24_000, ..made(1_002, 7, 0.25) })
         let second = start_from(mut lane, 1_001, 24.0, 0, 9_000)
         assert second == (if joined { 0 } else { 1_003 })
     }
