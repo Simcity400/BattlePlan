@@ -1,0 +1,22 @@
+{
+ "about": "While time stands and nobody touches the map, only its clocks go on; a hand, another hour and time that plays each bring whole pictures again",
+ "from": [],
+ "recordings": {"campaign": "fixture8"},
+ "stack": "vanilla",
+ "drawn": true,
+ "steps": [
+  {"play": [
+    {"app": {"Go": "Analytics"}}, 2, {"app": {"Load": "$(campaign)"}}, "settle", {"seek": 60759821}, 2, {"app": {"Go": "Map"}}, {"until-snapshot": {"at": "/map/showing/shown/hour", "is": 60759821, "seconds": 60.0}}, "settle",
+    {"frames": {"count": 180, "dt": 0.016666666666666666}}, {"snapshot": "began"}, {"frames": {"count": 60, "dt": 0.016666666666666666}}, {"snapshot": "rested"},
+    {"move": {"x": 640, "y": 360}}, 1, {"snapshot": "touched"},
+    {"seek": 60759825}, {"until-snapshot": {"at": "/map/showing/shown/hour", "is": 60759825, "seconds": 60.0}}, {"snapshot": "moved"}, {"frames": {"count": 180, "dt": 0.016666666666666666}}, {"snapshot": "rested_again"},
+    {"app": {"Playback": {"Speed": 0}}}, {"app": {"Playback": "Play"}}, {"frames": {"count": 2, "dt": 0.016666666666666666}}, {"snapshot": "plays"}, {"frames": {"count": 20, "dt": 0.016666666666666666}}, {"snapshot": "played"}],
+   "size": "1280x720", "with": ["--game", "$(game)", "--user", "$(user)"],
+   "so": [
+    "rested.frames.ticks - began.frames.ticks >= 50",
+    "touched.frames.drawn > rested.frames.drawn and touched.frames.ticks == rested.frames.ticks",
+    "rested.map.showing.shown.hour == 60759821 and moved.map.showing.shown.hour == 60759825",
+    "rested_again.frames.ticks - moved.frames.ticks >= 50",
+    "played.frames.drawn > plays.frames.drawn and played.frames.ticks == plays.frames.ticks"]}
+ ]
+}

@@ -357,7 +357,7 @@ priv fn Frontier.go_on<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S
     }
     let slots = state.key_operator_value(source)
     let (key, value, current) = (state.key.token(source), state.value.token(source), state.current.token(source))
-    let field = content.script.native.Field { key, value, fresh: slots == .Fresh, operator: state.operator, current, effect_scope: .None }
+    let field = content.script.native.Field { key: key.word(), value: value.word(), fresh: slots == .Fresh, operator: state.operator, current: current.word(), effect_scope: .None }
     let shape: RecoveryShape<S> = match frame.kind {
         .File(node) => dispatch(node, field)
         .Object(node) => dispatch(node, field)

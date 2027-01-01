@@ -67,7 +67,7 @@ priv fn helper_field(helper: Helper, key: str) -> Option<ValueReader> {
     }
 }
 
-priv fn find_word(token: content.script.native.Token, words: [(str, u32)]) -> Option<u32> {
+priv fn find_word(token: content.script.native.Word, words: [(str, u32)]) -> Option<u32> {
     for word in words { if token.is_keyword(word.0) { return .Some(word.1) } }
     .None
 }

@@ -12,12 +12,9 @@ pub struct Token {
     pub byte_end: u64
 }
 
-priv fn Token.end(line: u32) -> Token { Token { kind: .End, text: [], line, quoted: false, byte_end: 0 } }
 /// Room for one.
 pub fn Token.slot() -> Token { Token { kind: .Bare, text: [], line: 0, quoted: false, byte_end: 0 } }
 /// Becomes the token of this mark, in the room that its text has already: a file has thousands of them.
-@inline
-priv fn Token.hold(mut token: Token, mark: Mark, kind: content.parser.Kind, texts: Vec<u8>) { token.put(mark, kind, texts.view_of()[mark.from..mark.to]) }
 @inline
 priv fn Token.put(mut token: Token, mark: Mark, kind: content.parser.Kind, text: [u8]) {
     token.kind = kind
@@ -27,33 +24,39 @@ priv fn Token.put(mut token: Token, mark: Mark, kind: content.parser.Kind, text:
     token.text.truncate(0)
     token.text.push_bytes(text)
 }
-/// Becomes a copy of another one, in the same way.
-priv fn Token.follow(mut token: Token, other: Token) {
-    token.kind = other.kind
-    token.line = other.line
-    token.quoted = other.quoted
-    token.byte_end = other.byte_end
-    token.text.truncate(0)
-    token.text.push_bytes(other.text)
-}
 
-priv fn Token.is_operator(token: Token) -> bool { token.kind is .Equals | .Less | .Greater }
-priv fn Token.operator(token: Token) -> content.parser.Operator {
-    match token.kind { .Less => .Less, .Greater => .Greater, _ => .Equals }
+/// A token that lies where it was written: for whoever looks at it while the text is there.
+@derive(Copy)
+pub struct Word {
+    pub kind: content.parser.Kind
+    pub text: [u8]
+    pub line: u32
+    pub quoted: bool
 }
-priv fn Token.refers(token: Token) -> bool { !token.quoted && token.kind != .Code && token.starts_with_at() }
+pub fn Token.word(token: Token) -> Word from { token } { Word { kind: token.kind, text: token.text, line: token.line, quoted: token.quoted } }
 
 /// The token in a sentence for a person.
-fn Token.shown(token: Token) -> str {
-    match token.kind {
+fn Word.shown(word: Word) -> str {
+    match word.kind {
         .End => "the end of the file"
-        .Quoted => "\"${lossy(token.text)}\""
-        _ => "`${lossy(token.text)}`"
+        .Quoted => "\"${lossy(word.text)}\""
+        _ => "`${lossy(word.text)}`"
     }
 }
-priv fn Token.shown_reference(token: Token) -> str {
-    if token.kind == .End && token.text.len() > 0 { "`${lossy(token.text)}`" } else { token.shown() }
+priv fn Word.shown_reference(word: Word) -> str { if word.kind == .End && word.text.len() > 0 { "`${lossy(word.text)}`" } else { word.shown() } }
+pub fn Word.starts_with_at(word: Word) -> bool { word.text.len() > 0 && word.text[0] == '@' }
+pub fn Word.c_str(word: Word) -> [u8] from { word } { content.parser.c_string(word.text) }
+pub fn Word.is_number(word: Word) -> bool { word.kind == .Bare && content.parser.number_token(word.text, false) }
+/// The word as the game looks it up, if it would.
+pub fn Word.lookup(word: Word) -> Option<[u8]> from { word } {
+    if word.kind != .Bare || word.text.len() == 0 { return .None }
+    let first = word.text[0]
+    if first >= '0' && first <= '9' || first == '-' { return .None }
+    let text = content.parser.c_string(word.text)
+    if text.len() == 0 { .None } else { .Some(text) }
 }
+pub fn Word.is_keyword(word: Word, name: str) -> bool { if word.lookup() is .Some(text) { content.parser.same_word(text, name) } else { false } }
+
 pub fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 /// Whether the word is plain letters without a capital, so that it is as it is looked up.
 pub fn is_small(bytes: [u8]) -> bool {
@@ -99,8 +102,16 @@ pub enum Mode {
 pub struct Lexed { priv texts: Vec<u8>, priv marks: Vec<Mark> }
 /// A token, with the place of its text in `texts`.
 @derive(Copy)
-priv struct Mark { kind: content.parser.Kind, quoted: bool, line: u32, from: u64, to: u64, byte_end: u64 }
-priv fn Lexed.nothing() -> Lexed { Lexed { texts: [], marks: [] } }
+pub struct Mark { pub kind: content.parser.Kind, pub quoted: bool, pub line: u32, from: u64, to: u64, byte_end: u64 }
+fn Mark.slot() -> Mark { Mark { kind: .Bare, quoted: false, line: 0, from: 0, to: 0, byte_end: 0 } }
+priv fn Mark.end(line: u32) -> Mark { Mark { kind: .End, line, ..Mark.slot() } }
+fn Mark.is_operator(mark: Mark) -> bool { mark.kind is .Equals | .Less | .Greater }
+fn Mark.operator(mark: Mark) -> content.parser.Operator { match mark.kind { .Less => .Less, .Greater => .Greater, _ => .Equals } }
+pub fn Mark.is_end(mark: Mark) -> bool { mark.kind == .End }
+pub fn Mark.ends_block(mark: Mark) -> bool { mark.kind is .Close | .End }
+/// Where a mark was found, and where the text goes on behind it.
+@derive(Copy)
+struct Step { mark: Mark, at: u64, line: u32 }
 pub fn Lexed.len(lexed: Lexed) -> u64 { lexed.marks.len() }
 pub fn Lexed.kind(lexed: Lexed, at: u64) -> content.parser.Kind { lexed.marks[at].kind }
 @inline
@@ -110,8 +121,6 @@ pub fn Lexed.token(lexed: Lexed, at: u64) -> Token {
     Token { kind: mark.kind, text: lexed.text(at).to_vec(), line: mark.line, quoted: mark.quoted, byte_end: mark.byte_end }
 }
 pub fn Lexed.tokens(lexed: Lexed) -> Vec<Token> { [lexed.token(at) for at in 0..lexed.marks.len()] }
-priv fn Lexed.starts_with_at(lexed: Lexed, at: u64) -> bool { lexed.marks[at].to > lexed.marks[at].from && lexed.texts[lexed.marks[at].from] == '@' }
-priv fn Lexed.is_operator(lexed: Lexed, at: u64) -> bool { lexed.marks[at].kind is .Equals | .Less | .Greater }
 
 priv fn is_space(byte: u8) -> bool { byte == ' ' || byte >= 9 && byte <= 13 }
 
@@ -138,12 +147,15 @@ pub fn ends_word(byte: u8) -> bool { if byte < 64 { WORD_ENDS >> byte.to_u64() &
 priv const WORD_ENDS: u64 = 0x7800_130F_0000_3E00
 
 /// The words of a text one at a time, for whoever needs no list of them: a file of the game has 21 MB, and the list of its words 280.
-pub struct Words { priv bytes: [u8], priv at: u64, priv line: u32, priv kept: Option<u64>, priv odd: Vec<u8> }
-pub fn words(bytes: [u8], mode: Mode) -> Words from { bytes } { Words { bytes: bytes[after_mark(bytes, mode)..], at: 0, line: 1, kept: .None, odd: [] } }
+pub struct Words { priv bytes: [u8], priv at: u64, priv line: u32, priv odd: Vec<u8> }
+pub fn words(bytes: [u8], mode: Mode) -> Words from { bytes } { Words { bytes: bytes[after_mark(bytes, mode)..], at: 0, line: 1, odd: [] } }
 /// Puts the next one into `token`, in the room that its text has already. False behind the last.
 pub fn Words.take(mut words: Words, mut token: Token) -> bool {
     let bytes = words.bytes
-    let .Some(mark) = next_mark(bytes, false, mut words.at, mut words.line, mut words.kept, mut words.odd) else { return false }
+    let .Some(step) = next_mark(bytes, false, words.at, words.line, mut words.odd) else { return false }
+    words.at = step.at
+    words.line = step.line
+    let mark = step.mark
     let end = bytes.len()
     token.put(mark, mark.kind, if mark.from >= end && mark.to > end { words.odd.view_of()[mark.from - end..mark.to - end] } else { bytes[mark.from..mark.to] })
     words.odd.truncate(0)
@@ -154,24 +166,28 @@ pub fn Words.take(mut words: Words, mut token: Token) -> bool {
 priv fn lexed_of(bytes: [u8], code: bool) -> Lexed {
     let marks: Vec<Mark> = Vec.with_capacity(bytes.len() / 6)
     let odd: Vec<u8> = []
-    let (at, line, kept): (u64, u32, Option<u64>) = (0, 1, .None)
-    while next_mark(bytes, code, mut at, mut line, mut kept, mut odd) is .Some(mark) { marks.push(mark) }
+    let (at, line): (u64, u32) = (0, 1)
+    while next_mark(bytes, code, at, line, mut odd) is .Some(step) {
+        at = step.at
+        line = step.line
+        marks.push(step.mark)
+    }
     let texts = bytes.to_vec()
     texts.push_bytes(odd)
     Lexed { texts, marks }
 }
 /// The next token from `at` on. Quoted words in which a sign was escaped are written behind `odd`, and their places count on from the end of the text.
-/// `kept`: the first sign of a comment, or a lone `?`, where nothing has come behind it yet.
-@inline
-priv fn next_mark(bytes: [u8], code: bool, mut at: u64, mut line: u32, mut kept: Option<u64>, mut odd: Vec<u8>) -> Option<Mark> {
-    let end = bytes.len()
+priv fn next_mark(bytes: [u8], code: bool, from: u64, from_line: u32, mut odd: Vec<u8>) -> Option<Step> {
+    let (at, line, end) = (from, from_line, bytes.len())
+    // The first sign of a comment, or a lone `?`, where nothing has come behind it yet.
+    let kept: Option<u64> = .None
     while at < end {
         let byte = bytes[at]
         at += 1
         if byte == 0xff {
             let (from, to) = if kept is .Some(sign) { (sign, sign + 1) } else { (at, at) }
             kept = .None
-            return .Some(Mark { kind: .End, quoted: false, line, from, to, byte_end: at })
+            return .Some(Step { mark: Mark { kind: .End, quoted: false, line, from, to, byte_end: at }, at, line })
         }
         if is_space(byte) {
             if byte == '\n' { line += 1 }
@@ -213,30 +229,30 @@ priv fn next_mark(bytes: [u8], code: bool, mut at: u64, mut line: u32, mut kept:
                 push_unescaped(bytes[start..last], mut odd)
                 to = end + odd.len()
             }
-            return .Some(Mark { kind: .Quoted, quoted: true, line: start_line, from, to, byte_end: at })
+            return .Some(Step { mark: Mark { kind: .Quoted, quoted: true, line: start_line, from, to, byte_end: at }, at, line })
         } else if byte == '?' {
             if at < end && bytes[at] == '=' {
                 at += 1
-                return .Some(Mark { kind: .Other, quoted: false, line, from: at - 2, to: at, byte_end: at })
+                return .Some(Step { mark: Mark { kind: .Other, quoted: false, line, from: at - 2, to: at, byte_end: at }, at, line })
             } else {
                 kept = .Some(at - 1)
             }
         } else if single(byte) is .Some(kind) {
-            return .Some(Mark { kind, quoted: false, line, from: at - 1, to: at, byte_end: at })
+            return .Some(Step { mark: Mark { kind, quoted: false, line, from: at - 1, to: at, byte_end: at }, at, line })
         } else {
             let start = at - 1
             while at < end && !ends_word(bytes[at]) { at += 1 }
             let to = at
             let last = at == end || bytes[at] == 0xff
             if last { if at < end { at += 1 } } else if code && bytes[start..at] == b"[[" {
-                return .Some(code_mark(bytes, mut at, mut line))
+                let mark = code_mark(bytes, mut at, mut line)
+                return .Some(Step { mark, at, line })
             }
-            return .Some(Mark { kind: if last { .End } else { .Bare }, quoted: false, line, from: start, to, byte_end: at })
+            return .Some(Step { mark: Mark { kind: if last { .End } else { .Bare }, quoted: false, line, from: start, to, byte_end: at }, at, line })
         }
     }
     let .Some(sign) = kept else { return .None }
-    kept = .None
-    .Some(Mark { kind: .End, quoted: false, line, from: sign, to: sign + 1, byte_end: end })
+    .Some(Step { mark: Mark { kind: .End, quoted: false, line, from: sign, to: sign + 1, byte_end: end }, at: end, line })
 }
 /// A quoted word without the sign before each `"` and `\` that it stands for.
 priv fn push_unescaped(word: [u8], mut out: Vec<u8>) {
@@ -321,8 +337,8 @@ pub enum Shape<S> {
 }
 
 /// What may be read for its course alone.
-pub enum Unkept<S> { Object(S), Trigger, EffectIn(u32) }
-priv fn Unkept.shape<S>(move own: Unkept<S>) -> Shape<S> { match move own { .Object(s) => .Object(s), .Trigger => .Trigger, .EffectIn(bits) => .EffectIn(bits) } }
+pub enum Unkept<S> { One, List, Object(S), Trigger, EffectIn(u32) }
+priv fn Unkept.shape<S>(move own: Unkept<S>) -> Shape<S> { match move own { .One => .One, .List => .List, .Object(s) => .Object(s), .Trigger => .Trigger, .EffectIn(bits) => .EffectIn(bits) } }
 
 /// The shapes that a report may go with.
 @derive(Eq)
@@ -359,7 +375,7 @@ pub fn Shape.map<S, T>(move shape: Shape<S>, node: (S) -> T) -> Shape<T> {
         .SkipIfOpen => .SkipIfOpen
         .Body(s) => .Body(node(s))
         .DiscardBody(s) => .DiscardBody(node(s))
-        .Unkept(own) => .Unkept(match move own { .Object(s) => .Object(node(s)), .Trigger => .Trigger, .EffectIn(bits) => .EffectIn(bits) })
+        .Unkept(own) => .Unkept(match move own { .One => .One, .List => .List, .Object(s) => .Object(node(s)), .Trigger => .Trigger, .EffectIn(bits) => .EffectIn(bits) })
         .Trigger => .Trigger
         .MtthModifier => .MtthModifier
         .Effect => .Effect
@@ -393,13 +409,13 @@ pub fn Shape.map<S, T>(move shape: Shape<S>, node: (S) -> T) -> Shape<T> {
 /// One field as the reader of its block sees it.
 @derive(Copy)
 pub struct Field {
-    pub key: view Token
-    pub value: view Token
+    pub key: Word
+    pub value: Word
     /// Whether the operator and the value were written with this key.
     pub fresh: bool
     pub operator: content.parser.Operator
     /// The last token that was read.
-    pub current: view Token
+    pub current: Word
     pub effect_scope: Option<u32>
 }
 
@@ -469,9 +485,12 @@ pub struct Read {
 pub enum Slots { Fresh, NoOperator, Ended }
 
 /// What of a definition is not sure: the unknown block it stands in and its line.
-priv struct Origin { block: u64, line: u32, name: Vec<u8> }
-priv struct Variable { hash: u32, value: Token, unknown: Option<Origin> }
-priv struct UnknownBlock { id: u64, name: Vec<u8> }
+@derive(Copy)
+priv struct Origin { block: u64, line: u32, name: Mark }
+@derive(Copy)
+priv struct Variable { hash: u32, value: Mark, unknown: Option<Origin> }
+@derive(Copy)
+priv struct UnknownBlock { id: u64, name: Mark }
 
 /// What a reading goes by: the text, the game's word tables and the names that content defines.
 @derive(Copy)
@@ -482,16 +501,27 @@ pub struct Given {
 }
 
 pub struct Reader {
-    lexed: Lexed
-    /// Where `lexed` has ends.
-    ends: Vec<u64>
-    next: u64
-    pub current: Token
+    /// The text. Quoted words in which a sign was escaped stand in `odd`, and their places count on from the end of the text.
+    source: [u8]
+    odd: Vec<u8>
+    /// Whether `[[ .. ]]` is one word of program code.
+    has_code: bool
+    /// Where the next word is looked for, and in which line.
+    at: u64
+    at_line: u32
+    /// From `at` up to the first of them a word is still to come, and from the second on none is. Nothing is known yet: 0 and the largest number there is.
+    word_ahead: u64
+    only_ends: u64
+    /// The last word that was taken from there, none for line 0, the line in which it ended, and where the one before it did.
+    last: Mark
+    last_ends: u32
+    before_last: u64
+    pub current: Mark
     pending: bool
     pending_result: bool
-    pub key: Token
+    pub key: Mark
     operator: content.parser.Operator
-    pub value: Token
+    pub value: Mark
     /// Whether `key` and `value` went to a field's reader, which sees `{` and the like as text.
     key_shown: bool
     value_shown: bool
@@ -508,6 +538,8 @@ pub struct Reader {
     discard_items: bool
     stopped: bool
     effect_scope: Option<u32>
+    /// What is known of the keys in blocks that nobody keeps.
+    rulings: Rulings
 }
 
 pub enum Top<S> {
@@ -518,21 +550,29 @@ pub enum Top<S> {
 }
 
 pub fn read<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, dispatch: (S, Field) -> Shape<S>) -> Read {
-    read_scoped(words, bytes, mode, top, names, .None, dispatch)
+    let known = Rulings.nothing()
+    read_scoped(words, bytes, mode, top, names, .None, mut known, dispatch)
 }
 pub fn read_in_effect_scope<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, kind: u32, dispatch: (S, Field) -> Shape<S>) -> Read {
-    read_scoped(words, bytes, mode, top, names, .Some(kind), dispatch)
+    let known = Rulings.nothing()
+    read_scoped(words, bytes, mode, top, names, .Some(kind), mut known, dispatch)
+}
+/// As `read`, for whoever reads many files of which most is not kept. `known`: of the same words and names.
+pub fn read_knowing<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, mut known: Rulings, dispatch: (S, Field) -> Shape<S>) -> Read {
+    read_scoped(words, bytes, mode, top, names, .None, mut known, dispatch)
 }
 
-priv fn read_scoped<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, kind: Option<u32>, dispatch: (S, Field) -> Shape<S>) -> Read {
+priv fn read_scoped<S: std.Copy>(words: content.script.Vocabulary, bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, kind: Option<u32>, mut known: Rulings, dispatch: (S, Field) -> Shape<S>) -> Read {
     let mark = after_mark(bytes, mode)
     let given = Given { source: bytes[mark..], words, names }
-    let reader = Reader.new(lexed_of(given.source, false))
+    let reader = Reader.new(given.source, .KeepMark)
     reader.effect_scope = kind
+    std.mem.swap(mut reader.rulings, mut known)
     let items = match top {
         .File(node) => reader.file(given, node, dispatch)
         .Persistent(node) => reader.object_with_notes(given, node, dispatch, true)
     }
+    std.mem.swap(mut reader.rulings, mut known)
     reader.finish(items, mark)
 }
 
@@ -548,24 +588,28 @@ priv fn Reader.finish(move reader: Reader, move items: Vec<content.parser.Item>,
     Read { items, item_spans, has_variables: variables.len() > 0, misreads, item_misreads, unattributed_misreads, unsettled }
 }
 
-priv fn ends_of(lexed: Lexed) -> Vec<u64> {
-    let ends: Vec<u64> = []
-    for at in 0..lexed.marks.len() { if lexed.marks[at].kind == .End { ends.push(at) } }
-    ends
-}
-
-pub fn Reader.new(move lexed: Lexed) -> Reader {
-    let ends = ends_of(lexed)
+/// Reads words from the beginning of a text.
+pub fn Reader.new(bytes: [u8], mode: Mode) -> Reader from { bytes } { Reader.over(bytes, mode, false) }
+/// As `new`, and `[[ .. ]]` is one token of program code.
+pub fn Reader.of_code(bytes: [u8], mode: Mode) -> Reader from { bytes } { Reader.over(bytes, mode, true) }
+priv fn Reader.over(bytes: [u8], mode: Mode, has_code: bool) -> Reader from { bytes } {
     Reader {
-        lexed
-        ends
-        next: 0
-        current: Token.end(0)
+        has_code
+        source: bytes[after_mark(bytes, mode)..]
+        odd: []
+        at: 0
+        at_line: 1
+        word_ahead: 0
+        only_ends: std.u64.MAX
+        last: Mark.slot()
+        last_ends: 1
+        before_last: 0
+        current: Mark.end(0)
         pending: false
         pending_result: false
-        key: Token.slot()
+        key: Mark.slot()
         operator: .Equals
-        value: Token.slot()
+        value: Mark.slot()
         key_shown: false
         value_shown: false
         variables: []
@@ -581,7 +625,38 @@ pub fn Reader.new(move lexed: Lexed) -> Reader {
         discard_items: false
         stopped: false
         effect_scope: .None
+        rulings: Rulings {}
     }
+}
+
+/// The text of a word of this reader.
+@inline
+pub fn Reader.text(reader: Reader, mark: Mark) -> [u8] from { reader } {
+    let end = reader.source.len()
+    if mark.to <= end { reader.source[mark.from..mark.to] } else { reader.odd.view_of()[mark.from - end..mark.to - end] }
+}
+pub fn Reader.word(reader: Reader, mark: Mark) -> Word from { reader } { Word { kind: mark.kind, text: reader.text(mark), line: mark.line, quoted: mark.quoted } }
+/// The word for whoever keeps it.
+pub fn Reader.token(reader: Reader, mark: Mark) -> Token { Token { kind: mark.kind, text: reader.text(mark).to_vec(), line: mark.line, quoted: mark.quoted, byte_end: mark.byte_end } }
+fn Reader.shown(reader: Reader, mark: Mark) -> str { reader.word(mark).shown() }
+priv fn Reader.shown_reference(reader: Reader, mark: Mark) -> str { reader.word(mark).shown_reference() }
+@inline
+pub fn Reader.starts_with_at(reader: Reader, mark: Mark) -> bool { mark.to > mark.from && reader.text(mark)[0] == '@' }
+priv fn Reader.refers(reader: Reader, mark: Mark) -> bool { !mark.quoted && mark.kind != .Code && reader.starts_with_at(mark) }
+/// What a value says, if anybody keeps it.
+priv fn Reader.scalar(reader: Reader, mark: Mark) -> content.parser.Value { if reader.discard_items { .Scalar([]) } else { .Scalar(reader.text(mark).to_vec()) } }
+
+/// The next word, which stays where it is.
+@inline
+fn Reader.look(mut reader: Reader, at: u64, line: u32) -> Option<Step> { next_mark(reader.source, reader.has_code, at, line, mut reader.odd) }
+/// The reader goes on behind it.
+@inline
+fn Reader.go_behind(mut reader: Reader, step: Step) {
+    reader.before_last = reader.last.byte_end
+    reader.last = step.mark
+    reader.last_ends = step.line
+    reader.at = step.at
+    reader.at_line = step.line
 }
 
 pub fn Reader.is_unsettled(reader: Reader) -> bool { reader.unsettled is .Some(_) }
@@ -589,10 +664,9 @@ pub fn Reader.is_unsettled(reader: Reader) -> bool { reader.unsettled is .Some(_
 pub fn Reader.refuse(mut reader: Reader, line: u32, move what: str) { reader.unsettled = .Some(Misread { line, what, kind: .Unsettled, count: .None }) }
 priv fn Reader.refuse_first(mut reader: Reader, line: u32, move what: str) { if !reader.is_unsettled() { reader.refuse(line, what) } }
 
-priv fn Reader.line(reader: Reader) -> u32 {
+priv fn Reader.line(mut reader: Reader) -> u32 {
     if reader.current.line != 0 { return reader.current.line }
-    let count = reader.lexed.marks.len()
-    if reader.next < count { reader.lexed.marks[reader.next].line } else if count > 0 { reader.lexed.marks[count - 1].line } else { 0 }
+    if reader.look(reader.at, reader.at_line) is .Some(step) { step.mark.line } else { reader.last.line }
 }
 
 pub fn Reader.misread(mut reader: Reader, line: u32, move what: str) {
@@ -607,17 +681,17 @@ priv fn Reader.variable_misread(mut reader: Reader, line: u32, move what: str) {
 }
 
 priv fn Reader.advance_raw(mut reader: Reader) -> bool {
-    let at = reader.next
-    if at >= reader.lexed.marks.len() { return false }
-    reader.next = at + 1
-    let mark = reader.lexed.marks[at]
+    let .Some(step) = reader.look(reader.at, reader.at_line) else { return false }
+    reader.go_behind(step)
+    let mark = step.mark
     if mark.kind != .End {
-        reader.current.hold(mark, mark.kind, reader.lexed.texts)
+        reader.current = mark
         return true
     }
     if mark.to > mark.from {
-        let comment = mark.to - mark.from == 1 && reader.lexed.texts[mark.from] is '!' | '#' | ';'
-        reader.current.hold(mark, if comment { .Comment } else { .Bare }, reader.lexed.texts)
+        let text = reader.text(mark)
+        let comment = text.len() == 1 && text[0] is '!' | '#' | ';'
+        reader.current = Mark { kind: if comment { .Comment } else { .Bare }, ..mark }
     }
     false
 }
@@ -630,8 +704,7 @@ pub fn Reader.advance(mut reader: Reader) -> bool {
         reader.advance_raw()
     }
     if !more && reader.unknown_blocks.len() > 0 && reader.has_tokens_after_end() {
-        let at = if reader.next > 0 { reader.next - 1 } else { 0 }
-        let line = if at < reader.lexed.marks.len() { reader.lexed.marks[at].line } else { reader.current.line }
+        let line = if reader.last.line != 0 { reader.last.line } else { reader.current.line }
         reader.refuse_embedded_end(line)
     }
     more
@@ -653,7 +726,7 @@ pub fn Reader.peek_ends_block(mut reader: Reader) -> bool { reader.peek_kind() i
 priv fn Reader.peek_is_operator(mut reader: Reader) -> bool { reader.peek_kind() is .Equals | .Less | .Greater }
 fn Reader.peek_is_keyword(mut reader: Reader, word: str) -> bool {
     reader.look_ahead()
-    reader.current.is_keyword(word)
+    reader.word(reader.current).is_keyword(word)
 }
 
 priv fn Reader.find_variable(reader: Reader, hash: u32) -> Option<u64> {
@@ -664,91 +737,91 @@ priv fn Reader.find_variable(reader: Reader, hash: u32) -> Option<u64> {
 priv fn Reader.unsure_definition(reader: Reader, at: u64) -> Option<(u32, str)> {
     if reader.variables[at].unknown is .Some(origin) {
         for block in reader.unknown_blocks { if block.id == origin.block { return .None } }
-        return .Some((origin.line, lossy(origin.name)))
+        return .Some((origin.line, lossy(content.parser.c_string(reader.text(origin.name)))))
     }
     .None
 }
 /// The innermost block whose reader is unknown.
 priv fn Reader.unknown_block(reader: Reader) -> Option<str> {
     let count = reader.unknown_blocks.len()
-    if count == 0 { .None } else { .Some(lossy(reader.unknown_blocks[count - 1].name)) }
+    if count == 0 { .None } else { .Some(lossy(content.parser.c_string(reader.text(reader.unknown_blocks[count - 1].name)))) }
 }
 
 /// The value of the variable that the token names, or the token itself.
-pub fn Reader.resolve(mut reader: Reader, move token: Token) -> Token { reader.resolve_token(token, false) }
-priv fn Reader.resolve_token(mut reader: Reader, move token: Token, in_skip: bool) -> Token {
-    if !token.refers() { return token }
-    let .Some(at) = reader.find_variable(content.parser.variable_hash(token.text[1..])) else { return token }
-    let resolved = reader.variables[at].value.clone()
-    resolved.line = token.line
+pub fn Reader.resolve(mut reader: Reader, token: Mark) -> Mark { reader.resolve_token(token, false) }
+priv fn Reader.resolve_token(mut reader: Reader, token: Mark, in_skip: bool) -> Mark {
+    if !reader.refers(token) { return token }
+    let .Some(at) = reader.find_variable(content.parser.variable_hash(reader.text(token)[1..])) else { return token }
+    let resolved = Mark { line: token.line, ..reader.variables[at].value }
     if (!in_skip || resolved.kind == .Open) && !reader.is_unsettled() && reader.unsure_definition(at) is .Some(origin) {
-        reader.refuse(token.line, "variable ${token.shown_reference()} was defined on line ${origin.0} inside block `${origin.1}` under unknown dispatch, so whether it was reached is unknown and this value cannot be resolved")
+        reader.refuse(token.line, "variable ${reader.shown_reference(token)} was defined on line ${origin.0} inside block `${origin.1}` under unknown dispatch, so whether it was reached is unknown and this value cannot be resolved")
     }
     resolved
 }
 /// Puts the value of a variable in the place of the last token, if it names one.
-pub fn Reader.settle_current(mut reader: Reader) {
-    if reader.current.refers() {
-        let token = std.mem.replace(mut reader.current, Token.slot())
-        reader.current = reader.resolve(token)
-    }
-}
+pub fn Reader.settle_current(mut reader: Reader) { if reader.refers(reader.current) { reader.current = reader.resolve(reader.current) } }
 /// Takes the next token with its variable resolved; it stays `current` too.
-pub fn Reader.take(mut reader: Reader) -> Token {
+pub fn Reader.take(mut reader: Reader) -> Mark {
     let _ = reader.advance()
     reader.settle_current()
-    reader.current.clone()
+    reader.current
+}
+
+/// The same for whoever keeps it.
+pub fn Reader.take_token(mut reader: Reader) -> Token {
+    let taken = reader.take()
+    reader.token(taken)
 }
 
 /// Reads the definition of the variable that `current` names.
 priv fn Reader.define(mut reader: Reader) {
-    let name = reader.current.clone()
-    let hash = content.parser.variable_hash(name.text[1..])
+    let name = reader.current
+    let hash = content.parser.variable_hash(reader.text(name)[1..])
     if reader.find_variable(hash) is .Some(at) {
         if reader.unsure_definition(at) is .Some(origin) {
-            reader.refuse_first(name.line, "variable ${name.shown_reference()} was defined on line ${origin.0} inside block `${origin.1}` under unknown dispatch, so whether it is already taken here is unknown")
+            reader.refuse_first(name.line, "variable ${reader.shown_reference(name)} was defined on line ${origin.0} inside block `${origin.1}` under unknown dispatch, so whether it is already taken here is unknown")
         } else {
-            reader.variable_misread(name.line, "variable ${name.shown_reference()} is already taken, so its `=` and value are read as what follows")
+            reader.variable_misread(name.line, "variable ${reader.shown_reference(name)} is already taken, so its `=` and value are read as what follows")
         }
         return
     }
     if reader.unknown_block() is .Some(block) && reader.peek_kind() == .Close {
         let line = reader.current.line
-        reader.refuse_first(line, "definition ${name.shown_reference()} ends block `$block` without `=` under unknown dispatch: a key reader consumes `}` while a skip or list reader closes the block here")
+        reader.refuse_first(line, "definition ${reader.shown_reference(name)} ends block `$block` without `=` under unknown dispatch: a key reader consumes `}` while a skip or list reader closes the block here")
         return
     }
     if !reader.advance() { return }
     if reader.current.kind != .Equals {
-        let shown = reader.current.shown()
-        reader.variable_misread(name.line, "definition ${name.shown_reference()} has no `=`: the reader consumes $shown and defines nothing")
+        let shown = reader.shown(reader.current)
+        reader.variable_misread(name.line, "definition ${reader.shown_reference(name)} has no `=`: the reader consumes $shown and defines nothing")
         return
     }
     reader.look_ahead()
-    let peeked = reader.current.clone()
+    let peeked = reader.current
     if peeked.kind == .Close && reader.unknown_block() is .Some(block) {
-        reader.refuse_first(peeked.line, "definition ${name.shown_reference()} has no value before `}` in block `$block` under unknown dispatch: a key reader consumes `}` as its value while a skip or list reader closes the block here")
+        reader.refuse_first(peeked.line, "definition ${reader.shown_reference(name)} has no value before `}` in block `$block` under unknown dispatch: a key reader consumes `}` as its value while a skip or list reader closes the block here")
         return
     }
-    let value = if peeked.starts_with_at() {
-        let resolved = reader.resolve(peeked.clone())
+    let value = if reader.starts_with_at(peeked) {
+        let resolved = reader.resolve(peeked)
         if reader.is_unsettled() { return }
-        reader.variable_misread(name.line, "definition ${name.shown_reference()} takes ${peeked.shown_reference()}, which the variable reader leaves unread, so the next key read starts from it")
+        reader.variable_misread(name.line, "definition ${reader.shown_reference(name)} takes ${reader.shown_reference(peeked)}, which the variable reader leaves unread, so the next key read starts from it")
         resolved
     } else {
         let _ = reader.advance()
         if reader.is_unsettled() { return }
         if reader.current.kind == .Open {
-            reader.variable_misread(name.line, "definition ${name.shown_reference()} keeps only the `{` of its block value; the block's contents are read as what follows")
+            reader.variable_misread(name.line, "definition ${reader.shown_reference(name)} keeps only the `{` of its block value; the block's contents are read as what follows")
         }
-        reader.current.clone()
+        reader.current
     }
     let unknown: Option<Origin> = .None
     let count = reader.unknown_blocks.len()
     if count > 0 {
         let id = reader.unknown_blocks[count - 1].id
-        let block = reader.unknown_blocks[count - 1].name.clone()
+        let block = reader.unknown_blocks[count - 1].name
         if value.kind == .Open {
-            reader.refuse_first(name.line, "definition ${name.shown_reference()} keeps `{` inside block `${lossy(block)}` under unknown dispatch, so whether its closing brace ends the enclosing block is unknown")
+            reader.refuse_first(name.line, "definition ${reader.shown_reference(name)} keeps `{` inside block `${lossy(content.parser.c_string(reader.text(block)))}` under unknown dispatch, so whether its closing brace ends the enclosing block is unknown")
         }
         unknown = .Some(Origin { block: id, line: name.line, name: block })
     }
@@ -759,8 +832,8 @@ priv fn Reader.define(mut reader: Reader) {
 pub fn Reader.key_operator_value(mut reader: Reader) -> Slots {
     while true {
         if !reader.advance() { return .Ended }
-        if reader.current.starts_with_at() {
-            let name = reader.current.shown_reference()
+        if reader.starts_with_at(reader.current) {
+            let name = reader.shown_reference(reader.current)
             reader.define()
             if reader.is_unsettled() { return .Ended }
             if reader.unknown_block() is .Some(block) && reader.peek_kind() == .Close {
@@ -771,40 +844,34 @@ pub fn Reader.key_operator_value(mut reader: Reader) -> Slots {
             continue
         }
         reader.key_shown = false
-        // The usual field: a key, an operator and a value, neither of them the end of anything. As below, but the operator is no token of its own and the key moves to its place.
-        let next = reader.next
-        if !reader.pending && reader.unknown_blocks.is_empty() && next + 1 < reader.lexed.marks.len() && reader.lexed.is_operator(next) && !(reader.lexed.marks[next + 1].kind is .Close | .End) {
-            // The room of the last key's text serves the next token.
-            let room = std.mem.replace(mut reader.key, Token.slot())
-            reader.key = std.mem.replace(mut reader.current, room)
-            reader.operator = match reader.lexed.marks[next].kind { .Less => .Less, .Greater => .Greater, _ => .Equals }
-            reader.next = next + 1
-            let _ = reader.advance()
-            if reader.current.refers() {
-                let value = reader.resolve(reader.current.clone())
+        // The usual field: a key, an operator and a value, neither of them the end of anything. As below, in one go.
+        if !reader.pending && reader.unknown_blocks.is_empty() && reader.look(reader.at, reader.at_line) is .Some(sign) && sign.mark.is_operator() {
+            if reader.look(sign.at, sign.line) is .Some(step) && !(step.mark.kind is .Close | .End) {
+                reader.key = reader.current
+                reader.operator = sign.mark.operator()
+                reader.go_behind(sign)
+                reader.go_behind(step)
+                reader.current = step.mark
+                reader.value = reader.resolve(step.mark)
                 if reader.is_unsettled() { return .Ended }
-                reader.value = value
-            } else {
-                if reader.is_unsettled() { return .Ended }
-                reader.value.follow(reader.current)
+                reader.value_shown = false
+                return .Fresh
             }
-            reader.value_shown = false
-            return .Fresh
         }
-        reader.key = reader.current.clone()
+        reader.key = reader.current
         if reader.unknown_block() is .Some(block) && reader.peek_kind() == .Close {
             let line = reader.current.line
-            reader.refuse(line, "key ${reader.key.shown()} ends block `$block` without an operator under unknown dispatch: a key reader consumes `}` as its operator while a skip or list reader closes the block here")
+            reader.refuse(line, "key ${reader.shown(reader.key)} ends block `$block` without an operator under unknown dispatch: a key reader consumes `}` as its operator while a skip or list reader closes the block here")
             return .Ended
         }
         if !reader.advance() || !reader.current.is_operator() { return .NoOperator }
         reader.operator = reader.current.operator()
         if reader.peek_kind() == .Close {
-            reader.value = Token.end(reader.current.line)
+            reader.value = Mark.end(reader.current.line)
         } else {
             let _ = reader.advance()
             if reader.is_unsettled() { return .Ended }
-            let value = reader.resolve(reader.current.clone())
+            let value = reader.resolve(reader.current)
             if reader.is_unsettled() { return .Ended }
             reader.value = value
             reader.value_shown = false
@@ -814,10 +881,10 @@ pub fn Reader.key_operator_value(mut reader: Reader) -> Slots {
     .Ended
 }
 
-priv fn Reader.consumed_end(reader: Reader) -> u64 {
-    let consumed = if reader.pending && reader.next > 0 { reader.next - 1 } else { reader.next }
-    if consumed > 0 && consumed <= reader.lexed.marks.len() { reader.lexed.marks[consumed - 1].byte_end } else { 0 }
-}
+/// How far the text has been taken.
+fn Reader.place(reader: Reader) -> u64 { reader.at }
+/// Where the last word ended that somebody has taken.
+priv fn Reader.consumed_end(reader: Reader) -> u64 { if reader.pending { reader.before_last } else { reader.last.byte_end } }
 
 priv fn Reader.file<S: std.Copy>(mut reader: Reader, given: Given, top: S, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
     let items: Vec<content.parser.Item> = []
@@ -861,7 +928,7 @@ priv fn Reader.object_with_notes<S: std.Copy>(mut reader: Reader, given: Given, 
         if broken {
             let line = reader.line()
             if reader.advance() {
-                let shown = reader.current.shown()
+                let shown = reader.shown(reader.current)
                 reader.misread(line, "the loop ends here, and its closing read consumes $shown")
             }
         }
@@ -885,9 +952,14 @@ pub fn Reader.next_key(mut reader: Reader) -> bool {
     true
 }
 
-pub fn Reader.at_end(reader: Reader) -> bool {
+pub fn Reader.at_end(mut reader: Reader) -> bool {
     if reader.pending && reader.pending_result { return false }
-    for at in reader.next..reader.lexed.marks.len() { if reader.lexed.marks[at].kind != .End { return false } }
+    let (at, line) = (reader.at, reader.at_line)
+    while reader.look(at, line) is .Some(step) {
+        if step.mark.kind != .End { return false }
+        at = step.at
+        line = step.line
+    }
     true
 }
 
@@ -902,78 +974,79 @@ priv fn Reader.field<S: std.Copy>(mut reader: Reader, given: Given, schema: S, d
         .Fresh => ()
         .NoOperator => {
             let line = reader.key.line
-            let what = "key ${reader.key.shown()} has no operator: the reader consumes ${reader.current.shown()} as its operator and hands the key the previous value ${reader.value.shown()}"
+            let what = "key ${reader.shown(reader.key)} has no operator: the reader consumes ${reader.shown(reader.current)} as its operator and hands the key the previous value ${reader.shown(reader.value)}"
             reader.misread(line, what)
         }
         .Ended => {
             let line = reader.line()
-            let what = "the text ends after a definition, so no key is read and the reader takes the key slot ${reader.key.shown()} again, with the value ${reader.value.shown()}"
+            let what = "the text ends after a definition, so no key is read and the reader takes the key slot ${reader.shown(reader.key)} again, with the value ${reader.shown(reader.value)}"
             reader.misread(line, what)
         }
     }
     reader.key_shown = true
     reader.value_shown = true
-    let shape = dispatch(schema, Field { key: reader.key, value: reader.value, fresh: slots == .Fresh, operator: reader.operator, current: reader.current, effect_scope: reader.effect_scope })
+    let shape = dispatch(schema, Field { key: reader.word(reader.key), value: reader.word(reader.value), fresh: slots == .Fresh, operator: reader.operator, current: reader.word(reader.current), effect_scope: reader.effect_scope })
     if shape is .Discard {
         reader.skip_reported()
         return .None
     }
     let value_opens = reader.value.kind == .Open
+    if shape is .Unkept(.One) && !value_opens { return .None }
     if reader.discard_items {
         if shape is .One && !value_opens { return .None }
         if shape is .Skip {
             reader.skip_reported()
             return .None
         }
-        let key = reader.key.clone()
-        let value = reader.value.clone()
+        let key = reader.key
+        let value = reader.value
         let _ = reader.apply(given, shape.under_own_key(), key, value, dispatch)
         return .None
     }
     let operator = reader.operator
     let kind = if shape is .Current | .Color { reader.current.kind } else { reader.value.kind }
     let key_quoted = reader.key.kind == .Quoted
-    let stored_key = if shape is .ObjectAs(_, name) { name.clone() } else { reader.key.text.clone() }
+    let stored_key = if shape is .ObjectAs(_, name) { name.clone() } else { reader.text(reader.key).to_vec() }
     if shape is .One && !value_opens {
-        return .Some(content.parser.Item { key: .Some(stored_key), key_quoted, operator, value: .Scalar(reader.value.text.clone()), kind })
+        return .Some(content.parser.Item { key: .Some(stored_key), key_quoted, operator, value: reader.scalar(reader.value), kind })
     }
     if shape is .Skip {
         let value: content.parser.Value = if reader.current.kind == .Open {
             reader.skip()
             .Block([])
         } else {
-            .Scalar(reader.value.text.clone())
+            reader.scalar(reader.value)
         }
         return .Some(content.parser.Item { key: .Some(stored_key), key_quoted, operator, value, kind })
     }
-    let key = reader.key.clone()
-    let value = reader.value.clone()
+    let key = reader.key
+    let value = reader.value
     let contents = reader.apply(given, shape.under_own_key(), key, value, dispatch)
     .Some(content.parser.Item { key: .Some(stored_key), key_quoted, operator, value: contents, kind })
 }
 priv fn Shape.under_own_key<S>(move shape: Shape<S>) -> Shape<S> { match move shape { .ObjectAs(node, _) => .Object(node), shape => shape } }
 
 /// What the skipping reader leaves of a field.
-priv fn Reader.skipped(mut reader: Reader, value: Token) -> content.parser.Value {
+priv fn Reader.skipped(mut reader: Reader, value: Mark) -> content.parser.Value {
     if reader.current.kind == .Open {
         reader.skip()
         return .Block([])
     }
-    .Scalar(value.text.clone())
+    reader.scalar(value)
 }
 
-priv fn Reader.apply<S: std.Copy>(mut reader: Reader, given: Given, move shape: Shape<S>, key: Token, value: Token, dispatch: (S, Field) -> Shape<S>) -> content.parser.Value {
+priv fn Reader.apply<S: std.Copy>(mut reader: Reader, given: Given, move shape: Shape<S>, key: Mark, value: Mark, dispatch: (S, Field) -> Shape<S>) -> content.parser.Value {
     let opens = value.kind == .Open
     match move shape {
         .ObjectAs(node, _) => .Block(reader.object(given, node, dispatch))
         .Discard => .Block([])
         .One => {
             reader.note_block_for_value(key, opens)
-            .Scalar(value.text.clone())
+            reader.scalar(value)
         }
         .Current => {
             reader.note_block_for_value(key, opens)
-            .Scalar(reader.current.text.clone())
+            reader.scalar(reader.current)
         }
         .ObjectOrSkip(node) => {
             if opens { return .Block(reader.object(given, node, dispatch)) }
@@ -986,22 +1059,22 @@ priv fn Reader.apply<S: std.Copy>(mut reader: Reader, given: Given, move shape: 
         .Pair(node) => reader.pair(given, node, key, value, dispatch)
         .Strings => {
             if opens { return .Block(reader.strings(key)) }
-            reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its reader reads `{ string string }`: it is reported")
+            reader.misread(key.line, "field ${reader.shown(key)} is ${reader.shown(value)} where its reader reads `{ string string }`: it is reported")
             reader.skipped(value)
         }
         .Object(node) => {
             reader.note_unopened(key, value, "a block: it reads the tokens after it as its fields, up to the next `}`")
             .Block(reader.object(given, node, dispatch))
         }
-        .ObjectIfOpen(node) => if opens { .Block(reader.object(given, node, dispatch)) } else { .Scalar(value.text.clone()) }
+        .ObjectIfOpen(node) => if opens { .Block(reader.object(given, node, dispatch)) } else { reader.scalar(value) }
         .Twice(node) => {
             reader.note_unopened(key, value, "a block: it reads the tokens after it as its fields, up to the next `}`")
             let items = reader.object(given, node, dispatch)
-            reader.misread(key.line, "field ${key.shown()} is read twice: the second read takes the tokens after its block as its fields")
+            reader.misread(key.line, "field ${reader.shown(key)} is read twice: the second read takes the tokens after its block as its fields")
             for item in move reader.object(given, node, dispatch) { items.push(item) }
             .Block(items)
         }
-        .ListIfOpen => if opens { .Block(reader.list()) } else { .Scalar(value.text.clone()) }
+        .ListIfOpen => if opens { .Block(reader.list()) } else { reader.scalar(value) }
         .List => {
             reader.note_unopened(key, value, "a list: it reads the tokens after it as list entries, up to the next `}`")
             .Block(reader.list())
@@ -1012,7 +1085,7 @@ priv fn Reader.apply<S: std.Copy>(mut reader: Reader, given: Given, move shape: 
             .Block(reader.all_tokens())
         }
         .SkipIfOpen => {
-            if !opens { return .Scalar(value.text.clone()) }
+            if !opens { return reader.scalar(value) }
             reader.skip_current_block()
             .Block([])
         }
@@ -1038,8 +1111,9 @@ priv fn Reader.apply<S: std.Copy>(mut reader: Reader, given: Given, move shape: 
         .Effect => reader.effect_body(given, key, value)
         .EffectIn(kind) => reader.effect_body_in(given, key, value, .Some(kind))
         .EffectValueKeys(address) => {
-            let .Some(shaper) = content.script.effect_keys.value_readers.Shaper.new(address, given.words, given.names, key) else {
-                reader.refuse(key.line, "field ${key.shown()}: its value reader is not ported")
+            let class = reader.token(key)
+            let .Some(shaper) = content.script.effect_keys.value_readers.Shaper.new(address, given.words, given.names, class.word()) else {
+                reader.refuse(key.line, "field ${reader.shown(key)}: its value reader is not ported")
                 return .Block([])
             }
             .Block(reader.object<content.script.effect_keys.value_readers.Node>(given, .Root, { node, field => shaper.shape(node, field) }))
@@ -1070,44 +1144,44 @@ priv fn Reader.apply<S: std.Copy>(mut reader: Reader, given: Given, move shape: 
         .RawText => .Scalar(reader.raw_text(given))
         .Expression => reader.math_expression()
         .LimitedBody(node) => .Block(reader.limited_body(given, node, key, dispatch))
-        .ScriptedKey => if opens { .Block(reader.scripted_key(given)) } else { .Scalar(value.text.clone()) }
+        .ScriptedKey => if opens { .Block(reader.scripted_key(given)) } else { reader.scalar(value) }
         .TechnologyEquipment => .Block(reader.raw_list(given, true, false, false))
         .Color => reader.color(key)
         .StopFile => {
-            reader.misread(key.line, "unexpected top-level key ${key.shown()}; the file reader stops here")
+            reader.misread(key.line, "unexpected top-level key ${reader.shown(key)}; the file reader stops here")
             reader.skip_reported()
             reader.stopped = true
-            .Scalar(value.text.clone())
+            reader.scalar(value)
         }
         .SkipBreak => {
             reader.skip_reported()
             reader.broken = true
-            .Scalar(value.text.clone())
+            reader.scalar(value)
         }
         .Unsettled(why) => {
-            reader.refuse(key.line, "field ${key.shown()}: $why")
+            reader.refuse(key.line, "field ${reader.shown(key)}: $why")
             .Block([])
         }
         .Break => {
-            reader.misread(key.line, "field ${key.shown()} ends the loop reading it, its value ${value.shown()} read and nothing more")
+            reader.misread(key.line, "field ${reader.shown(key)} ends the loop reading it, its value ${reader.shown(value)} read and nothing more")
             reader.broken = true
-            .Scalar(value.text.clone())
+            reader.scalar(value)
         }
     }
 }
 
-priv fn Reader.note_block_for_value(mut reader: Reader, key: Token, opens: bool) {
-    if opens { reader.misread(key.line, "field ${key.shown()} is a block where its reader takes one value: the reader reads `{` and the block's contents are read as the enclosing fields, its `}` ending the enclosing block") }
+priv fn Reader.note_block_for_value(mut reader: Reader, key: Mark, opens: bool) {
+    if opens { reader.misread(key.line, "field ${reader.shown(key)} is a block where its reader takes one value: the reader reads `{` and the block's contents are read as the enclosing fields, its `}` ending the enclosing block") }
 }
-priv fn Reader.note_unopened(mut reader: Reader, key: Token, value: Token, wanted: str) {
-    if value.kind != .Open { reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its reader reads $wanted") }
+priv fn Reader.note_unopened(mut reader: Reader, key: Mark, value: Mark, wanted: str) {
+    if value.kind != .Open { reader.misread(key.line, "field ${reader.shown(key)} is ${reader.shown(value)} where its reader reads $wanted") }
 }
-priv fn Reader.not_a_block(mut reader: Reader, key: Token, value: Token) -> content.parser.Value {
-    reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its reader reads a block: it is reported")
+priv fn Reader.not_a_block(mut reader: Reader, key: Mark, value: Mark) -> content.parser.Value {
+    reader.misread(key.line, "field ${reader.shown(key)} is ${reader.shown(value)} where its reader reads a block: it is reported")
     reader.skipped(value)
 }
-priv fn Reader.missing_body(mut reader: Reader, key: Token, value: Token) -> content.parser.Value {
-    reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its trigger reads a block: the missing block is reported and nothing is read")
+priv fn Reader.missing_body(mut reader: Reader, key: Mark, value: Mark) -> content.parser.Value {
+    reader.misread(key.line, "field ${reader.shown(key)} is ${reader.shown(value)} where its trigger reads a block: the missing block is reported and nothing is read")
     reader.skipped(value)
 }
 priv fn note_report(mut notes: Vec<Misread>, line: u32, kind: content.parser.DiagnosticKind, report: str) {
@@ -1121,16 +1195,17 @@ priv fn note_report(mut notes: Vec<Misread>, line: u32, kind: content.parser.Dia
 }
 
 priv fn Reader.trigger_body(mut reader: Reader, given: Given, top: content.script.trigger_grammar.Node) -> content.parser.Value {
+    if reader.quick_triggers(given, top) is .Some(items) { return .Block(items) }
     let shaper = content.script.trigger_grammar.Shaper.new(given.words, given.names)
     .Block(reader.object<content.script.trigger_grammar.Node>(given, top, { node, field => shaper.shape(node, field) }))
 }
 
-priv fn Reader.effect_keys(mut reader: Reader, given: Given, token: u32, key: Token, value: Token) -> content.parser.Value {
+priv fn Reader.effect_keys(mut reader: Reader, given: Given, token: u32, key: Mark, value: Mark) -> content.parser.Value {
     if value.kind != .Open {
         match (try content.script.effect_keys.key_readers.requires_block(given.words, token)) {
             .Ok(needed) => { if needed { return reader.effect_body(given, key, value) } }
             .Err(refused) => {
-                reader.refuse(key.line, "field ${key.shown()}: ${refused.why}")
+                reader.refuse(key.line, "field ${reader.shown(key)}: ${refused.why}")
                 return .Block([])
             }
         }
@@ -1138,22 +1213,24 @@ priv fn Reader.effect_keys(mut reader: Reader, given: Given, token: u32, key: To
     let shaper = content.script.effect_keys.key_readers.Shaper.new(given.words, given.names, token)
     let saved = reader.effect_scope
     reader.effect_scope = content.script.effect_keys.value_readers.read_script_scope(given.words, token, saved)
-    let body = reader.object<content.script.effect_keys.key_readers.Node>(given, .Keys, { node, field => shaper.shape(node, field) })
+    let quick = reader.quick_keys(given, token)
+    let body: Vec<content.parser.Item> = if move quick is .Some(items) { items } else { reader.object<content.script.effect_keys.key_readers.Node>(given, .Keys, { node, field => shaper.shape(node, field) }) }
     reader.effect_scope = saved
     .Block(body)
 }
 
-priv fn Reader.effect_body(mut reader: Reader, given: Given, key: Token, value: Token) -> content.parser.Value {
-    let kind = content.script.effect_keys.value_readers.body_scope(given.words, given.names, key, reader.effect_scope)
+priv fn Reader.effect_body(mut reader: Reader, given: Given, key: Mark, value: Mark) -> content.parser.Value {
+    let kind = content.script.effect_keys.value_readers.body_scope(given.words, given.names, reader.word(key), reader.effect_scope)
     reader.effect_body_in(given, key, value, kind)
 }
-priv fn Reader.effect_body_in(mut reader: Reader, given: Given, key: Token, value: Token, kind: Option<u32>) -> content.parser.Value {
+priv fn Reader.effect_body_in(mut reader: Reader, given: Given, key: Mark, value: Mark, kind: Option<u32>) -> content.parser.Value {
     let saved = reader.effect_scope
     reader.effect_scope = kind
     let body: content.parser.Value = if value.kind == .Open {
-        .Block(reader.object<()>(given, (), { _, field => content.script.effect_keys.shape(given.words, given.names, field) }))
+        let quick = reader.quick_effects(given)
+        .Block(if move quick is .Some(items) { items } else { reader.object<()>(given, (), { _, field => content.script.effect_keys.shape(given.words, given.names, field) }) })
     } else {
-        reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where the effect reader requires a block: it is reported and nothing more is read")
+        reader.misread(key.line, "field ${reader.shown(key)} is ${reader.shown(value)} where the effect reader requires a block: it is reported and nothing more is read")
         reader.skipped(value)
     }
     reader.effect_scope = saved
@@ -1161,27 +1238,25 @@ priv fn Reader.effect_body_in(mut reader: Reader, given: Given, key: Token, valu
 }
 
 /// Reads a field whose reader is unknown, as long as every reader the game may have there agrees.
-priv fn Reader.by_key(mut reader: Reader, given: Given, key: Token, value: Token) -> content.parser.Value {
-    if value.kind != .Open { return .Scalar(value.text.clone()) }
+priv fn Reader.by_key(mut reader: Reader, given: Given, key: Mark, value: Mark) -> content.parser.Value {
+    if value.kind != .Open { return reader.scalar(value) }
     if reader.current.kind != .Open {
-        let shown = reader.current.shown()
-        reader.refuse(key.line, "key ${key.shown()} has no operator and its reader is handed the previous value `{`: a body reader reads the tokens after $shown up to the enclosing `}`, a one-value reader or an invalid key reads nothing more, and the field reader is unknown")
+        let shown = reader.shown(reader.current)
+        reader.refuse(key.line, "key ${reader.shown(key)} has no operator and its reader is handed the previous value `{`: a body reader reads the tokens after $shown up to the enclosing `}`, a one-value reader or an invalid key reads nothing more, and the field reader is unknown")
         return .Block([])
     }
-    let name = key.c_str()
+    let name = content.parser.c_string(reader.text(key))
     let meta = content.parser.looked_up(name, key.kind == .Quoted) && (content.parser.same_word(name, "meta_effect") || content.parser.same_word(name, "meta_trigger"))
     reader.next_unknown_block += 1
-    reader.unknown_blocks.push(UnknownBlock { id: reader.next_unknown_block, name: name.to_vec() })
+    reader.unknown_blocks.push(UnknownBlock { id: reader.next_unknown_block, name: key })
     let items = reader.generic(given, meta, false)
     reader.unknown_blocks.truncate(reader.unknown_blocks.len() - 1)
     .Block(items)
 }
 
 fn unnamed(move value: content.parser.Value, kind: content.parser.Kind) -> content.parser.Item { content.parser.Item { key: .None, key_quoted: false, operator: .Equals, value, kind } }
-priv fn entry(move token: Token) -> content.parser.Item {
-    let Token { kind, text, .. } = move token
-    unnamed(.Scalar(text), kind)
-}
+/// An entry of a list. Whoever counts them has it also where nothing is kept.
+priv fn Reader.entry(reader: Reader, mark: Mark) -> content.parser.Item { unnamed(reader.scalar(mark), mark.kind) }
 
 priv fn Reader.statements<S: std.Copy>(mut reader: Reader, given: Given, node: S, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
     let items: Vec<content.parser.Item> = []
@@ -1193,30 +1268,30 @@ priv fn Reader.statements<S: std.Copy>(mut reader: Reader, given: Given, node: S
         if !reader.advance() { break }
         reader.settle_current()
         if reader.is_unsettled() { break }
-        let first = reader.current.clone()
+        let first = reader.current
         let assigned = first.kind != .Open && reader.peek_is_operator()
         reader.operator = .Equals
         let (key, value) = if assigned {
-            reader.key = first.clone()
+            reader.key = first
             let _ = reader.advance()
-            let operator = reader.resolve(reader.current.clone())
+            let operator = reader.resolve(reader.current)
             reader.operator = operator.operator()
             if reader.is_unsettled() { break }
             let value = reader.take()
             if reader.is_unsettled() { break }
             (first, value)
         } else {
-            reader.key = Token.slot()
-            (Token.slot(), first)
+            reader.key = Mark.slot()
+            (Mark.slot(), first)
         }
-        reader.value = value.clone()
+        reader.value = value
         reader.key_shown = false
         reader.value_shown = true
         let operator = reader.operator
-        let shape = dispatch(node, Field { key, value, fresh: assigned, operator, current: reader.current, effect_scope: reader.effect_scope })
+        let shape = dispatch(node, Field { key: reader.word(key), value: reader.word(value), fresh: assigned, operator, current: reader.word(reader.current), effect_scope: reader.effect_scope })
         let contents = reader.apply(given, shape, key, value, dispatch)
         let key_quoted = key.kind == .Quoted
-        items.push(content.parser.Item { key: if assigned { .Some(key.text.clone()) } else { .None }, key_quoted, operator, value: contents, kind: value.kind })
+        items.push(content.parser.Item { key: if assigned { .Some(reader.text(key).to_vec()) } else { .None }, key_quoted, operator, value: contents, kind: value.kind })
     }
     items
 }
@@ -1224,8 +1299,8 @@ priv fn Reader.statements<S: std.Copy>(mut reader: Reader, given: Given, node: S
 /// The text up to the closing brace, as it is written. What follows is read into tokens again.
 priv fn Reader.raw_text(mut reader: Reader, given: Given) -> Vec<u8> {
     let source = given.source
-    let at = if reader.next > 0 && reader.next <= reader.lexed.marks.len() { reader.lexed.marks[reader.next - 1].byte_end } else { 0 }
-    let start = at
+    let start = reader.last.byte_end
+    let at = start
     let depth: u64 = 1
     let key_line = reader.key.line
     while at < source.len() && depth > 0 {
@@ -1256,14 +1331,13 @@ priv fn Reader.raw_text(mut reader: Reader, given: Given) -> Vec<u8> {
         }
     }
     if parameter { valid = false }
-    let line: u32 = 0
-    for byte in source[..at] { if byte == '\n' { line += 1 } }
-    reader.lexed.marks.truncate(reader.next)
-    let rest = lexed_of(source[at..], false)
-    let before = reader.lexed.texts.len()
-    reader.lexed.texts.push_bytes(rest.texts)
-    for mark in rest.marks { reader.lexed.marks.push(Mark { line: mark.line + line, from: mark.from + before, to: mark.to + before, byte_end: mark.byte_end + at, ..mark }) }
-    reader.ends = ends_of(reader.lexed)
+    let line = reader.last_ends
+    for byte in source[start..at] { if byte == '\n' { line += 1 } }
+    reader.at = at
+    reader.at_line = line
+    // From here on the quotes may pair otherwise.
+    reader.word_ahead = 0
+    reader.only_ends = std.u64.MAX
     if !valid {
         reader.misread(key_line, "raw meta text has unmatched braces or brackets and is reported")
         reader.skip_reported()
@@ -1279,7 +1353,7 @@ priv fn Reader.object_list<S: std.Copy>(mut reader: Reader, given: Given, schema
         reader.settle_current()
         if stop || !advanced || reader.is_unsettled() { break }
         let kind = reader.current.kind
-        reader.value = reader.current.clone()
+        reader.value = reader.current
         items.push(unnamed(.Block(reader.object(given, schema, dispatch)), kind))
     }
     items
@@ -1291,7 +1365,7 @@ priv fn Reader.raw_list_first(mut reader: Reader) -> Vec<content.parser.Item> {
     while !reader.is_unsettled() {
         let token = reader.take()
         if reader.is_unsettled() { return items }
-        items.push(entry(token))
+        items.push(reader.entry(token))
         if reader.at_loop_end() { return items }
     }
     items
@@ -1304,23 +1378,23 @@ priv fn Reader.raw_list(mut reader: Reader, given: Given, equipment: bool, store
         let advanced = reader.advance()
         reader.settle_current()
         if stop || !advanced || reader.is_unsettled() { break }
-        let token = reader.current.clone()
-        if stores_value { reader.value = token.clone() }
+        let token = reader.current
+        if stores_value { reader.value = token }
         if skip_open && token.kind == .Open {
             reader.skip_reported()
             continue
         }
-        if equipment && token.is_keyword("limit") {
+        if equipment && reader.word(token).is_keyword("limit") {
             let _ = reader.take()
             if reader.is_unsettled() { break }
             let value = reader.take()
             if reader.is_unsettled() { break }
             if value.kind != .Open {
-                reader.refuse(token.line, "technology enable_equipments.limit: unsupported value ${value.shown()} (the trigger body reader reads the list's retained `{`)")
+                reader.refuse(token.line, "technology enable_equipments.limit: unsupported value ${reader.shown(value)} (the trigger body reader reads the list's retained `{`)")
                 break
             }
             let body = reader.trigger_body(given, .Trigger)
-            items.push(content.parser.Item { key: .Some(token.text.clone()), key_quoted: false, operator: .Equals, value: body, kind: value.kind })
+            items.push(content.parser.Item { key: .Some(reader.text(token).to_vec()), key_quoted: false, operator: .Equals, value: body, kind: value.kind })
             if reader.is_unsettled() { break }
             token = reader.take()
             if reader.is_unsettled() { break }
@@ -1329,22 +1403,22 @@ priv fn Reader.raw_list(mut reader: Reader, given: Given, equipment: bool, store
                 break
             }
         }
-        items.push(entry(token))
+        items.push(reader.entry(token))
     }
     items
 }
 
-priv fn Reader.limited_body<S: std.Copy>(mut reader: Reader, given: Given, schema: S, key: Token, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
+priv fn Reader.limited_body<S: std.Copy>(mut reader: Reader, given: Given, schema: S, key: Mark, dispatch: (S, Field) -> Shape<S>) -> Vec<content.parser.Item> {
     let items: Vec<content.parser.Item> = []
     if reader.peek_is_keyword("limit") && move reader.field(given, schema, { (_: S, _: Field) -> Shape<S> => .Trigger }) is .Some(item) { items.push(item) }
     if reader.value.kind == .Open {
         for item in move reader.object(given, schema, dispatch) { items.push(item) }
     } else {
-        let shown = reader.value.shown()
+        let shown = reader.shown(reader.value)
         if reader.current.kind == .Open {
-            reader.refuse(key.line, "field ${key.shown()} has the value $shown and a block after it: the effect's recovery skip over the peeked `{` is not followed; native effect recovery is part of the named effect-key validity follow-up")
+            reader.refuse(key.line, "field ${reader.shown(key)} has the value $shown and a block after it: the effect's recovery skip over the peeked `{` is not followed; native effect recovery is part of the named effect-key validity follow-up")
         } else {
-            reader.misread(key.line, "field ${key.shown()} has the value $shown where its effect reads a block: it is reported and nothing more is read")
+            reader.misread(key.line, "field ${reader.shown(key)} has the value $shown where its effect reads a block: it is reported and nothing more is read")
         }
     }
     items
@@ -1360,70 +1434,70 @@ priv fn Reader.scripted_key(mut reader: Reader, given: Given) -> Vec<content.par
         if !reader.advance() { break }
         reader.settle_current()
         if reader.is_unsettled() { break }
-        let key = reader.current.clone()
+        let key = reader.current
         if key.kind == .Open || !reader.peek_is_operator() {
-            reader.key = Token.slot()
+            reader.key = Mark.slot()
             reader.operator = .Equals
             reader.value = key
             reader.skip_reported()
             continue
         }
-        reader.key = key.clone()
+        reader.key = key
         let _ = reader.advance()
-        let operator = reader.resolve(reader.current.clone()).operator()
+        let operator = reader.resolve(reader.current).operator()
         if reader.is_unsettled() { break }
         reader.operator = operator
         let value = reader.take()
         if reader.is_unsettled() { break }
-        reader.value = value.clone()
-        let contents: content.parser.Value = if content.parser.read_bool(value.text) == .Some(true) {
+        reader.value = value
+        let contents: content.parser.Value = if content.parser.read_bool(reader.text(value)) == .Some(true) {
             reader.note_block_for_value(key, value.kind == .Open)
-            .Scalar(value.text.clone())
+            reader.scalar(value)
         } else if value.kind == .Open {
             reader.trigger_body(given, .Trigger)
         } else {
             reader.missing_body(key, value)
         }
         let key_quoted = key.kind == .Quoted
-        items.push(content.parser.Item { key: .Some(key.text.clone()), key_quoted, operator, value: contents, kind: value.kind })
+        items.push(content.parser.Item { key: .Some(reader.text(key).to_vec()), key_quoted, operator, value: contents, kind: value.kind })
     }
     items
 }
 
-priv fn Reader.pair<S: std.Copy>(mut reader: Reader, given: Given, schema: S, key: Token, value: Token, dispatch: (S, Field) -> Shape<S>) -> content.parser.Value {
+priv fn Reader.pair<S: std.Copy>(mut reader: Reader, given: Given, schema: S, key: Mark, value: Mark, dispatch: (S, Field) -> Shape<S>) -> content.parser.Value {
     if value.kind != .Open {
-        reader.misread(key.line, "field ${key.shown()} is ${value.shown()} where its reader reads `{ key = value }`: it is reported")
+        reader.misread(key.line, "field ${reader.shown(key)} is ${reader.shown(value)} where its reader reads `{ key = value }`: it is reported")
         return reader.skipped(value)
     }
     let items: Vec<content.parser.Item> = []
     if move reader.field(given, schema, dispatch) is .Some(item) { items.push(item) }
     if !reader.peek_ends_block() {
-        reader.misread(key.line, "field ${key.shown()} holds more than one entry: the reader reports it and skips the rest")
+        reader.misread(key.line, "field ${reader.shown(key)} holds more than one entry: the reader reports it and skips the rest")
         reader.skip_reported()
     }
     reader.skip_block()
     .Block(items)
 }
 
-priv fn Reader.strings(mut reader: Reader, key: Token) -> Vec<content.parser.Item> {
+priv fn Reader.strings(mut reader: Reader, key: Mark) -> Vec<content.parser.Item> {
     let items: Vec<content.parser.Item> = []
     while !reader.is_unsettled() {
         if reader.peek_ends_block() {
-            if items.len() != 2 { reader.misread(key.line, "field ${key.shown()} holds ${items.len()} string(s) where its reader reads two: it is reported") }
+            if items.len() != 2 { reader.misread(key.line, "field ${reader.shown(key)} holds ${items.len()} string(s) where its reader reads two: it is reported") }
             let _ = reader.advance()
             return items
         }
         let _ = reader.advance()
-        let token = reader.resolve(reader.current.clone())
+        let token = reader.resolve(reader.current)
         if reader.is_unsettled() { return items }
-        reader.value = token.clone()
+        reader.value = token
         if items.len() == 2 {
-            reader.misread(key.line, "field ${key.shown()} holds ${token.shown()} after its two strings: it is reported and skipped to the pair's `}`")
+            reader.misread(key.line, "field ${reader.shown(key)} holds ${reader.shown(token)} after its two strings: it is reported and skipped to the pair's `}`")
             reader.skip_reported()
             reader.skip_block()
             return items
         }
-        items.push(entry(token))
+        items.push(reader.entry(token))
     }
     items
 }
@@ -1447,28 +1521,28 @@ pub fn Reader.skip_block(mut reader: Reader) {
     }
 }
 
-priv fn Reader.color(mut reader: Reader, key: Token) -> content.parser.Value {
-    let first = reader.current.clone()
-    if first.is_number() {
-        if content.parser.scan_x32(first.text) is .NoMatch {
-            reader.misread(key.line, "field ${key.shown()} has ${first.shown()} where the colour reader reads a packed hexadecimal colour: it is reported and the previous colour is kept")
+priv fn Reader.color(mut reader: Reader, key: Mark) -> content.parser.Value {
+    let first = reader.current
+    if reader.word(first).is_number() {
+        if content.parser.scan_x32(reader.text(first)) is .NoMatch {
+            reader.misread(key.line, "field ${reader.shown(key)} has ${reader.shown(first)} where the colour reader reads a packed hexadecimal colour: it is reported and the previous colour is kept")
         }
-        return .Scalar(first.text.clone())
+        return reader.scalar(first)
     }
     if first.kind != .Open {
-        reader.misread(key.line, "field ${key.shown()} is ${first.shown()} where the colour reader reads a number or `{`: it is reported and nothing more is read")
-        return .Scalar(first.text.clone())
+        reader.misread(key.line, "field ${reader.shown(key)} is ${reader.shown(first)} where the colour reader reads a number or `{`: it is reported and nothing more is read")
+        return reader.scalar(first)
     }
     let components: Vec<content.parser.Item> = []
     for index in 0..5 {
         let token = reader.take()
         if reader.is_unsettled() || index == 3 && token.kind == .Close { return .Block(components) }
         if index == 4 {
-            if token.kind != .Close { reader.misread(key.line, "field ${key.shown()} is a colour that does not close after four components: the colour reader reads ${token.shown()} as its end") }
+            if token.kind != .Close { reader.misread(key.line, "field ${reader.shown(key)} is a colour that does not close after four components: the colour reader reads ${reader.shown(token)} as its end") }
             return .Block(components)
         }
-        if !token.is_number() { reader.misread(key.line, "field ${key.shown()} has ${token.shown()} where the colour reader reads a number: it is reported and read as a component") }
-        components.push(entry(token))
+        if !reader.word(token).is_number() { reader.misread(key.line, "field ${reader.shown(key)} has ${reader.shown(token)} where the colour reader reads a number: it is reported and read as a component") }
+        components.push(reader.entry(token))
     }
     .Block(components)
 }
@@ -1479,9 +1553,9 @@ pub fn Reader.list(mut reader: Reader) -> Vec<content.parser.Item> {
         let stop = reader.peek_ends_block()
         let _ = reader.advance()
         if stop { return items }
-        let token = reader.resolve(reader.current.clone())
+        let token = reader.resolve(reader.current)
         if reader.is_unsettled() { return items }
-        items.push(entry(token.clone()))
+        items.push(reader.entry(token))
         reader.value = token
     }
     items
@@ -1495,13 +1569,13 @@ priv fn Reader.bounded_list(mut reader: Reader, count: u64) -> Vec<content.parse
         if stop { return items }
         reader.settle_current()
         if reader.is_unsettled() { return items }
-        let token = reader.current.clone()
-        reader.value = token.clone()
+        let token = reader.current
+        reader.value = token
         if items.len() == count && token.kind == .Open {
             reader.skip()
             if reader.is_unsettled() { return items }
         }
-        items.push(entry(token))
+        items.push(reader.entry(token))
     }
     items
 }
@@ -1511,9 +1585,9 @@ priv fn Reader.all_tokens(mut reader: Reader) -> Vec<content.parser.Item> {
     let depth: i64 = 1
     while !reader.is_unsettled() && reader.peek_kind() != .End && depth >= 1 {
         let _ = reader.advance()
-        let token = reader.resolve(reader.current.clone())
+        let token = reader.resolve(reader.current)
         if reader.is_unsettled() { return items }
-        if token.kind == .Open { depth += 1 } else if token.kind == .Close { depth -= 1 } else { items.push(entry(token)) }
+        if token.kind == .Open { depth += 1 } else if token.kind == .Close { depth -= 1 } else { items.push(reader.entry(token)) }
     }
     items
 }
@@ -1521,20 +1595,26 @@ priv fn Reader.all_tokens(mut reader: Reader) -> Vec<content.parser.Item> {
 /// Passes over a block as the game does after an error: a variable may stand for a brace.
 /// Goes over the tokens of a block that nobody looks at: until `depth` blocks are closed, or up to an end of the file or, with `names`, a word that may stand for a variable. The last one is `current`.
 priv fn Reader.pass_over(mut reader: Reader, mut depth: u64, names: bool) {
-    let (at, count) = (reader.next, reader.lexed.marks.len())
-    while at < count && depth > 0 {
-        match reader.lexed.marks[at].kind {
+    let passed: Option<Step> = .None
+    let before = reader.last.byte_end
+    let (at, line) = (reader.at, reader.at_line)
+    while depth > 0 {
+        let .Some(step) = reader.look(at, line) else { break }
+        match step.mark.kind {
             .Open => depth += 1
             .Close => depth -= 1
             .End => break
-            _ => if names && reader.lexed.starts_with_at(at) { break }
+            _ => if names && reader.starts_with_at(step.mark) { break }
         }
-        at += 1
+        if passed is .Some(own) { before = own.mark.byte_end }
+        passed = .Some(step)
+        at = step.at
+        line = step.line
     }
-    if at == reader.next { return }
-    reader.next = at
-    let last = reader.lexed.marks[at - 1]
-    reader.current.hold(last, last.kind, reader.lexed.texts)
+    let .Some(step) = passed else { return }
+    reader.go_behind(step)
+    reader.before_last = before
+    reader.current = step.mark
 }
 pub fn Reader.skip(mut reader: Reader) {
     let depth: u64 = 1
@@ -1545,9 +1625,8 @@ pub fn Reader.skip(mut reader: Reader) {
         }
         let end = reader.peek_ends_block()
         let _ = reader.advance()
-        if reader.current.refers() {
-            let token = std.mem.replace(mut reader.current, Token.slot())
-            reader.current = reader.resolve_token(token, true)
+        if reader.refers(reader.current) {
+            reader.current = reader.resolve_token(reader.current, true)
         }
         if reader.is_unsettled() { return }
         if end { depth -= 1 } else if reader.current.kind == .Open { depth += 1 }
@@ -1573,57 +1652,68 @@ priv fn Reader.generic(mut reader: Reader, given: Given, meta: bool, trigger_lim
     })
 }
 
+/// Goes through a text beside the reader, up to an end in it, and is one word ahead.
+priv struct Scan { at: u64, line: u32, now: Option<Mark>, then: Option<Mark> }
+priv fn Scan.pull(mut scan: Scan, mut reader: Reader) -> Option<Mark> {
+    let .Some(step) = reader.look(scan.at, scan.line) else { return .None }
+    if step.mark.kind == .End { return .None }
+    scan.at = step.at
+    scan.line = step.line
+    .Some(step.mark)
+}
+priv fn Scan.go_on(mut scan: Scan, mut reader: Reader) {
+    scan.now = scan.then
+    if scan.now is .Some(_) { scan.then = scan.pull(mut reader) }
+}
+priv fn Scan.is_assigned(scan: Scan) -> bool { if scan.then is .Some(mark) { mark.is_operator() } else { false } }
 /// Whether the block that begins here holds values without names, and the first variable defined in it.
-priv fn Reader.scan(reader: Reader) -> (bool, Option<str>) {
-    let count = reader.lexed.marks.len()
-    let at = std.num.min(reader.next, count)
-    let after = std.slice.partition_point(reader.ends, { end => end < at })
-    let end = if after < reader.ends.len() { reader.ends[after] } else { count }
-    let lexed: view Lexed = reader.lexed
+priv fn Reader.scan(mut reader: Reader) -> (bool, Option<str>) {
+    let scan = Scan { at: reader.at, line: reader.at_line, now: .None, then: .None }
+    scan.now = scan.pull(mut reader)
+    if scan.now is .Some(_) { scan.then = scan.pull(mut reader) }
     let keyless = false
     let definition: Option<str> = .None
-    while at < end {
-        if lexed.marks[at].kind == .Close { break }
-        if lexed.marks[at].kind == .Open {
+    while scan.now is .Some(mark) {
+        if mark.kind == .Close { break }
+        if mark.kind == .Open {
             keyless = true
-            at = scan_block(lexed, end, at, mut definition)
+            scan.pass_block(mut reader, mut definition)
             continue
         }
-        if !(at + 1 < end && lexed.is_operator(at + 1)) {
+        if !scan.is_assigned() {
             keyless = true
-            at += 1
+            scan.go_on(mut reader)
             continue
         }
-        if definition is .None && lexed.starts_with_at(at) { definition = .Some(lossy(lexed.text(at))) }
-        at += 2
-        if at >= end || lexed.marks[at].kind == .Close { break }
-        at = if lexed.marks[at].kind == .Open { scan_block(lexed, end, at, mut definition) } else { at + 1 }
+        if definition is .None && reader.starts_with_at(mark) { definition = .Some(lossy(reader.text(mark))) }
+        scan.go_on(mut reader)
+        scan.go_on(mut reader)
+        let .Some(value) = scan.now else { break }
+        if value.kind == .Close { break }
+        if value.kind == .Open { scan.pass_block(mut reader, mut definition) } else { scan.go_on(mut reader) }
     }
     (keyless, definition)
 }
-/// The place behind the block that opens at `from`.
-priv fn scan_block(lexed: Lexed, end: u64, from: u64, mut definition: Option<str>) -> u64 {
-    let at = from
+/// Goes behind the block that opens here.
+priv fn Scan.pass_block(mut scan: Scan, mut reader: Reader, mut definition: Option<str>) {
     let depth: u64 = 0
-    while at < end {
-        if depth > 0 && definition is .None && lexed.starts_with_at(at) && at + 1 < end && lexed.is_operator(at + 1) { definition = .Some(lossy(lexed.text(at))) }
-        let kind = lexed.marks[at].kind
-        at += 1
-        if kind == .Open {
+    while scan.now is .Some(mark) {
+        if depth > 0 && definition is .None && reader.starts_with_at(mark) && scan.is_assigned() { definition = .Some(lossy(reader.text(mark))) }
+        scan.go_on(mut reader)
+        if mark.kind == .Open {
             depth += 1
-        } else if kind == .Close {
+        } else if mark.kind == .Close {
             depth -= 1
             if depth == 0 { break }
         }
     }
-    at
 }
 
 priv fn Reader.balanced(mut reader: Reader) -> Vec<content.parser.Item> {
     let items: Vec<content.parser.Item> = []
     while !reader.is_unsettled() {
         reader.look_ahead()
-        let raw = reader.current.clone()
+        let raw = reader.current
         let _ = reader.advance()
         if raw.kind == .End {
             let line = raw.line
@@ -1636,14 +1726,14 @@ priv fn Reader.balanced(mut reader: Reader) -> Vec<content.parser.Item> {
             items.push(unnamed(.Block(reader.balanced()), .Open))
             continue
         }
-        let token = reader.resolve(raw.clone())
+        let token = reader.resolve(raw)
         if reader.is_unsettled() { return items }
         if token.kind is .Open | .Close {
             reader.refuse_balanced_brace(raw, token.kind)
             return items
         }
         if !reader.peek_is_operator() {
-            items.push(entry(token.clone()))
+            items.push(reader.entry(token))
             reader.value = token
             continue
         }
@@ -1652,12 +1742,12 @@ priv fn Reader.balanced(mut reader: Reader) -> Vec<content.parser.Item> {
         if reader.peek_kind() == .Close {
             let line = reader.current.line
             let place = if reader.unknown_block() is .Some(block) { "block `$block`" } else { "a block" }
-            reader.refuse_first(line, "key ${token.shown()} ends $place without a value under unknown dispatch: a key reader leaves `}` unread while a list reader reads the operator as an entry")
+            reader.refuse_first(line, "key ${reader.shown(token)} ends $place without a value under unknown dispatch: a key reader leaves `}` unread while a list reader reads the operator as an entry")
             return items
         }
         let _ = reader.advance()
-        let raw_value = reader.current.clone()
-        let value = reader.resolve(raw_value.clone())
+        let raw_value = reader.current
+        let value = reader.resolve(raw_value)
         if reader.is_unsettled() { return items }
         if raw_value.kind == .End && reader.has_tokens_after_end() {
             reader.refuse_embedded_end(raw_value.line)
@@ -1668,15 +1758,27 @@ priv fn Reader.balanced(mut reader: Reader) -> Vec<content.parser.Item> {
             return items
         }
         let kind = value.kind
-        let contents: content.parser.Value = if kind == .Open { .Block(reader.balanced()) } else { .Scalar(value.text.clone()) }
+        let contents: content.parser.Value = if kind == .Open { .Block(reader.balanced()) } else { reader.scalar(value) }
         let key_quoted = token.kind == .Quoted
-        items.push(content.parser.Item { key: .Some(token.text.clone()), key_quoted, operator, value: contents, kind })
+        items.push(content.parser.Item { key: .Some(reader.text(token).to_vec()), key_quoted, operator, value: contents, kind })
     }
     items
 }
 
-priv fn Reader.has_tokens_after_end(reader: Reader) -> bool {
-    for at in reader.next..reader.lexed.marks.len() { if reader.lexed.marks[at].kind != .End || reader.lexed.marks[at].to > reader.lexed.marks[at].from { return true } }
+priv fn Reader.has_tokens_after_end(mut reader: Reader) -> bool {
+    // Each end of a broken file asks this again: a word that was found behind one is behind all before it, and behind the last word there is none for any of them.
+    if reader.word_ahead > 0 && reader.at <= reader.word_ahead { return true }
+    if reader.at >= reader.only_ends { return false }
+    let (at, line) = (reader.at, reader.at_line)
+    while reader.look(at, line) is .Some(step) {
+        if step.mark.kind != .End || step.mark.to > step.mark.from {
+            reader.word_ahead = at
+            return true
+        }
+        at = step.at
+        line = step.line
+    }
+    reader.only_ends = reader.at
     false
 }
 
@@ -1684,8 +1786,8 @@ priv fn Reader.refuse_embedded_end(mut reader: Reader, line: u32) {
     let place = if reader.unknown_block() is .Some(block) { "block `$block`" } else { "a block" }
     reader.refuse_first(line, "an embedded end marker inside $place under unknown dispatch stops a list or skip reader while a key reader can resume after it, so what follows is unknown")
 }
-priv fn Reader.refuse_balanced_brace(mut reader: Reader, reference: Token, resolved: content.parser.Kind) {
+priv fn Reader.refuse_balanced_brace(mut reader: Reader, reference: Mark, resolved: content.parser.Kind) {
     let brace = if resolved == .Open { "`{`" } else { "`}`" }
     let place = if reader.unknown_block() is .Some(block) { "block `$block`" } else { "a block" }
-    reader.refuse_first(reference.line, "variable ${reference.shown_reference()} resolves to $brace inside $place under unknown dispatch, so whether it shifts the block boundary is unknown")
+    reader.refuse_first(reference.line, "variable ${reader.shown_reference(reference)} resolves to $brace inside $place under unknown dispatch, so whether it shifts the block boundary is unknown")
 }

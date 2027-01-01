@@ -1,0 +1,82 @@
+/// A beat of a map that nobody touches while time stands: water, fog, smoke and figures go on, and nothing else in the window is another than before. It is no turn of the app (`App.turn`), it is a tick of its map.
+///
+/// Until 1 January 2027 every beat was a whole turn: bars, menus, what the pointer is over, the counters, the names and the colours of the ground were worked out again and compared with themselves, 12 of 14 M cycles, 60 times a second.
+/// A tick asks none of them. So it is taken only where each of them is known to stand still, and everything that isn't known is a whole turn.
+namespace app.turn
+
+/// What the turn has to do is this alone. None: it is a whole turn. `is_untouched`: nobody has done anything, and nothing has come.
+fn App.tick(mut a: App, still: MapStill, stamp: Option<HourStamp>, is_untouched: bool) -> Option<Shown> needs { Drawing } {
+    if a.needs_more_than_a_tick(stamp, is_untouched) is .Some(_) { return a.takes_a_whole_turn() }
+    let (.Some(lent), .Some(source), .Some(own)) = (still.lent, still.source, a.map_box()) else { return a.takes_a_whole_turn() }
+    if a.own.maps.box != .Some(own.box) || own.at is .Battle { .. } | .PopOut { return a.takes_a_whole_turn() }
+    if app.base.frame_wait(limit_of(a.state), a.clock.now - a.own.maps.drawn_at) is .Some(_) { return a.takes_a_whole_turn() }
+    let (now, is_behind) = a.map_time(own, source.on, source.line)
+    if a.own.maps.is_behind != is_behind { return a.takes_a_whole_turn() }
+    a.clock.laps.lap(.Hear)
+    a.own.maps.live[0].laps.begin(a.clock.laps.is_on())
+    let told = tick_live(mut a.own.maps.live[0], lent.given, source, now, mut a.own.screen[0])
+    a.clock.laps.join(mut a.own.maps.live[0].laps)
+    match told {
+        .Err(fault) => {
+            a.map_fault(fault)
+            return a.takes_a_whole_turn()
+        }
+        .Ok(.Some(_)) => return a.takes_a_whole_turn()
+        .Ok(.None) => {
+            a.own.maps.drawn_at = a.clock.now
+            a.own.maps.next = wide(a.own.maps.live[0].stands().next_due)
+            a.let_map_sound(lent.given)
+        }
+    }
+    a.clock.drawn_for = .Motion
+    a.clock.mark_for = .Motion
+    if a.clock.is_measured { a.clock.motions = ["tick"] }
+    a.clock.due_at = .None
+    a.clock.has_drawn = true
+    a.counted.frames += 1
+    a.counted.ticks += 1
+    let drew = a.draw_windows(still)
+    a.clock.is_undrawn = false
+    // What is done while nobody waits goes on: a step at a time, and each asks whether it still may.
+    a.send_map_jobs(still)
+    a.begin_hours_step(still)
+    a.clock.laps.lap(.Behind)
+    if !(drew is .Sent) {
+        a.clock.is_due = true
+        let next: Option<f64> = if drew is .NoCard { a.next_unseen() } else { .Some(app.base.AFTER) }
+        return .Some(Shown { drew, stamp, next, exits: a.exits })
+    }
+    a.clock.shown = stamp
+    let next: Option<f64> = if a.clock.ticks_until is .Some(at) { .Some((at - a.clock.now).max(0.0)) } else { .None }
+    next = sooner(next, a.own.maps.next)
+    if next is .Some(left) { a.clock.due_at = .Some(a.clock.now + left) }
+    .Some(Shown { drew, stamp, next, exits: a.exits })
+}
+priv fn tick_live(mut live: map.input.LiveMap, given: map.view.MapGiven, source: map.view.Source, now: map.input.MapNow, mut screen: Screen) -> Result<Option<str>, wgpu.CardFault> needs { Drawing } { try live.tick(given, source, now, screen.card, mut screen.ring) }
+priv fn App.takes_a_whole_turn(mut a: App) -> Option<Shown> {
+    a.clock.may_tick = false
+    .None
+}
+/// What of the window besides the map may be another than in the last picture.
+priv fn App.needs_more_than_a_tick(a: App, stamp: Option<HourStamp>, is_untouched: bool) -> Option<str> {
+    if !is_untouched { return .Some("somebody has done something, or something has come") }
+    if a.clock.is_due || a.clock.is_withheld || a.is_answering() { return .Some("something is due") }
+    if stamp != a.clock.shown { return .Some("another hour") }
+    if !a.is_map_page() || a.is_page_shown() || a.shows_popped() || a.is_apart(MAIN) { return .Some("not the map's page alone") }
+    if a.own.screen.is_empty() || a.own.screen[0].next is .None && !a.own.screen[0].surface.is_empty() || a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() || !a.own.maps.has_drawn { return .Some("no picture to go on from") }
+    if !a.own.maps.battles.is_empty() || !a.own.maps.beside.is_empty() || a.own.maps.is_parked { return .Some("another map") }
+    if a.own.maps.is_for_films || !a.own.films.runs.is_empty() { return .Some("a film") }
+    if a.state.map_borrowed() != .None || !a.state.details().windows().is_empty() { return .Some("a window") }
+    // While it plays the playhead glides on in every picture, also between two hours of the map.
+    if a.is_hour_moving() { return .Some("time doesn't stand") }
+    if a.is_gliding() || a.ui.simulator_playing() { return .Some("something glides") }
+    if !a.clock.may_tick { return .Some("no whole turn to go on from") }
+    if a.clock.ticks_until is .Some(at) && at <= a.clock.now { return .Some("something of the window is due") }
+    .None
+}
+/// Behind a whole turn: until when beats may be ticks. A moment and no wait, for only a whole turn lets the waits of the window grow shorter: a bar that is to slide away in a quarter of a second would stay for as long as ticks follow one another.
+fn App.lets_ticks_follow(mut a: App) {
+    let left = sooner(sooner(a.next_unseen(), a.next_shared_look()), a.next_of_the_window())
+    a.clock.ticks_until = if left is .Some(own) { .Some(a.clock.now + own) } else { .None }
+    a.clock.may_tick = true
+}

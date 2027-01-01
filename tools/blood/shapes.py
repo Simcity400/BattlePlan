@@ -36,7 +36,7 @@ SEEN = {
     "countries": of("hour shownHour", list=[of("tag slot name art")]), "fileFailure": VALUE, "appearanceInUse": of("glass chromeGlass cornerScale glassDrawn", opacity=None), "themeInUse": of("id name mode"),
     "colourUsage": of("asked uses inspected", spotlight=None, inspectBox=None), "pagesSent": VALUE, "repaintCauses": None, "dueFor": None, "heldWhilePlaying": VALUE, "library": of("watching lists refreshesFromWatcher"),
     "files": None, "resources": of("readers readersOpened readersReleased readersDroppedStale recordingReaders", recordingMemory=[None], dashboardParts=[of("role sources")], inFlight=None),
-    "frames": of("drawn hidden idle deviceLosses lastFrameCpuNs threadCpuNs seconds", lastDrawnBecause=None, lastLoss=None), "hovered": VALUE, "exit": None, "filesTouchedOnFrame": VALUE, "meter": None,
+    "frames": of("drawn ticks hidden idle deviceLosses lastFrameCpuNs threadCpuNs seconds", lastDrawnBecause=None, lastLoss=None), "hovered": VALUE, "exit": None, "filesTouchedOnFrame": VALUE, "meter": None,
     "memory": of("privateBytes workingSetBytes privateWorkingSetBytes rendererGpuBytes rendererCpuBytes"), "accessibility": [of("depth role label value focused", bounds=[VALUE], actions=[VALUE])],
     "exportPreview": of("previewHour shownHour generation state renderMs selected from to", size=[VALUE], widgets=[of("id kind title zoom")]), "nextDue": None, "presses": None}
 READS = {"widget": SEEN["dashboard"]["widgets"][0], "entry": SEEN["app"]["page"]["widgets"][0], "node": SEEN["accessibility"][0], "nodes": SEEN["accessibility"], "focused": SEEN["accessibility"][0],

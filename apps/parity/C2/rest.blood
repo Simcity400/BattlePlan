@@ -75,13 +75,13 @@ fn made_rest(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: 
     shaper.set_names(names)
     let named = content.script.native.read<content.script.trigger_grammar.Node>(words, text, .KeepMark, .File(.Trigger), .Some(names), { node, field => shaper.shape(node, field) })
     out.push_str("named $at | ${show_read(named)}\n")
-    let reader = content.script.native.Reader.new(content.script.native.lex(text, .KeepMark))
+    let reader = content.script.native.Reader.new(text, .KeepMark)
     let walked = std.bytes.Bytes.new()
     while reader.next_key() {
         walked.push_str("${token_kind(reader.key.kind)} ")
-        walked.push_bytes(reader.key.text)
+        walked.push_bytes(reader.text(reader.key))
         walked.push_str("=${token_kind(reader.value.kind)} ${yes(reader.at_end())} ")
-        walked.push_bytes(reader.value.text)
+        walked.push_bytes(reader.text(reader.value))
         walked.push_str("\n")
         if at % 2 == 0 { reader.skip_current_block() }
     }

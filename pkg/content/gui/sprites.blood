@@ -279,7 +279,8 @@ pub fn read_dynamic_tokens(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8
     for path in layers.listed(folder, ".txt")? {
         let name = path.view_of()[folder.len()..]
         if std.bytes.find_byte(name, 0, name.len(), '/') < name.len() || !std.bytes.ends_with(name, ".txt") { continue }
-        let reader = content.gui.reader.Reader.new(layers.grammar(), content.script.native.lex(layers.read(path)?, .KeepMark))
+        let bytes = layers.read(path)?
+    let reader = content.gui.reader.Reader.new(layers.grammar(), bytes)
         for token in reader.string_list() { if token.len() > 0 && !(token[0] >= '0' && token[0] <= '9') && token[0] != '-' { let _ = out.insert(content.parser.lower(token)) } }
     }
     out
@@ -956,11 +957,11 @@ priv fn content.gui.native.Parser.pie_colors(mut p: content.gui.native.Parser, m
             return
         }
         let _ = p.next()
-        if p.reader.native.key.is_keyword("hsv") {
+        if p.reader.native.word(p.reader.native.key).is_keyword("hsv") {
             p.color(mut color)
             let rgb = hsv_to_rgb(color[0] * 0.708_333_3f32, color[1] * 2.55f32, color[2] * 2.55f32)
             color = [rgb[0], rgb[1], rgb[2], color[3]]
-        } else if p.reader.native.key.is_keyword("rgb") { p.color(mut color) } else { p.reader.unexpected() }
+        } else if p.reader.native.word(p.reader.native.key).is_keyword("rgb") { p.color(mut color) } else { p.reader.unexpected() }
         colors.push(color)
     }
 }
@@ -1070,7 +1071,7 @@ priv fn content.gui.native.Parser.model(mut p: content.gui.native.Parser) -> Obj
 }
 /// A setting of a mesh may be called by any word that the game has no number for.
 priv fn content.gui.native.Parser.names_setting(p: content.gui.native.Parser) -> bool {
-    let key: view content.script.native.Token = p.reader.native.key
+    let key = p.reader.native.word(p.reader.native.key)
     if key.quoted { return true }
     let .Some(word) = key.lookup() else { return !key.is_number() }
     match p.reader.words.keywords {
@@ -1098,7 +1099,7 @@ fn content.gui.native.Parser.text_colors(mut p: content.gui.native.Parser, mut t
             p.poisoned(mut refusals, 0, "textcolors", "ends with the file on a token that is not `}`, which the text color reader reads forever")
             return
         }
-        let code: u8 = if p.reader.native.current.text.len() > 0 { p.reader.native.current.text[0] } else { 0 }
+        let code: u8 = if p.reader.native.text(p.reader.native.current).len() > 0 { p.reader.native.text(p.reader.native.current)[0] } else { 0 }
         let _ = p.reader.take()
         let _ = p.reader.take()
         let color: [f32; 4] = [1.0, 1.0, 1.0, 1.0]

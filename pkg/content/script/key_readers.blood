@@ -183,6 +183,42 @@ pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native
     }
 }
 
+/// On what `shape` hangs for this key. A limit counts here as the first of its block.
+fn Shaper.hangs_on(shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Hangs {
+    match node {
+        .Keys => if (try reader(shaper.words, shaper.token)) is .Ok(.Some(own)) { shaper.keys_hang_on(own, field) } else { .Value }
+        .Helper(helper) => shaper.keys_hang_on(helper.reader(), field)
+        .Province => if field.word() is "level" | "limit_to_victory_point" { .Value } else { .Key }
+        _ => .Value
+    }
+}
+priv fn Shaper.keys_hang_on(shaper: Shaper, reader: content.script.effect_keys.key_readers.grammar.KeyReader, field: content.script.native.Field) -> content.script.native.Hangs {
+    let key = field.word()
+    match reader {
+        .Conditional => if key == "limit" { .Key } else { content.script.effect_keys.hangs_on(shaper.words, field) }
+        // A sum before it changes what a number means; a block with one is read in full.
+        .Variable | .DivideVariable => .Key
+        .GenerateCharacter => .Before
+        .Keys(own, fallback) => {
+            if own.reader(key) is .Some(value) { return value_hangs_on(value, field.opens()) }
+            match fallback {
+                .Effect => content.script.effect_keys.hangs_on(shaper.words, field)
+                .Only | .One | .Object(_) | .RandomListMember => .Key
+                .Reader(helper) => shaper.keys_hang_on(helper.reader(), field)
+                .AIStrategy => .Before
+                _ => .Value
+            }
+        }
+    }
+}
+priv fn value_hangs_on(value: content.script.effect_keys.key_readers.grammar.ValueReader, opens: bool) -> content.script.native.Hangs {
+    match value {
+        .ValueListExceptAll | .Comparison | .Resource | .Building | .Specialization | .ScopeSelectorChain | .Gender | .Ledger | .ProvinceVictoryPoint | .ProvinceId => .Value
+        .ObjectIfOpen(.ProvinceTarget) if !opens => .Value
+        _ => .Key
+    }
+}
+
 priv fn Shaper.keys(mut shaper: Shaper, reader: content.script.effect_keys.key_readers.grammar.KeyReader, field: content.script.native.Field) -> content.script.native.Shape<Node> {
     let key = field.word()
     match reader {

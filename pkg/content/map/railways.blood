@@ -14,13 +14,12 @@ pub struct Railway {
 priv fn next(mut reader: content.script.native.Reader) -> (bool, i32) {
     let any = reader.advance()
     reader.settle_current()
-    (any, content.parser.decimal_i32(reader.current.text))
+    (any, content.parser.decimal_i32(reader.text(reader.current)))
 }
 /// How often the last word may be read again past the end of the file: a map has no more provinces.
 priv const MOST_REPEATED: u32 = 65_536
 pub fn parse(input: [u8]) -> Vec<Railway> fails { content.Failure } {
-    let lexed = content.script.native.lex(input, .KeepMark)
-    let reader = content.script.native.Reader.new(move lexed)
+    let reader = content.script.native.Reader.new(input, .KeepMark)
     let out: Vec<Railway> = []
     loop {
         let (any, level) = next(mut reader)
@@ -52,8 +51,8 @@ pub fn supply_nodes(layers: content.layers.Layers, provinces: u64) -> std.BTreeM
     let out: std.BTreeMap<u32, u8> = std.BTreeMap.new()
     let path = "map/supply_nodes.txt"
     if !layers.has(path)? { return out }
-    let lexed = content.script.native.lex(layers.read(path)?, .KeepMark)
-    let reader = content.script.native.Reader.new(move lexed)
+    let bytes = layers.read(path)?
+    let reader = content.script.native.Reader.new(bytes, .KeepMark)
     loop {
         let (any, level) = next(mut reader)
         if !any { return out }

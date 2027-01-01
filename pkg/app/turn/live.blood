@@ -1231,7 +1231,7 @@ priv fn App.own_map_first(mut a: App, still: MapStill) needs { Drawing } {
     a.begin_hours_step(still)
     if !is_lent { a.follow_grab(stands.holds_pointer && own.is_led, own.at) } else if stands.holds_pointer { a.own.maps.live[0].let_pointer_go() }
 }
-priv fn limit_of(state: settings.app.App) -> Option<u16> {
+fn limit_of(state: settings.app.App) -> Option<u16> {
     let own = state.settings().value()
     own.map.frame_limit
 }
@@ -1707,7 +1707,7 @@ fn App.finish_map_ahead(mut a: App, still: MapStill) -> bool needs { Drawing } {
 fn App.map_cursor(a: App, router: ui.route.Router) -> Option<window.Cursor> {
     if router.inner is .Some(key) && a.own.maps.beside_with(key) is .Some(at) { return match a.own.maps.beside[at].live.cursor() { .Plain(own) => .Some(own), .Game { .. } => .Some(.Default) } }
     if a.own.maps.live.is_empty() || router.inner != .Some(map_layer()) { return .None }
-    match a.own.maps.live[0].cursor() { .Plain(own) => .Some(own), .Game { cursor, .. } => .Some(cursor) }
+    .Some(a.own.maps.live[0].cursor().cursor())
 }
 /// Only a change of cursor or animation frame sends pixels to the window thread.
 fn App.point_window(a: App, id: window.Id, cursor: window.Cursor) needs { Drawing } {
