@@ -1,0 +1,8 @@
+namespace map.windows.regions
+
+test "the flag of who holds a state stands beside its owner's as soon as the owner doesn't hold all of it" {
+    let weights = record.tables.domains.world.ControllerWeights { total: 10, entries: [record.tables.domains.world.ControllerWeight { country: 7, weight: 10 }] }
+    assert divided(weights, 4, { _ => false })
+    assert !divided(weights, 7, { _ => false })
+    assert divided(weights, 0, { _ => false })
+}

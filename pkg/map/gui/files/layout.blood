@@ -125,6 +125,8 @@ pub struct Holder {
     pub opacity: f32
     /// Its windows are painted before this part.
     pub before: u32
+    /// So many regions lie below its windows, its own among them if it has one: a bare position has none.
+    pub above: u32 = 0
     pub position: Option<[i32; 2]>
     within: u32
 }

@@ -71,7 +71,8 @@ fn Ground.text(ground: Ground, province: u32, mut gaps: GroundGaps) -> str fails
     let text = "\u{11}H$title\u{11}!\n$effects"
     let local = try ground.local_effects(province)
     match local {
-        .Ok(lines) => text.push(lines)
+        // What the ground does ends its line, and the heading begins with one of its own: so an empty one stands between.
+        .Ok(lines) => if !lines.is_empty() { text = "${map.base.with_newlines(text, 1)}$lines" }
         .Err(refusal) => { gaps.local = .Some(refusal.why.clone()) }
     }
     text

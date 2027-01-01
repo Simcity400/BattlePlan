@@ -266,7 +266,6 @@ priv fn BoundWindow.tell_all(mut own: BoundWindow, hovers: bool, all: Lent) {
     if own.is_waiting { return }
     own.root.tell(own.templates, mut own.lines)
     if !own.is_drawn || !hovers { return }
-    own.root.tell_unhung(own.templates, mut own.lines)
     let found: Vec<Hung> = []
     own.root.gather(own.templates, all, mut found)
     for one in move found {

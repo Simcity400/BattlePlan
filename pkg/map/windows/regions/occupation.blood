@@ -12,8 +12,12 @@ fn Facts.show_occupation(facts: Facts, mut out: map.windows.land_combat.host.Bin
         hide_named(mut out, sheet, "resistance_container")
         return
     }
-    facts.show_level(mut out, "resistance_status_pos", RESISTANCE_ENTRY, resistance.level)
-    facts.show_level(mut out, "compliance_status_pos", COMPLIANCE_ENTRY, resistance.compliance)
+    let lines = map.cards.Lines.new()
+    let told = try facts.resistance_text(resistance, mut lines)
+    facts.show_level(mut out, "resistance_status_pos", RESISTANCE_ENTRY, resistance.level, told, lines)
+    let others = map.cards.Lines.new()
+    let other = try facts.compliance_text(resistance, mut others)
+    facts.show_level(mut out, "compliance_status_pos", COMPLIANCE_ENTRY, resistance.compliance, other, others)
     let holder = try facts.slot(facts.state.controller)
     let .Ok(controller) = holder else {
         withhold_named(mut out, sheet, ["law_and_template_container"], "state view occupation law and garrison: ${map.cards.why_of(holder) ?? ""}")
@@ -27,12 +31,26 @@ fn Facts.show_occupation(facts: Facts, mut out: map.windows.land_combat.host.Bin
     facts.show_garrison(mut out, resistance)
 }
 
-/// A bar from 0 to 100, as a window of its own in its place.
-priv fn Facts.show_level(facts: Facts, mut out: map.windows.land_combat.host.Bindings, position: str, template: str, value: i64) {
+priv fn Facts.resistance_text(facts: Facts, row: record.tables.domains.politics.StateResistanceRow, mut lines: map.cards.Lines) -> str fails { content.Refused } {
+    facts.desk.rows().resistance_lines(row, mut lines)?
+    if row.level > 0 {
+        lines.refuse("RESISTANCE_CHANCE_FOR_ACTIVITY, RESISTANCE_CHANCE_FOR_GARRISON_PENETRATE, RESISTANCE_ACTIVITY_LIST_TITLE", "what the holder and the state add to the chances of resistance activity is not recorded")
+    }
+    lines.joined()
+}
+priv fn Facts.compliance_text(facts: Facts, row: record.tables.domains.politics.StateResistanceRow, mut lines: map.cards.Lines) -> str fails { content.Refused } {
+    facts.desk.rows().compliance_lines(row, mut lines)?
+    lines.joined()
+}
+
+/// A bar from 0 to 100, as a window of its own in its place, with what it says: `told`, and in `lines` what it could not say.
+priv fn Facts.show_level(facts: Facts, mut out: map.windows.land_combat.host.Bindings, position: str, template: str, value: i64, told: Result<str, content.Refused>, lines: map.cards.Lines) {
     let share = std.num.clamp(content.tables.fixed_round(value).to_i32(), 0, 100)
     let values = map.windows.land_combat.host.Values.new()
     values.set_frame("progress", std.num.max(share, 1).to_u32() - 1)
     values.set_text("progress_text", game.values.fixed5.fixed5_percent(share.to_i64() * 100_000, 0, false))
+    for path in ["bg", "progress", "progress_text"] { told_in(mut out, mut values, path, told, "state view $template hover") }
+    for (key, why) in lines.refused { out.refuse("state view $template hover: $key: $why") }
     if declared(facts.desk.world.interface(), template) is .Some(window) {
         let entry = Sheet.of(window)
         let markers = [name.clone() for name in ["modifier_container", "resistance_target"] if !entry.named(name).is_empty()]

@@ -99,7 +99,7 @@ priv fn Rows.state(mut rows: Rows, state: content.map.states.StateDefinition, ba
     let own: record.tables.domains.world.StateRow = record.rows.Row.blank(uint.U128.from_u64(id.to_u64()))
     own.owner = owner
     own.controller = controller
-    own.single_controller = .Value(.Some(controller))
+    own.single_controller = .Value(.Some(1))
     own.category = .Value(if state.category is .Some(kind) { .Some(rows.token(kind)) } else { .None })
     own.population = if state.manpower is .Some(people) { .Value(people) } else { .NotRecorded }
     if basis.names.buildings is .Some(types) {

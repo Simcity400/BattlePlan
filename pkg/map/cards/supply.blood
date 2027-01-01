@@ -133,12 +133,13 @@ fn Desk.supply_place(desk: Desk, province: u32) -> str fails { content.Refused }
     desk.say(desk.rows.area(area, "supply strategic region absent")?.named()?, [])?
 }
 /// The name of a state as the map tells it. `absent` is what is told where the files do not have the state.
-fn Desk.state_name(desk: Desk, state: record.tables.domains.world.StateRow, absent: str) -> str fails { content.Refused } {
-    map.base.state_name(desk.texts(), desk.basis().language, state.id, state.custom_name, state.owner_name, { => desk.say(desk.state_key(state.id, absent)?, [])? })?
+fn Desk.state_name(desk: Desk, state: record.tables.domains.world.StateRow, absent: str) -> str fails { content.Refused } { desk.rows.state_name(state, absent)? }
+fn RowsGiven.state_name(rows: RowsGiven, state: record.tables.domains.world.StateRow, absent: str) -> str fails { content.Refused } {
+    map.base.state_name(rows.texts(), rows.world.basis().language, state.id, state.custom_name, state.owner_name, { => rows.say(rows.state_key(state.id, absent)?, [])? })?
 }
 /// The key of the name that the files give a state.
-fn Desk.state_key(desk: Desk, state: u32, absent: str) -> str fails { content.Refused } {
-    let .Some(own) = desk.basis().states.get(state) else { fail refused(absent) }
+priv fn RowsGiven.state_key(rows: RowsGiven, state: u32, absent: str) -> str fails { content.Refused } {
+    let .Some(own) = rows.world.basis().states.get(state) else { fail refused(absent) }
     lent(own.name_key)?.to_owned()
 }
 

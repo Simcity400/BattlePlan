@@ -278,7 +278,7 @@ fn Sight.hold<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Plac
     }
     walk.out.holders.push(Holder {
         path: element.known, child: walk.top, content: place.parent, origin: [place.origin[0].to_f32(), place.origin[1].to_f32()], scale: 1.0, logical: place.origin, clip: place.clip, opacity
-        before: walk.out.parts.len().to_u32(), position: set, within: walk.within
+        before: walk.out.parts.len().to_u32(), above: walk.out.regions.len().to_u32(), position: set, within: walk.within
     })
 }
 
