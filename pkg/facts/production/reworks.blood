@@ -9,6 +9,7 @@ struct Lineage { archetype: u32, equipment: u32, parent: Tri, shared_hull: Tri, 
 @derive(Copy, Eq, Ord)
 enum Tri { Unknown, No, Yes }
 priv fn Tri.of(answer: Option<bool>) -> Tri { if answer is .Some(yes) { if yes { .Yes } else { .No } } else { .Unknown } }
+priv fn Tri.number(tri: Tri) -> u8 { match tri { .Unknown => 0, .No => 1, .Yes => 2 } }
 priv fn Tri.told(tri: Tri) -> Option<bool> { match tri { .Unknown => .None, .No => .Some(false), .Yes => .Some(true) } }
 
 /// It rests on `VariantDefinitions` and `LexicalTokens` alone and costs a pass over all designs, some 300 us late in a campaign. A desk
@@ -39,6 +40,8 @@ pub fn ReworkTargets.at(tables: facts.kit.Tables) -> ReworkTargets {
         hulls.push(Hull { variant: definitions.key(row).low, parent: parent_of(definitions, row), naval: Tri.of(naval) })
     }
     let (roots, shared, uncertain) = roots_of(hulls)
+    // Of thousands of designs some hundred are of another kind than all before them, and only those are put in order.
+    let met: Set<(u32, u32, u8)> = Set.new()
     for at in 0..rows.len() {
         let row = rows[at]
         let hull = hulls[at]
@@ -47,14 +50,14 @@ pub fn ReworkTargets.at(tables: facts.kit.Tables) -> ReworkTargets {
             if is_shared || !uncertain { Tri.of(.Some(is_shared)) } else { .Unknown }
         }
         let origin = definitions.number(REWORK_ORIGIN, row)
-        targets.designs.push(Lineage {
+        let one = Lineage {
             archetype: (definitions.number(ARCHETYPE, row) ?? 0).to_u32(), equipment: (definitions.number(DESIGN_TOKEN, row) ?? 0).to_u32()
             parent: if hull.parent is .Some(parent) { Tri.of(.Some(parent != 0)) } else { .Unknown }, shared_hull: relative
             domestic: if origin is .Some(link) { Tri.of(.Some(link.to_i32() <= 0)) } else { .Unknown }
-        })
+        }
+        if met.insert((one.archetype, one.equipment, one.parent.number() * 9 + one.shared_hull.number() * 3 + one.domestic.number())) { targets.designs.push(one) }
     }
     targets.designs.sort()
-    targets.designs.dedup()
     let last: Option<u32> = .None
     for one in targets.designs {
         if last == .Some(one.archetype) { continue }

@@ -116,6 +116,7 @@ pub fn picked_rows(on: Ground, options: Options, offer: Offer, ask_at: u64, mut 
     let .Some(choices) = offer.choices() else { fail no_rows_offered(offer) }
     let count = work.answer(ask_at)?.keys.len()
     let wanted = options.rows(offer.name).to_vec()
+    let led: Vec<u32> = []
     if wanted.is_empty() {
         if choices.unset is .Every { return Picks { every: true, keys: [], rows: [row.to_u32() for row in 0..count], gone: .None } }
         match leads_of(on, options, choices, ask_at, work)? {
@@ -123,10 +124,14 @@ pub fn picked_rows(on: Ground, options: Options, offer: Offer, ask_at: u64, mut 
             .Rows(rows) => {
                 if rows.is_empty() { fail choose_with(choices.choose) }
                 for key in choice_keys(on, choices, rows, ask_at, mut work)? { if key is .Some(own) { wanted.push(own.clone()) } }
+                led = rows.clone()
             }
         }
     }
-    let every: Vec<u32> = rows_keyed(on, choices, wanted, ask_at, mut work)?
+    // A rule says the rows themselves, and each has a key of its own unless it is called by one of its texts: then nobody spells the keys of all others to find it.
+    led.sort()
+    led.dedup()
+    let every: Vec<u32> = if led.is_empty() || !choices.key.is_empty() { rows_keyed(on, choices, wanted, ask_at, mut work)? } else { led }
     let labels = choice_labels(on, choices, every, ask_at, mut work)?
     let rows: Vec<u32> = [every[at] for at in 0..every.len() if labels[at] is .Some(_)]
     let there = choice_keys(on, choices, rows, ask_at, mut work)?
