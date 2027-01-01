@@ -66,6 +66,9 @@ test "a country's rows are told out of its leaf, though the whole finding lies a
             let own = Campaign.of(move on, mut unpacker) catch { why => { assert why.text() == ""; return } }
             defer own.close()
             own.want([CHANGES], [])
+            // Until the page has said whose rows it shows nobody reads those of everybody.
+            let early = own.missing()
+            assert !early.is_asked && !early.to_fly(own.recording).any({ job => job.told().contains("government-changes") })
             let parts = own.parts_asked(0, page_of(5))
             assert parts.len() == (if is_cut { 1u64 } else { 0u64 })
             let _ = own.want_newest([])
