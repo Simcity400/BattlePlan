@@ -418,8 +418,8 @@ fn Content.design_models(own: Content, key: str, unit: Option<str>, place: Resul
     own.with_sources({ sources => match (try sources.models(key, unit, place, ideology, culture, exists)) { .Ok(names) => .Ok(names), .Err(halt) => .Err(refusal(halt.why())) } })?
 }
 /// The pictures that it may choose, each once.
-fn Content.design_choices(own: Content, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) -> Vec<facts.kit.Picture> fails { content.Refused } {
-    own.with_sources({ sources => match (try sources.choices(key, place, ideology, culture)) { .Ok(pictures) => .Ok(pictures), .Err(halt) => .Err(refusal(halt.why())) } })?
+fn Content.design_choices(own: Content, key: str, unit: Option<str>, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) -> Vec<facts.kit.Picture> fails { content.Refused } {
+    own.with_sources({ sources => match (try sources.choices(key, unit, place, ideology, culture)) { .Ok(pictures) => .Ok(pictures), .Err(halt) => .Err(refusal(halt.why())) } })?
 }
 /// Only the search for one picture ends with something that was found.
 priv fn Halt.why(halt: Halt) -> str { if halt is .Because(why) { why.clone() } else { "the search for a picture ended early" } }
@@ -429,9 +429,10 @@ priv fn Sources.models(sources: Sources, key: str, unit: Option<str>, place: Res
     context.subunit = unit.clone()
     held.pools.lookup(context, { name => .Some(held.dlc.contains(name)) }, exists) catch { refused => fail .Because(refused.why.clone()) }
 }
-priv fn Sources.choices(sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) -> Vec<facts.kit.Picture> fails { Halt } {
+priv fn Sources.choices(sources: Sources, key: str, unit: Option<str>, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) -> Vec<facts.kit.Picture> fails { Halt } {
     let held = sources.held()?
     let (context, _) = sources.pool_context(key, place, ideology, culture)?
+    context.subunit = unit.clone()
     let plan = held.pools.lookup_icon_plan(context, { name => .Some(held.dlc.contains(name)) }) catch { refused => fail .Because(refused.why.clone()) }
     if plan.ambiguity is .Some(why) { fail .Because(why.clone()) }
     let all: Vec<facts.kit.Picture> = []
