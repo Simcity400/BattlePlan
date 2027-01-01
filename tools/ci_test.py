@@ -477,7 +477,7 @@ class Repository(unittest.TestCase):
                 git("commit", "--quiet", "--message", name)
                 return git("rev-parse", "HEAD")
 
-            def outputs(event, green="", passed="", pr_base=""):
+            def outputs(event, green="", passed="", pr_base="", ref="refs/heads/main"):
                 output = Path(folder, "output")
                 output.write_text("", encoding="utf-8")
                 gh = """gh() {
@@ -489,7 +489,7 @@ class Repository(unittest.TestCase):
                   esac
                 }
                 """
-                env = dict(os.environ, EVENT=event, PR_BASE=pr_base, REPO="o/r", GREEN=green, PASSED=passed, GITHUB_OUTPUT=output.as_posix())
+                env = dict(os.environ, EVENT=event, PR_BASE=pr_base, REPO="o/r", GREEN=green, PASSED=passed, GITHUB_OUTPUT=output.as_posix(), GITHUB_REF=ref)
                 subprocess.run([bash(), "-eo", "pipefail", "-c", gh + tier], cwd=folder, env=env, check=True, capture_output=True)
                 return dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
 
@@ -517,6 +517,11 @@ class Repository(unittest.TestCase):
                 self.assertEqual(outputs("push", green=parent)["base"], parent, "a green commit that only the older pages name is found as well")
             for name, found in (("the run did not pass", outputs("push", green=parent)), ("the parent is not green", outputs("push", green=older, passed="7")), ("nightly", outputs("schedule", green=parent, passed="7"))):
                 self.assertNotIn("tested", found, name)
+            daily = outputs("schedule", green=parent, passed="7")
+            self.assertEqual((daily["everything"], daily["tier"]), ("--everything", "main"))
+            self.assertEqual(outputs("workflow_dispatch", green=parent, passed="7"), daily, "by hand main is tested as every day")
+            with self.assertRaises(subprocess.CalledProcessError):
+                outputs("workflow_dispatch", green=parent, ref="refs/heads/change")
 
 
 if __name__ == "__main__":
