@@ -1,13 +1,26 @@
-/// How strong the weapons of a convoy may be at least and at most (Rust: `convoy_weapon_bound_*` of `naval_environment.rs`). The recording has the weapons of ships but not those of convoys. Where even
-/// the whole number that is shown could be another one, the window shows none.
+/// A convoy fights with the finished stats of its equipment variant. For recordings missing the design, bound the displayed whole number from the equipment files and the designs of the hour.
 namespace map.windows.naval_combat
 
-priv const WEAPON_STATS: [str; 4] = ["lg_attack", "hg_attack", "torpedo_attack", "sub_attack"]
-/// The numbers of the weapons among the stats of equipment.
-priv fn weapon_stats(words: content.script.Vocabulary) -> Vec<u64> fails { content.Refused } {
-    let stats: Vec<u64> = []
-    for name in WEAPON_STATS { if content.script.equipment_stats.stat_index(words, name)? is .Some(index) { stats.push(index) } }
+/// In the same order as the weapons in the ship context.
+priv const WEAPON_STATS: [str; 4] = ["lg_attack", "hg_attack", "sub_attack", "torpedo_attack"]
+fn weapon_stats(words: content.script.Vocabulary) -> [u64; 4] fails { content.Refused } {
+    let stats: [u64; 4] = [0; 4]
+    for at in 0..WEAPON_STATS.len() {
+        let name = WEAPON_STATS[at]
+        let .Some(index) = content.script.equipment_stats.stat_index(words, name)? else { fail refused("convoy weapon stat $name is unavailable") }
+        stats[at] = index
+    }
     stats
+}
+
+/// Convoys use the weapon values of their recorded design directly. Ship modifiers apply only to ships.
+fn Sea.convoy_weapons(sea: Sea, id: u64) -> [i64; 4] fails { content.Refused } {
+    if id == 0 { fail refused("live convoy has no recorded variant") }
+    let stats = lent(sea.part.convoy_stats)?
+    let row: Option<record.tables.domains.economy.VariantDefinitionRow> = sea.row(id)?
+    let .Some(definition) = row else { fail refused("convoy variant $id is absent") }
+    let state = definition.design.require("VariantDefinitions.design") catch { record.Invalid { why } => fail refused("convoy variant $id: $why") }
+    kept_weapons(state, stats, "convoy variant $id")?
 }
 priv fn is_among(stats: [u64], stat: u64) -> bool { std.slice.any(stats, { own => own == stat }) }
 /// The stats that decide about the weapons: the reliability too, where weapons are scaled by it.
@@ -27,11 +40,11 @@ priv fn unread_among(terms: [(u64, str)], stats: [u64]) -> Option<str> {
 }
 
 /// From the game's files alone: what the kinds of convoys can have, with every module that they may carry. Read once.
-fn convoy_bound_of_files(words: content.script.Vocabulary, database: content.names.equipment.Database) -> [i64; 2] fails { content.Refused } {
+fn convoy_bound_of_files(numbers: Result<[u64; 4], str>, database: content.names.equipment.Database) -> [i64; 2] fails { content.Refused } {
     if database.lost is .Some(lost) { fail content.Refused { why: lost.clone() } }
     // Any of them may have been a convoy, or one with a weapon.
     database.all_hold()?
-    let stats = weapon_stats(words)?
+    let stats = lent(numbers)?
     let range: [i64; 2] = [0, 0]
     for equipment in database.equipment {
         if database.category(equipment) & 1 == 0 { continue }
@@ -590,7 +603,7 @@ fn Sea.convoy_bound(sea: Sea) -> [i64; 2] fails { content.Refused } {
     let database = sea.equipment() catch { content.Refused { .. } => fail refused("equipment database is unavailable") }
     if !sea.is_whole(.VariantDefinitions) { fail refused("VariantDefinitions is incomplete, so convoy variant bonuses and upgrades are unknown") }
     if !sea.is_whole(.LexicalTokens) { fail refused("LexicalTokens is incomplete, so convoy variant tokens are unknown") }
-    let stats = weapon_stats(sea.basis().layers().words())?
+    let stats = lent(sea.part.convoy_stats)?
     let frame = sea.frame()
     // Of most designs only the kind is looked at.
     let tokens = map.cards.column_in(frame, .VariantDefinitions, "equipment_token")?
@@ -620,7 +633,7 @@ priv fn Sea.spelling(sea: Sea, token: u32, absent: str) -> Vec<u8> fails { conte
 /// Adds a cause to a refusal of the sums of a design.
 priv fn summed(move answer: Result<(), content.Refused>, what: str) fails { content.Refused } { if answer is .Err(refusal) { fail content.Refused { why: "$what: ${refusal.why}" } } }
 
-priv fn Sea.design_range(sea: Sea, database: content.names.equipment.Database, kind: content.names.equipment.Equipment, id: u64, stats: [u64]) -> [i64; 2] fails { content.Refused } {
+priv fn Sea.design_range(sea: Sea, database: content.names.equipment.Database, kind: content.names.equipment.Equipment, id: u64, stats: [u64; 4]) -> [i64; 2] fails { content.Refused } {
     let what = "convoy variant $id"
     let words = sea.basis().layers().words()
     let feeding = deciding_stats(stats, kind)
@@ -629,7 +642,11 @@ priv fn Sea.design_range(sea: Sea, database: content.names.equipment.Database, k
     let recorded = try definition.design.require("VariantDefinitions.design")
     if recorded is .Err(refusal) { fail content.Refused { why: "$what design is unavailable: ${refusal.why}" } }
     let .Ok(state) = recorded else { fail refused(what) }
-    if !state.named_bonuses.is_empty() { return kept_range(state, stats, what)? }
+    if !state.named_bonuses.is_empty() {
+        let range: [i64; 2] = [0, 0]
+        for value in kept_weapons(state, stats, what)? { range = widened(range, [value, value]) }
+        return range
+    }
     if unread_among(kind.unread_terms, feeding) is .Some(why) { fail content.Refused { why: "$what: $why" } }
     if !sea.is_whole(.VariantUpgrades) { fail refused("VariantUpgrades is incomplete, so convoy variant upgrades are unknown") }
     if !sea.is_whole(.VariantModules) { fail refused("VariantModules is incomplete, so convoy variant modules are unknown") }
@@ -673,18 +690,19 @@ priv fn Sea.design_range(sea: Sea, database: content.names.equipment.Database, k
     for stat in stats { range = widened(range, [values[stat], values[stat]]) }
     range
 }
-/// A design with bonuses that have names carries its finished stats.
-priv fn kept_range(state: game.values.equipment.VariantDesignState<u64>, stats: [u64], what: str) -> [i64; 2] fails { content.Refused } {
-    // One more than equipment has here: the newest build's own stat stands behind the others in every recording of it.
-    let kept: Vec<Option<i64>> = Vec.filled(game.values.native.equipment_variant.MAX_STAT_COUNT, .None)
+/// The four weapon stats are in the design cache, outside the separate VariantStats lanes.
+fn kept_weapons(state: game.values.equipment.VariantDesignState<u64>, stats: [u64; 4], what: str) -> [i64; 4] fails { content.Refused } {
+    let kept: [Option<i64>; 4] = [.None; 4]
     for entry in state.stat_cache {
-        if entry.index.to_u64() >= kept.len() { fail content.Refused { why: "$what named bonus residual index ${entry.index} outside native metadata" } }
-        kept[entry.index.to_u64()] = .Some(entry.value)
+        if entry.index.to_u64() >= game.values.native.equipment_variant.MAX_STAT_COUNT { fail refused("$what stat ${entry.index} outside native metadata") }
+        for at in 0..stats.len() {
+            if entry.index.to_u64() == stats[at] { kept[at] = .Some(entry.value) }
+        }
     }
-    let range: Option<[i64; 2]> = .None
-    for stat in stats {
-        let .Some(own) = kept[stat] else { fail content.Refused { why: "$what named bonus residuals omit weapon stat $stat" } }
-        range = .Some(if range is .Some(known) { widened(known, [own, own]) } else { [own, own] })
+    let values: [i64; 4] = [0; 4]
+    for at in 0..stats.len() {
+        let .Some(own) = kept[at] else { fail refused("$what omits weapon stat ${stats[at]}") }
+        values[at] = own
     }
-    range ?? [0, 0]
+    values
 }
