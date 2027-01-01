@@ -649,6 +649,7 @@ priv fn ask(mut tiles: Vec<Tile>, mut field: Field, mut stands: Vec<Stand>, nobo
             tile.exact = .Pending(pointed)
             is_other = true
         }
+        tile.follow_opened()
         let from = tile.chosen().page_from()
         // Rows have come into sight that lack what only those in sight get.
         if tile.sees_more() { tile.named_until = tile.seen_until(); tile.make_again() }
@@ -1009,6 +1010,20 @@ priv fn Tile.follow_kept(mut tile: Tile) -> bool {
         tile.is_make_due = false
     }
     true
+}
+/// Somebody has opened a part of a breakdown or gone back from one: what its view makes for the opened ones alone is asked for and made.
+priv fn Tile.follow_opened(mut tile: Tile) {
+    if !tile.is_breakdown { return }
+    let opened = tile.chosen().opened_parts()
+    if opened == tile.drilling.kept.opened { return }
+    tile.drilling.kept.opened = opened
+    if std.mem.replace(mut tile.options, .None) is .Some(options) {
+        options.drill = tile.drilling.clone()
+        tile.stamp = options.stamp()
+        tile.options = .Some(options)
+    }
+    tile.is_ask_due = true
+    tile.is_make_due = true
 }
 /// Gives a chart what was read for the hour under its pointer, once.
 priv fn Tile.take_exact(mut tile: Tile, at: u64, board: campaign.open.Board, mut work: views.shared.Work, mut stands: Vec<Stand>, track: Track, campaign: campaign.open.Campaign) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {

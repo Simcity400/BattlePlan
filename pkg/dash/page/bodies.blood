@@ -287,6 +287,12 @@ fn Bodies.page_from(bodies: Bodies) -> u64 {
     for table in bodies.tables { if table.state.seen is .Some(row) { return views.shared.log_offset(row).to_u64() } }
     0
 }
+/// The parts of a breakdown that somebody has opened, where its view makes something for those alone, or before its first picture says whether it does.
+fn Bodies.opened_parts(bodies: Bodies) -> Vec<str> {
+    for own in bodies.apart { if !own.is_here { return own.opened.clone() } }
+    for own in bodies.breakdowns { if own.given.now.spec.openable.is_empty() { return [] } }
+    bodies.parts.parts()
+}
 fn Bodies.wanted_hour(bodies: Bodies) -> Option<i32> {
     for own in bodies.apart { if !own.is_here { return own.wanted } }
     // Asked in every frame: only a chart that somebody points at or walks through can want one.

@@ -127,7 +127,7 @@ fn Tile.is_behind(tile: Tile) -> bool {
     if tile.has_other_view() { return true }
     if !tile.is_asking { return false }
     let wanted = tile.chosen().wanted_hour()
-    tile.chosen().page_from() != tile.page_from || tile.sees_more() || wanted is .Some(_) && wanted != tile.exact.hour()
+    tile.chosen().page_from() != tile.page_from || tile.is_breakdown && tile.chosen().opened_parts() != tile.drilling.kept.opened || tile.sees_more() || wanted is .Some(_) && wanted != tile.exact.hour()
 }
 
 /// Which other forms of a breakdown have no room, as long as a menu offers them. Answers whether they are others than before, which that menu has to show.

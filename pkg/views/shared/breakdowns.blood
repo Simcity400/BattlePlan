@@ -18,6 +18,8 @@ pub struct PartTree {
     pub parts: Vec<TreePart> = []
     pub outside: Vec<widget.breakdown.Outside> = []
     pub details: Vec<(str, widget.breakdown.Detail)> = []
+    /// `widget.breakdown.Spec.openable`.
+    pub openable: Vec<str> = []
     /// "Units", and "IC per unit".
     pub count_label: Option<(str, Option<str>)> = .None
     pub empty: Option<str> = .None
@@ -141,7 +143,7 @@ pub fn breakdown_of(on: Ground, options: Options, look: BreakdownLook, move tree
     let spec = widget.breakdown.Spec {
         form: look.form, title: look.title.clone(), label: look.label.clone(), format: own.format.clone(), unit: look.unit.clone(), whole: own.whole.clone()
         has_labels, has_legend: options.toggle(SHOW_LEGEND) || (look.form is .Ring && !has_labels), hierarchy: look.hierarchy.clone(), basis: look.basis.clone()
-        outside: own.outside.clone(), details: own.details.clone(), placed: legend_at(options), hidden: hidden_keys(options).to_vec(), holds: own.holds.clone()
+        outside: own.outside.clone(), details: own.details.clone(), openable: own.openable.clone(), placed: legend_at(options), hidden: hidden_keys(options).to_vec(), holds: own.holds.clone()
     }
     if own.count_label is .Some(counted) {
         spec.count_label = .Some(counted.0.clone())

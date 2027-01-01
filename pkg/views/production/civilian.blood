@@ -15,12 +15,14 @@ priv const NOT_SPLIT_BY_LINE: str = "This recording holds no split of these fact
 const PROJECTS_LIST: str = "Projects"
 priv const NO_PROJECT_FIGURE: str = "The construction log holds no figure here"
 
-/// Its questions: 0 the uses of the country's factories, 1 what construction spent; and as page 0 the projects of the country.
+/// Its questions: 0 the uses of the country's factories, 1 what construction spent; and as page 0 the projects of the country: all of them only while somebody has opened a building, for their list stands there, and else no more than whether there are some.
 fn ask_civilian(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
     let _ = asks.rows_of_country(.CivilianUse, options, on)
     let _ = asks.rows_of_country(.ConstructionSpending, options, on)
     let slots: Vec<u32> = if own_rows(options, on) is .Of(own) { own } else { [] }
-    let _ = asks.page(.ConstructionLog, projects_of(if slots.len() == 1 { .Some(slots[0]) } else { .None }))
+    let projects = projects_of(if slots.len() == 1 { .Some(slots[0]) } else { .None })
+    if options.drill.kept.opened.is_empty() { projects.limit = 0 }
+    let _ = asks.page(.ConstructionLog, projects)
 }
 fn civilian_spending(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, mut work: views.shared.Work) -> widget.breakdown.Breakdown needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     // What was given since the last change grows with every hour.
@@ -37,8 +39,10 @@ fn civilian_spending(options: views.shared.Options, on: views.shared.Ground, for
             top.children.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(UNSPLIT_USE), name: missing_words(NOT_SPLIT_BY_LINE), figure: top.part.figure.clone() } })
         }
     }
+    let has_projects = if (try work.page(0)) is .Ok(page) { page.total > 0 } else { false }
     let projects = listed_projects(on, mut work)?
     let details: Vec<(str, widget.breakdown.Detail)> = []
+    let openable: Vec<str> = []
     for top in mut tree.parts {
         if top.part.key.text != CONSTRUCTION_USE { continue }
         for kind_of_work in mut top.children {
@@ -47,11 +51,14 @@ fn civilian_spending(options: views.shared.Options, on: views.shared.Ground, for
             for building in mut kind_of_work.children {
                 let .Some(name) = text_of_name(building.part.name) else { continue }
                 building.part.title = .Some(if is_repair { "$name Repairs" } else { "$name Construction" })
-                if projects_detail(projects, name, is_repair) is .Some(detail) { details.push((widget.breakdown.child_key(above.text, building.part.key.text).text, detail)) }
+                let key = widget.breakdown.child_key(above.text, building.part.key.text).text.clone()
+                if options.drill.kept.opened.contains(key) { if projects_detail(projects, name, is_repair) is .Some(detail) { details.push((key.clone(), detail)) } }
+                if has_projects { openable.push(key) }
             }
         }
     }
     tree.details = details
+    tree.openable = openable
     views.shared.breakdown_of(on, options, look, move tree)?
 }
 /// The uses of the country's factories as parts: each what had come together by its last change and what its rate has given since.
