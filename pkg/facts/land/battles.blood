@@ -335,40 +335,49 @@ priv fn runs_before_spans(found: [facts.all.Found], way: facts.all.GoesOn) -> Ve
     }
     runs
 }
-/// How many hours a run may see the end of a battle behind the hour that the game's log has for it.
-priv const SEEN_LATE: i32 = 1
-/// An old result may appear for the first time after loading. One that the line already showed is known again by its province, by who fought and by its hour, which the game's log often puts one hour before the one in which a run
-/// saw the end. Two battles can end in one place in one hour, so who is the same on both sides and ended in that very hour goes before who only may be.
+/// The end of a battle that a run saw: in hour `to`, and behind hour `from` at the earliest, the last before it in which the battle was on.
+priv struct EndSeen { province: u32, from: i32, to: i32, mark: BattleMark, is_taken: bool = false }
+/// The last hour before `hour` in which a run could tell of battles.
+priv fn told_before(dark: [facts.kit.DarkHours], hour: i32) -> i32 {
+    let before = hour - 1
+    for at in 0..dark.len() { let hours = dark[dark.len() - 1 - at]; if hours.first <= before && before <= hours.last { before = hours.first - 1 } }
+    before
+}
+/// An old result may appear for the first time after loading. One that the line already showed is known again by its province, by who fought and by its hour. The game's log often has the one before that in which a run saw the end, and where
+/// nobody could tell of battles just then the run saw it only behind those hours. The log's battles go by their hour, each to the first end that fits and is left, so of two in a row neither takes the other's. Who is the same on both
+/// sides goes before who only may be.
 priv fn find_retained(found: [facts.all.Found], own: LandBattles, runs: [(u64, i32, i32)], through: i32, mut fates: [BattleFate]) {
-    let dates: Set<i32> = Set.new()
-    for battle in own.battles { if battle.from_log && battle.start <= through { for late in 0..=SEEN_LATE { let _ = dates.insert(battle.start + late) } } }
-    if dates.is_empty() { return }
-    let seen: Map<(i32, u32), Vec<BattleMark>> = Map.new()
+    let told: Vec<(i32, u64)> = [(own.battles[row].start, row) for row in 0..own.battles.len() if own.battles[row].from_log && own.battles[row].start <= through]
+    if told.is_empty() { return }
+    told.sort()
+    let provinces: Set<u32> = Set.new()
+    for (_, row) in told { let _ = provinces.insert(province_kept(own.texts, own.battles[row].said.place)) }
+    let ends: Vec<EndSeen> = []
     for (at, _, shown) in runs {
         let (.Some(earlier), .Some(join)) = (facts.all.lent(found[at].land_battles), facts.all.lent(found[at].battle_join)) else { continue }
         for row in 0..earlier.battles.len() {
             if earlier.log.born[row].hour > shown { break }
             let battle = earlier.battles[row]
-            if battle.closed > shown || !dates.contains(battle.closed) { continue }
-            if join.origin_of(found[at].run, earlier.row_of(row)) is .None { continue }
-            let mark = earlier.mark(earlier.said_at(found[at].run, row.to_u32(), shown))
-            let key = (battle.closed, province_kept(earlier.texts, battle.said.place))
-            let marks = seen.get_cloned(key) ?? []
-            marks.push(move mark)
-            seen.insert(key, marks)
+            if battle.closed > shown || battle.closed < told[0].0 { continue }
+            let province = province_kept(earlier.texts, battle.said.place)
+            if !provinces.contains(province) || join.origin_of(found[at].run, earlier.row_of(row)) is .None { continue }
+            // What the log told of it has the log's hour.
+            let from = if battle.from_log { battle.closed } else { told_before(earlier.log.dark, battle.closed) }
+            if from > told[told.len() - 1].0 { continue }
+            ends.push(EndSeen { province, from, to: battle.closed, mark: earlier.mark(earlier.said_at(found[at].run, row.to_u32(), shown)) })
         }
     }
+    ends.sort_by { a, b => a.province.cmp(b.province).then(a.to.cmp(b.to)) }
     for is_exact in [true, false] {
-        for late in 0..=SEEN_LATE {
-            for row in 0..own.battles.len() {
-                let battle = own.battles[row]
-                if !battle.from_log || fates[row] == .Known { continue }
-                let (key, mark) = ((battle.start + late, province_kept(own.texts, battle.said.place)), own.mark(battle.said))
-                let .Some(marks) = seen.get_cloned(key) else { continue }
-                let .Some(place) = marks.find_index({ held => if is_exact { mark.is_same(held) } else { mark.is_of(held) } }) else { continue }
-                let _ = try marks.remove(place)
-                seen.insert(key, marks)
+        for (hour, row) in told {
+            if fates[row] == .Known { continue }
+            let (province, mark) = (province_kept(own.texts, own.battles[row].said.place), own.mark(own.battles[row].said))
+            for at in ends.view_of().partition_point({ end => end.province < province })..ends.len() {
+                if ends[at].province != province { break }
+                if ends[at].is_taken || hour < ends[at].from || ends[at].to < hour || !(if is_exact { mark.is_same(ends[at].mark) } else { mark.is_of(ends[at].mark) }) { continue }
+                ends[at].is_taken = true
                 fates[row] = .Known
+                break
             }
         }
     }
