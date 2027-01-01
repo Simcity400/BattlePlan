@@ -913,21 +913,26 @@ test "name lists show shared numbers, the historical order, separate limits and 
         ("DIVISION_NAMES_GROUP_LIST_ENTRY_ETC", "\n  ...")
         ("DIVISION_NAMES_GROUP_LIST_ENTRY_FALLBACK", "\nFallback: $$NAME$$")
     ])?
-    let read = content.parser.parse("A = { link_numbering_with = { B } ordered = { 8 = { \"%s Corps\" } 2 = { \"Second\" } } unique = { \"Other\" \"Last\" } fallback_name = \"%d Unit\" }")?
-    let .Some(group) = group_of_item(read.items[0]) else { assert false }
-    let .Some(fields) = read.items[0].value.items() else { assert false }
-    let names = content.texts.division_names.Database.new()
-    assert names.add_list(group.key, fields).is_empty()
-    let used = map.windows.equipment.NameClaims {}
-    used.take(b"A", 8, true, true)
-    assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(1), .Ok(used.clone())).missing.len() == 1
-    used.take(b"b", 8, true)
-    used.take(b"A", 0, false)
-    let hover = map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(1), .Ok(used))
-    assert hover.missing.is_empty()
-    assert hover.title == "Examples\n  \u{11}gVIII Corps\u{11}!\n  \u{11}gOther\u{11}!\nFallback: 123 Unit"
-    assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(0), .Ok(map.windows.equipment.NameClaims {})).title == "Examples\nFallback: 123 Unit"
-    assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Err("no limit"), .Ok(map.windows.equipment.NameClaims {})).missing == ["no limit"]
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let text = "A = { link_numbering_with = { B } ordered = { 8 = { \"%s Corps\" } 2 = { \"Second\" } } unique = { \"Other\" \"Last\" } fallback_name = \"%d Unit\" }"
+        let read = content.parser.parse(text)?
+        let .Some(group) = group_of_item(read.items[0]) else { assert false }
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.path(), [("common/units/names_divisions/a.txt", text)])?
+        defer content.script.close_sample(move mount)
+        let names: Result<content.texts.division_names.Database, str> = .Ok(content.texts.division_names.read(mount.layers(), content.script.sample_names())?.0)
+        let used = map.windows.equipment.NameClaims {}
+        used.take(b"A", 8, true, true)
+        assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(1), .Ok(used.clone())).missing.len() == 1
+        used.take(b"b", 8, true)
+        used.take(b"A", 0, false)
+        let hover = map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(1), .Ok(used))
+        assert hover.missing.is_empty()
+        assert hover.title == "Examples\n  \u{11}gVIII Corps\u{11}!\n  \u{11}gOther\u{11}!\nFallback: 123 Unit"
+        assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(0), .Ok(map.windows.equipment.NameClaims {})).title == "Examples\nFallback: 123 Unit"
+        assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Err("no limit"), .Ok(map.windows.equipment.NameClaims {})).missing == ["no limit"]
+    }
 }
 
 test "a symbol has its number in its name, and a list of names tells whom it is for" {

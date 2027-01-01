@@ -56,7 +56,7 @@ priv fn cost_of_files(bench: Bench, round: u64, lent: campaign.content.Lent, lay
     let _ = try script.texts.sub_units.Content.read_with(layers, products.equipment, if products.names.sub_units is .Some(known) { .Some(known) } else { .None })
     told("$round files, sub-units", from)
     from = begun()
-    let _ = map.windows.equipment.DesignFiles.read(layers, .Ok(defines))
+    let _ = map.windows.equipment.DesignFiles.read(layers, .Ok(defines), products.names)
     told("$round files, designs", from)
     from = begun()
     let _ = map.windows.division.DivisionFiles.read(layers, products.names)

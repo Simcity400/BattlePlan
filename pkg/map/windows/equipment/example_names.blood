@@ -39,8 +39,9 @@ pub fn example_limit(defines: Result<view content.defines_values.Defines, view s
 }
 
 /// `linked`: the lists that share their numbers with this one, in small letters.
-pub fn example_names(texts: content.texts.localisation.Localisation, database: content.texts.division_names.Database, table: content.texts.division_names.Table, key: str, linked: [str], limit: Result<u64, str>, taken: Result<NameClaims, str>) -> map.windows.host.Hover {
+pub fn example_names(texts: content.texts.localisation.Localisation, lists: Result<content.texts.division_names.Database, str>, table: content.texts.division_names.Table, key: str, linked: [str], limit: Result<u64, str>, taken: Result<NameClaims, str>) -> map.windows.host.Hover {
     let count = match limit { .Ok(value) => value, .Err(why) => return map.windows.host.Hover { missing: [why.clone()] } }
+    let database: view content.texts.division_names.Database = match lists { .Ok(own) => own, .Err(why) => return map.windows.host.Hover { missing: [why.clone()] } }
     let names = database.examples(key, table, count) catch { why => return map.windows.host.Hover { missing: ["Name group $key: ${why.why()}"] } }
     let groups = linked.to_vec()
     groups.push(std.text.ascii_lower_str(key))
