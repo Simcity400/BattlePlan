@@ -240,9 +240,8 @@ fn LiveMap.ask_for_hour(mut own: LiveMap, given: map.view.MapGiven, source: map.
     if own.rests && own.awaits_click() { return .None }
     let .Some(next) = own.view_[0].asks_next(given, source, own.hours_under_way()) else { return .None }
     let ticket = own.ticket(.NextHour)
-    let makes_hour = next.makes_hour()
     let job = MapLane.Hours.job(ticket, .NextHour([move next]))
-    if makes_hour { own.include_input(0, given, mut job) }
+    own.include_input(0, given, mut job)
     .Some(move job)
 }
 /// Until the first whole picture nobody works beside it, and none may wait for somebody who does.

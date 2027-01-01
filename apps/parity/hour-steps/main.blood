@@ -97,7 +97,6 @@ priv fn plays(on: record.file.Recording, given: Vec<u64>, kept: record.hour.Kept
     let told = begins.clone()
     let wrong: u64 = 0
     // More than 1: so many plays one behind the other, for whoever looks where the time goes.
-    if given[3] == 0 { return goes_on(on, given, kept, history, wanted, moment, line, near, begins) }
     for _ in 0..std.num.max(given[2], 1) {
         let rooms = [map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted)]
         let chosen = rooms[0].shown.choose(wanted)
@@ -120,79 +119,6 @@ priv fn plays(on: record.file.Recording, given: Vec<u64>, kept: record.hour.Kept
         }
         std.sys.Stdio.eprintln("$told | all $all M, store ${store.bytes() / 1_000_000} MB, $cells cells, $wrong differ")
     }
-    wrong == 0
-}
-/// So many million cycles a second a thread has on the computer that the play is reckoned for, and so many a picture stands.
-priv const SECOND: f64 = 2_500.0
-priv const PICTURE: f64 = 42.0
-/// The same with the clock, as the map's lane does it: each hour is the one that the clock has reached, and beside them a second thread opens epochs in pieces (`record.hour.read_on`). The reading is done in between and reckoned beside.
-/// hour_steps RECORDING play HOUR STATE COMPARES 0 SPEED WEIGHT SECONDS     the speed in hours a second; weight 0: nobody reads on
-priv fn goes_on(on: record.file.Recording, given: Vec<u64>, kept: record.hour.Kept, history: map.hour.History, wanted: map.hour.Wanted, moment: map.hour.Moment, line: record.hour.Line, near: map.hour.Near, begins: str) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, sys.process.Native } {
-    let (hour, run): (i32, view record.file.RunDirectory) = (moment.at.hour, on.runs[on.runs.find_index({ own => own.directory.run == moment.at.run }) ?? 0].directory)
-    let (speed, weight, most) = (given[4].to_f64(), given[5], given[6].to_f64() * SECOND)
-    let rooms = [map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted)]
-    let chosen = rooms[0].shown.choose(wanted)
-    let store = record.hour.Lately.of_play()
-    let (now, reads_until, reads_from, shown, number, last): (f64, f64, i32, i32, u64, f64) = (0.0, -1.0, 0, hour, 0, 0.0)
-    let (ends, opened, pieces, read): (record.hour.PlayEnds, record.hour.OpenedAhead, u64, f64) = (record.hour.PlayEnds.nothing(), record.hour.OpenedAhead.nothing(), 0, 0.0)
-    let reached: Vec<record.hour.OpenedAhead> = []
-    let dear: Vec<str> = []
-    let (cells, wrong, stands, all): (u64, u64, Vec<(f64, i32)>, f64) = (0, 0, [], 0.0)
-    while now < most && shown < run.through {
-        if reads_until >= 0.0 && now >= reads_until {
-            store.take_on(std.mem.replace(mut opened, record.hour.OpenedAhead.nothing()))
-            reads_until = -1.0
-        }
-        // What the clock comes to in the next second.
-        let soon = hour + (speed * (now / SECOND + 1.0)).ceil().to_i32()
-        if weight > 0 && reads_until < 0.0 && ends.reach() is .Some(own) && own < soon {
-            let begun = cycles()
-            reads_from = own + 1
-            opened = record.hour.read_on(on, mut ends, weight, soon)
-            reached.push(opened.reached())
-            let cost = (cycles() - begun).to_f64() / 1.0e6
-            reads_until = now + cost
-            read += cost
-            pieces += 1
-        }
-        let clock = hour + (speed * now / SECOND).floor().to_i32()
-        let next = std.num.min(std.num.max(clock, shown + 1), run.through)
-        // What is being opened is not known yet.
-        let reach = ends.reach() ?? std.i32.MAX
-        if reads_until >= 0.0 { reach = std.num.min(reach, reads_from - 1) }
-        if weight > 0 && number > 0 && reads_until >= 0.0 && reach < soon {
-            if reach > shown { next = std.num.min(next, shown + std.num.max((reach - shown) / 12, 1)) } else if next > reach {
-                now = reads_until
-                continue
-            }
-        }
-        let room = number % 3
-        number += 1
-        rooms[room].take_over(move store)
-        let begun = cycles()
-        if given[1] != 0 { if (try rooms[room].go(on, history, near, line, next, chosen, .Some(kept))) is .Err(_) { return false } } else if (try rooms[room].go(on, history, near, line, next, chosen)) is .Err(_) { return false }
-        let cost = (cycles() - begun).to_f64() / 1.0e6
-        if given[2] == 1 { wrong += rooms[room].shown.differences(history, on, chosen, mut cells).len() }
-        store = rooms[room].hand_on() ?? record.hour.Lately.of_play()
-        ends = store.runs_out()
-        ends.follow(reached)
-        all += cost
-        shown = next
-        now += cost
-        stands.push((now - last, shown - hour))
-        if now - last > 90.0 { dear.push("+${shown - hour} ${(now - last).to_i64()} of it made ${cost.to_i64()} opening ${store.opened_here()}") }
-        last = now
-        // No picture shows more than one.
-        now = now.max(last - stands[stands.len() - 1].0 + PICTURE)
-    }
-    let told = begins.clone()
-    let (dearest, behind): (f64, f64) = (0.0, 0.0)
-    for at in 0..stands.len() {
-        if at < 14 { told.push(" +${stands[at].1}:${stands[at].0.to_i64()}") }
-        if at > 0 && at < 10 { dearest = dearest.max(stands[at].0) }
-        if at > 0 { behind = behind.max(stands[at].0) }
-    }
-    std.sys.Stdio.eprintln("$told | stands M: first ${stands[0].0.to_i64()}, dearest of the next nine ${dearest.to_i64()}, of all ${behind.to_i64()} | hours ${stands.len()}, behind the clock at the end ${hour + (speed * now / SECOND).to_i32() - shown} | hours cost ${all.to_i64()}, read on ${read.to_i64()} in $pieces, store ${store.bytes() / 1_000_000} MB, $cells cells, $wrong differ | dear: ${std.text.join(dear, "; ")}")
     wrong == 0
 }
 priv fn cycles() -> u64 needs { sys.process.Native } { sys.process.Native.thread_cycles() }
