@@ -211,7 +211,7 @@ priv fn Held.capture_admitted(held: Held, move process: publish.games.Process, s
     } }
     let _ = Mutex.into_inner(move during)
     after.last_load = ended.last_load.clone()
-    // The game lets go of the collector while the panel shows already what became of the recording. Ten seconds at most, and nothing else may begin before.
+    // The game lets go of the collector while the panel shows already what became of the recording. Seconds at most, and nothing else may begin before.
     if ended.leaving is .Some(leaving) {
         let refusal: Option<str> = if (try leaving.finish()) is .Err(refused) { .Some(refused.why.clone()) } else { .None }
         held.known.with { mut known => known.course.has_left(refusal); held.settle(mut known) }

@@ -750,14 +750,14 @@ priv fn Course.follow(mut course: Course, around: Around, session: Session, even
         let until = std.sys.Clock.now() + POLL
         loop {
             if crew.hear(STOP_POLL) is .Some(news) { course.take(news); break }
-            if std.sys.Clock.now() >= until || around.control.is_stopping() { break }
+            if std.sys.Clock.now() >= until || around.control.is_stopping() || events.detach.is_set()? { break }
         }
         if around.probe is .Some(probe) && saves.poll(probe) is .Some(saved) {
             say("Game saved campaign ${saved.campaign} at hour ${saved.hour}; its recording takes its final name.")
             crew.tell(.GameSaved(saved))
         }
         if around.control.is_stopping() || events.detach.is_set()? { course.requested_detach = true }
-        if course.requested_detach && course.stop.is_none() { course.note_stop(around, mut crew, mut known) }
+        if course.requested_detach && course.stop.is_none() { course.note_stop(around, session, mut crew, mut known) }
         if around.process.has_exited()? { return }
         let (now, has_let_go) = (std.sys.Clock.now(), around.has_let_go(events)?)
         let looks_at_files = now >= next_files || has_let_go || course.requested_detach
@@ -769,6 +769,7 @@ priv fn Course.follow(mut course: Course, around: Around, session: Session, even
         }
         if course.requested_detach {
             around.ask_to_leave(events)?
+            course.mark("told to leave", session)
             return
         }
         if has_let_go {
@@ -798,6 +799,7 @@ priv fn Course.follow(mut course: Course, around: Around, session: Session, even
         if looks_at_files && is_there(error_path) { course.requested_detach = true }
         if course.requested_detach {
             around.ask_to_leave(events)?
+            course.mark("told to leave", session)
             return
         }
     }
@@ -834,8 +836,9 @@ priv fn Course.look(mut course: Course, around: Around, mut crew: Crew, mut know
     crew.choose(around.control.take_requests())
 }
 /// Somebody wants the end: what is loaded at this moment is what they mean.
-priv fn Course.note_stop(mut course: Course, around: Around, mut crew: Crew, mut known: Known) needs { System, Owner } {
+priv fn Course.note_stop(mut course: Course, around: Around, session: Session, mut crew: Crew, mut known: Known) needs { System, Owner } {
     course.stop = .Some(StopMoment.of(around.control, course.places.session))
+    course.mark("heard", session)
     if around.control.is_stopping() && course.asks {
         course.was_read_at_stop = true
         if around.loaded() is .Some(now) {

@@ -995,7 +995,8 @@ priv layer CountingSyncs(count: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.
     ..
 }
 /// Writes all hours while somebody plays, and then the end while somebody waits. How often that one waits for the disk, and for how many compactions.
-priv fn syncs_of_the_end(path: str, folder: str, hours: u64, lent: Lent, count: Shared<Mutex<u64>>) -> (u64, u64) needs { publish.Outside } fails { Failed } {
+/// `commits`: what came is committed before the end, otherwise only laid down.
+priv fn syncs_of_the_end(path: str, folder: str, hours: u64, commits: bool, lent: Lent, count: Shared<Mutex<u64>>) -> (u64, u64) needs { publish.Outside } fails { Failed } {
     let writer = LiveWriter.open(Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: DAILY }, lent)?
     defer writer.close()
     let journal = record.journal.Journal.open(folder, 0, false)
@@ -1007,21 +1008,30 @@ priv fn syncs_of_the_end(path: str, folder: str, hours: u64, lent: Lent, count: 
     let before = Shared.with_mutex(count) { count => count }
     lent.pace.promote()
     let compacted = heard.compactions.len()
-    writer.work_ahead(orders, mut heard, lent)?
+    let (seen, length) = (read_at(path), size_at(path))
+    if commits { writer.work_ahead(orders, mut heard, lent)? } else { writer.lay_ahead(lent)? }
     let ahead = Shared.with_mutex(count) { count => count }
-    // Two for what came since the last commit, while the collector lets go.
-    if ahead - before > 2 { fail wrong("${ahead - before} syncs before the end") }
+    // For what came since the last commit, while the collector lets go: two when it is committed, none when it is laid down, and then whoever reads the file finds it as it was.
+    if ahead - before > (if commits { 2u64 } else { 0 }) { fail wrong("${ahead - before} syncs before the end") }
+    if !commits && (writer.hours == 0 || size_at(path) == length || read_at(path) != seen) { fail wrong("nothing was laid down, or it was committed") }
     orders.is_over = true
     orders.rhythm = AT_THE_END
     if writer.advance(mut journal, orders, mut heard, lent, { _ => false })? != .Finished { fail wrong("the end did not come") }
     (Shared.with_mutex(count) { count => count } - ahead, heard.compactions.len() - compacted)
 }
 
+priv fn size_at(path: str) -> Option<u64> needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(own) { .Some(own.len) } else { .None } }
+/// The newest revision of a recording and how many of its hours are right, as whoever opens it just then finds it.
+priv fn read_at(path: str) -> str needs { publish.Outside } {
+    let hours = (try publish.made.count_right_hours(path)).ok() ?? 0
+    match (try record.session.Newest.of(path)) { .Ok(own) => "${own.revision.number}: $hours", .Err(_) => "none" }
+}
+
 test "whoever ends a recording waits for one commit, however many hours lie loose" {
     let count: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
     defer Shared.release_mutex(move count)
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
-        for hours in [30u64, 100, 300] {
+        for (hours, commits) in [(30u64, true), (100, true), (300, true), (30, false), (100, false), (300, false)] {
             let folder = std.r#test.TempDir.with_prefix("ends")?
             defer std.r#test.TempDir.close_quiet(move folder)
             let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
@@ -1029,7 +1039,7 @@ test "whoever ends a recording waits for one commit, however many hours lie loos
             publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
             let (pace, installed) = (record.session.Pace.new(), publish.made.an_installation())
             defer pace.close()
-            let waits = provide { CountingSyncs(count) } { try syncs_of_the_end(path, journal, hours, Lent { pace, beside: .None, installed }, count) }
+            let waits = provide { CountingSyncs(count) } { try syncs_of_the_end(path, journal, hours, commits, Lent { pace, beside: .None, installed }, count) }
             // What the revision names, and then its footer.
             assert (match waits { .Ok(told) => "$told", .Err(why) => why.text() }) == "(2, 0)"
             assert publish.made.count_right_hours(path)? == hours

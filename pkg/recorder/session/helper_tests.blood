@@ -280,6 +280,75 @@ test "whoever watches a recording that is being written sees every hour, also on
     }
 }
 
+/// Beside a helper that has written 96 of 100 hours and laid down the others: the most that whoever reads the recording finds while the collector takes a second to leave, and the news.
+priv fn seen_while_it_leaves(inbox: Inbox, lines: std.sync.Channel<str>, end: FinishOrder) -> (u64, Vec<str>) needs { publish.Outside, std.tasks.Tasks, sys.process.Native, Files } {
+    let (most, told): (u64, Vec<str>) = (0, [])
+    let path: Option<str> = .None
+    let (is_asked, silent) = (false, 0u32)
+    while silent < 600 {
+        let got = lines.recv_timeout(100 * MILLISECOND)
+        let .Ok(line) = got else {
+            silent += 1
+            if is_asked { continue }
+            let written = if path is .Some(own) { (try publish.made.count_right_hours(own)).ok() ?? 0u64 } else { 0u64 }
+            if written == 96 {
+                is_asked = true
+                inbox.takes(.Rest)
+            }
+            continue
+        }
+        silent = 0
+        let said = game.text.trim(line).to_owned()
+        let .Some(news) = news_in(said) else { continue }
+        told.push(said)
+        match news {
+            .Failed(_) => break
+            .Finished(_) => break
+            .Undecided(_) => inbox.takes(.Decided)
+            .Recordings(paths) => if !paths.is_empty() { path = .Some(paths[0].text.clone()) }
+            .Rested(_) => {
+                for _ in 0..10u32 {
+                    std.sys.Clock.sleep(std.time.millis(100))
+                    if path is .Some(own) { most = std.num.max(most, (try publish.made.count_right_hours(own)).ok() ?? 0u64) }
+                }
+                inbox.takes(.Finish(end.clone()))
+            }
+            _ => ()
+        }
+    }
+    std.sync.Channel.close(inbox.lines)
+    inbox.came.release(1)
+    (most, told)
+}
+test "while the collector leaves nothing is committed, so that Stop waits for one commit, and that one has every hour" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.heap.Native, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("leaves")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().clone()
+        let places = a_playing_session(root)?
+        let gather = no_installation()
+        let write = WriteOrder {
+            root: root.clone(), session: places.session.clone(), recordings: places.recordings.clone(), settings: "$root/settings.json", installation: gather.installation.clone(), saves: .None
+            now: Looked { loaded: .None, saves_by_itself: true, wants_names: false, left: [], hours_shown: false }
+        }
+        let (inbox, lines) = (Inbox.new(), std.sync.Channel.unbounded<str>())
+        inbox.takes(.Gather(gather))
+        inbox.takes(.Write(write))
+        let end = an_end()
+        let (most, told) = scope {
+            let leaves = fork { seen_while_it_leaves(inbox, lines, end) }
+            provide { Overheard(lines) } { serve(inbox, { _ => () }) }
+            leaves.join_ok()
+        }
+        inbox.close()
+        lines.release()
+        let recordings: Vec<str> = []
+        for line in told { if news_in(line) is .Some(.Finished(ended)) { recordings = ended.recordings.clone() } }
+        let at_end = if recordings.len() == 1 { publish.made.count_right_hours(recordings[0])? } else { 0u64 }
+        assert "$most while it leaves, $at_end at the end" == "96 while it leaves, 100 at the end"
+    }
+}
+
 /// How a writer in the middle of a commit may work once this order has come, or the recorder is gone behind it, and whether the order still waits to be taken.
 priv fn heard_in_a_step(order: Order, is_last: bool) -> str needs { std.sys.Clock, sys.process.Native } {
     let inbox = Inbox.new()

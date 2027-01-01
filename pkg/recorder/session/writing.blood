@@ -200,7 +200,7 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
     lent.pace.mark("last hours")
     let waiting = hours_waiting(journal_hours(writing.places.session), lent.pace)
     if waiting > 0 { say("When the end was asked for $waiting hours waited in the journal.") }
-    // The recorder waits for the collector now, which takes a few tenths of a second. What it has written is taken over and committed meanwhile, so that the end finds little.
+    // The recorder waits for the collector now, which takes a few tenths of a second. What it has written is taken over and laid down meanwhile, so that the end finds little.
     if has_texts { close_all(std.mem.replace(mut held, Vec.new_linear<Taken>())) }
     lent.pace.mark("installation let go")
     writing.go_ahead(mut live, mut held, mut texts, identity, inbox, lent, exit)
@@ -212,13 +212,14 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move h
     say("Live writer: lifetime_cpu_s=${game.text.fixed(worked.to_f64() / 1e9, 3)}")
     texts
 }
-/// Takes hours over and commits them until the recorder has an order. Many may wait, and a session that was stopped at once gets its first hour only now.
+/// Takes hours over until the recorder has an order, and the journal's end as soon as the collector wrote it. Many may wait, and a session that was stopped at once gets its first hour only now.
+/// They are only laid down here: a commit waits twice for the disk, and the end, which commits, would come behind both. Until then the journal has them.
 priv fn Writing.go_ahead(writing: Writing, mut live: publish.session.Live, mut held: Vec<Taken>, mut texts: Option<content.texts.localisation.Localisation>, identity: Option<record.identity.Identity>, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) needs { Helping } {
     let saves = writing.saves()
     // The order may come at any moment.
     let lent = publish.live.Lent { renews: .Later, ..lent }
-    live.work_ahead(writing.places, saves, lent, { => !inbox.has_order() })
-    let stretch = COMMITS_AHEAD
+    live.lay_ahead(writing.places, lent, { => !inbox.has_order() })
+    let stretch = FIRST_AHEAD
     while !inbox.has_order() {
         let until = std.sys.Clock.now() + stretch
         let naming = publish.session.Naming { texts: lent_texts(texts), settings: writing.settings.clone(), exit }
@@ -231,8 +232,7 @@ priv fn Writing.go_ahead(writing: Writing, mut live: publish.session.Live, mut h
             }
         }
         if grew {
-            // A commit takes longer the more hours came since the last one, and the order may come at any moment.
-            live.work_ahead(writing.places, saves, lent, { => !inbox.has_order() })
+            live.lay_ahead(writing.places, lent, { => !inbox.has_order() })
             stretch = std.num.min(stretch * 2, MOST_AHEAD)
             continue
         }
@@ -247,7 +247,7 @@ priv fn Writing.go_ahead(writing: Writing, mut live: publish.session.Live, mut h
         inbox.await_order(REST_AWAITED)
     }
 }
-priv const COMMITS_AHEAD: u64 = 200 * MILLISECOND
+priv const FIRST_AHEAD: u64 = 200 * MILLISECOND
 priv const MOST_AHEAD: u64 = 800 * MILLISECOND
 /// Reads the texts and lets go of the installation. Without them countries are called by their tags.
 priv fn read_and_close(move held: Vec<Taken>, identity: Option<record.identity.Identity>, verdict: Verdict) -> Option<content.texts.localisation.Localisation> needs { Helping } {

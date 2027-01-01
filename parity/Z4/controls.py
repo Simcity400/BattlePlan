@@ -52,6 +52,11 @@ CONTROLS = {
         ("native/gate.c", "is_ready && in_vain >= TRIES", "0")]),
     "leaves-ended-threads": ("exit-inside", "no value is torn", "a thread that ends in the middle of a writer goes unnoticed", [
         ("native/threads.c", "    if (atomic_load(&t->inside)) core_stop(ESCAPED, \"a hooked call\", \"its thread ended in the middle of it\");\n", "")]),
+    "goes-before-it-is-done": ("leaves-behind", "the recorder goes on while a thread still keeps the DLL", "the recorder waits until the DLL is out of the game", [
+        ("native/dll.c", "    if (held[DONE]) SetEvent(held[DONE]);\n", ""),
+        ("native/dll.c", "    let_go(PROGRESS);\n", "    let_go(PROGRESS);\n    if (held[DONE]) SetEvent(held[DONE]);\n")]),
+    "stays-without-a-word": ("lingering", "done, but it stays", "what keeps the DLL in the game after the recording is over is told nobody", [
+        ("native/dll.c", "    if ((*stays && !had_to_stay) || (atomic_load(&core_stopped) && !had_stopped)) last_words(module);\n", "")]),
     "first-piece-only": ("straggler", "its half-done change was never read", "only the piece a function begins with is searched for a writer under way", [
         ("functions.blood", "if head & 0x20 == 0 { return at }", "if head & 0x20 == 0 || true { return at }")]),
     "skips-first-bytes": ("straggler", "its half-done change was never read", "a way back to the first byte of a further piece isn't seen", [

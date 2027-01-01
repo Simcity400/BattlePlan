@@ -41,10 +41,11 @@ fn is_collector_present(process: publish.games.Process, dll: str) -> bool needs 
     }
 }
 
-priv const UNLOAD_WAIT: u64 = 10 * SECOND
+/// The collector tells that the recording is over before it goes. Then it waits itself for calls of the game that are still in its code and for its own threads, five seconds for each of three, before it stays.
+priv const UNLOAD_WAIT: u64 = 25 * SECOND
 priv const UNLOAD_POLL: u64 = 100 * MILLISECOND
 
-/// Asks again and again until the collector is gone, ten seconds at most.
+/// Asks again and again until the collector is gone, `UNLOAD_WAIT` at most.
 fn wait_collector_absence(look: () -> CollectorPresence) -> CollectorPresence needs { std.sys.Clock } {
     let until = std.sys.Clock.now() + UNLOAD_WAIT
     let presence = CollectorPresence { process_exited: false, collector_loaded: .None }
@@ -189,7 +190,7 @@ priv fn note_unload(session: str, presence: CollectorPresence) -> bool needs { S
 pub struct Leaving { priv session: str, priv pid: u32, priv process_start: u64, priv process_exited: bool }
 fn Leaving.of(session: str, start: record.records.Session, process_exited: bool) -> Leaving { Leaving { session: session.clone(), pid: start.process_id, process_start: start.process_start_time, process_exited } }
 
-/// Waits until the collector is gone, ten seconds at most, notes that in the session, and removes the files of a session that was
+/// Waits until the collector is gone, `UNLOAD_WAIT` at most, notes that in the session, and removes the files of a session that was
 /// discarded. Fails when it stays: then the game has to be quit before it can be recorded again.
 pub fn Leaving.finish(leaving: Leaving) needs { System } fails { publish.Failed } { leaving.finish_with(leaving.observe())? }
 fn Leaving.observe(leaving: Leaving) -> CollectorPresence needs { System } { if leaving.process_exited { CollectorPresence.exited() } else { wait_collector_absence({ => leaving.look() }) } }
