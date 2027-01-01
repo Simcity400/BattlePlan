@@ -319,6 +319,7 @@ pub fn App.turns(mut a: App, around: Around, still: MapStill) -> Shown needs { D
         a.save_map_pipelines()
         from = marks.begin()
         around.inbox.order.lacks(a.lacks_something())
+        around.inbox.order.moves(a.is_hour_moving())
         around.inbox.order.puts_map_first(a.puts_map_first())
         around.inbox.order.awaits_map(a.waits_for_map())
         if shown.drew is .Sent { a.note_picture() }
