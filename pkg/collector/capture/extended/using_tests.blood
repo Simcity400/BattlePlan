@@ -30,7 +30,7 @@ fn compare_hour(mut reader: Reader, move head: collector.spool.Head, move read: 
 }
 
 /// `is_taken` is what `hand_over` answered. The core's `forget`, for another world, does the last line with true.
-fn end_hour(mut reader: Reader, is_taken: bool) needs { collector.memory.Keeping, collector.raw.Comparing, std.sys.Clock } {
+fn end_hour(mut reader: Reader, is_taken: bool) needs { collector.memory.Keeping, collector.raw.Comparing, collector.slots.Native, std.sys.Clock } {
     if is_taken {
         reader.parts.settled()
         return
