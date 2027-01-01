@@ -446,13 +446,14 @@ priv fn MapJob.level(job: MapJob, files: MapFiles) -> Option<sys.process.Standin
     if job.is_for_hand() { return .Some(own) }
     if job.what is .NextHour(next) { .Some(if next[0].is_awaited(files.source) { own } else { own.lowered() }) } else { .None }
 }
-/// The counter already names the units. Selection only needs rows for sounds and the card
-/// looks up its members by key. Neither has to build the entire hour from nothing: that costs forty times what the next one costs out of this one.
-priv fn JobWhat.is_counter(what: JobWhat) -> bool {
+/// Whether it reads a few rows or small tables. Then nobody builds the entire hour from nothing for it: that takes 400 to 700 million cycles, a click 4, the window of a state some 50, and the next hour out of this one 15.
+/// What nobody waits for (`Ahead`) doesn't either: building can't be broken off, and a click would stand behind it. At rest the hour is unpacked besides, table by table (`StateShelf.unpack`).
+priv fn JobWhat.reads_little(what: JobWhat) -> bool {
     match what {
-        .Click { ask, .. } => ask.what is .Counter(_)
+        .Click { .. } | .Behind { .. } | .Ahead { .. } => true
+        .Window { ask, .. } => ask.selection is .State(_)
         .Card { ask, .. } => match ask {
-            .Of(own) => (own is .Land(_) | .Force(_) | .Port(_)) && own.has_own_rows()
+            .Of(own) => own.has_own_rows()
             .Division { .. } => true
             _ => false
         }
@@ -463,7 +464,7 @@ priv fn JobWhat.is_counter(what: JobWhat) -> bool {
 priv fn MapJob.look_and_work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
     let .Some(at) = job.what.hour() else { return (move job).work(mut bench, given, files) }
     let is_near = given.state is .Some(shelf) && shelf.is_near(files.source.on, at, PLAYED_FROM_STATE.to_i64())
-    let (ticket, makes) = (job.ticket, job.stands && (is_near || !job.what.is_counter()))
+    let (ticket, makes) = (job.ticket, job.stands && (is_near || !job.what.reads_little()))
     let own: Vec<MapJob> = [move job]
     let made = Vec.new_linear<MapDone>()
     given.look(files.source.on, at, makes) { kept => if (try own.pop()) is .Ok(one) { made.push_linear((move one).work(mut bench, given, MapFiles { kept, ..files })) } }

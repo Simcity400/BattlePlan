@@ -78,10 +78,13 @@ fn StillStamp.of(world: map.world.World, has_scripts: bool) -> StillStamp {
     // A second map can bring flags alone. Their pages change independently of the sprite sheets.
     StillStamp { art: sprites.art.version, flags: [sprites.small_flags.version, sprites.medium_flags.version, sprites.large_flags.version], arrived: sprites.arrived, ..stamp }
 }
+/// `StillStamp.parts` of what was written from parts that were all there: whatever else the map gets is none of its business.
+priv const ALL_PARTS: u64 = std.u64.MAX
 /// Whether more was there at the other one.
 fn StillStamp.is_behind(own: StillStamp, other: StillStamp) -> bool {
     if !own.has_scripts && other.has_scripts || !own.is_vouched && other.is_vouched { return true }
-    if own.parts != other.parts { return own.parts < other.parts }
+    if own.parts < other.parts { return true }
+    if own.parts != other.parts && own.parts != ALL_PARTS { return false }
     if own.art < other.art || own.arrived < other.arrived { return true }
     for at in 0..own.flags.len() { if own.flags[at] < other.flags[at] { return true } }
     false
@@ -410,6 +413,8 @@ fn state_month(hour: i32) -> record.hour.Held {
 pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result<map.cards.CardScripts, view str>, ask: WindowAsk) -> WindowHour needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let at = given.moment.at
     let made = WindowHour { ask: ask.clone(), at, held: record.hour.Held.at(at.hour), read: .Close, viewer: given.viewer.ours, still: StillStamp.of(given.world, scripts is .Ok(_)) }
+    // What the window of a state is written from, besides the pictures. The rules of straits come with those of units.
+    let has_parts = given.world.parts.awaits([.Regions, .Cards, .UnitRules]).is_empty()
     if ask.strict && given.viewer.resolution is .Absent(country) {
         made.read = .Refused("$country is not in the recording at hour ${at.hour}, so the game shows it no battle window")
         return made
@@ -510,8 +515,17 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     room.speech = speech
     made.is_lacking = room.lacks.load(.Relaxed) != 0
     made.is_full = is_full(made.is_lacking, given.world, given.coming is .Some(_))
+    if ask.selection is .State(_) && has_parts { made.still.parts = ALL_PARTS }
     room.note_parts(mut made, given.world)
+    if given.coming is .None && !ask.is_unseen { made.want_flags(given.world) }
     made
+}
+/// The window of a state shows the flags of its owner and of who claims it in the large size, which nobody has read before it. Asked for with its other pictures they need no round of their own.
+priv fn WindowHour.want_flags(mut made: WindowHour, world: map.world.World) {
+    let .Ok(sprites) = try world.sprites() else { return }
+    if !(made.ask.selection is .State(_)) { return }
+    if made.read is .Show { bindings, .. } { for key in bindings.view().flag_keys(made.ask.selection) { sprites.large_flags.want([key.clone()]) } }
+    if sprites.large_flags.is_asked() && made.parts.is_empty() { made.parts = [map.gui.sprites.Wanted.nothing()] }
 }
 /// Everything that its windows were found to lack has been read. What no file gives never comes, and is not to be read again with each hour.
 pub fn WindowRoom.has_brought(mut room: WindowRoom) { for name in std.mem.replace(mut room.partial, []) { let _ = room.whole.insert(name.clone()) } }

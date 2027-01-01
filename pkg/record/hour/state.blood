@@ -383,13 +383,16 @@ pub fn StateShelf.has_any(shelf: StateShelf, on: record.file.Recording) -> bool 
     shelf.lay_back(move held)
     is_made
 }
-/// Whether nearly all of the state lies there from hours at most so far away, in the same run: then that of this hour is it with what changed in between. Not whether it is whole, for the map lays what it has read for a new hour into the one before (`lay`).
+/// Whether nearly all of the state lies there from hours at most so far away, in the same run: then that of this hour is it with what changed in between. Each table is asked for its own hour: behind a jump the map lays what it has read for the new one into the state of the one before (`lay`), and most of it is still of that.
 pub fn StateShelf.is_near(shelf: StateShelf, on: record.file.Recording, at: record.file.RunHour, hours: i64) -> bool {
     let held = shelf.take()
     let is_there = !held.now.is_empty() && held.now[0].with { kept =>
-        if kept.state.is_empty() || kept.state[0].digest != on.container.digest || kept.state[0].at.run != at.run || (kept.state[0].at.hour.to_i64() - at.hour.to_i64()).abs() > hours { return false }
+        if kept.state.is_empty() || kept.state[0].digest != on.container.digest || kept.state[0].at.run != at.run { return false }
         let lacking: u64 = 0
-        for table in 0..shelf.wishes.len() { if !kept.state[0].planes[table].is_of(shelf.wishes[table], at.run) { lacking += 1 } }
+        for table in 0..shelf.wishes.len() {
+            let own: view Planes = kept.state[0].planes[table]
+            if !own.is_of(shelf.wishes[table], at.run) || !own.held.holds(at.hour) && (own.at.hour.to_i64() - at.hour.to_i64()).abs() > hours { lacking += 1 }
+        }
         lacking * LACKS_ONE_IN < shelf.wishes.len()
     }
     let is_made = held.making.any({ one => one.of == StateOf { digest: on.container.digest, at } })
