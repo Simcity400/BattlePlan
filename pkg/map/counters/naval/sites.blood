@@ -232,6 +232,7 @@ priv fn AirSites.count(mut out: AirSites, hour: map.hour.Hour, bases: map.hour.T
     if registrations is .Some(table) { out.room.read_registrations(hour, bases, wings, table, ours)? } else {
         out.room.registered_of = .None
         out.room.registered_at = .None
+        out.room.moved.clear()
         out.room.listed.clear()
         empty(mut out.room.steady, bases.count, 0u8)
     }
