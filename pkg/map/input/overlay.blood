@@ -256,8 +256,16 @@ fn Overlay.open_window(mut own: Overlay, selection: map.reads.combat.Selection, 
     let keep_find = !own.stack.compact && selection is .State(_) && own.stack.top() == .Some(.Find)
     own.windows[slot].open(selection, point)
     own.settle()
-    own.stack.raise(window_pane(slot))
+    own.raise_window(slot)
     if keep_find { own.stack.raise(.Find) }
+}
+/// The land battle stays in front when a region opens or the player presses
+/// the visible part of the air window. In a compact map either may cover the other.
+fn Overlay.raise_window(mut own: Overlay, slot: u64) {
+    own.stack.raise(window_pane(slot))
+    if slot == AIR_WINDOW && !own.stack.compact && own.windows[MAIN_WINDOW].shown_selection() is .Some(.Land(_)) {
+        own.stack.raise(.Window)
+    }
 }
 /// From the bottom up, with closed windows that are still leaving behind the open ones.
 fn Overlay.window_order(own: Overlay) -> [u64; 2] {

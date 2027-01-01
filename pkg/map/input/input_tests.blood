@@ -2998,6 +2998,21 @@ test "the air window and a state or battle stay up together and close separately
         }
     }
 }
+test "opening or pressing an air region keeps the land battle in front at game size" {
+    provide { wgpu.Calls, wgpu.Memory } {
+        let live = without_card()
+        live.open_window(.Land(4))
+        live.open_window(.AirRegion(3))
+        let opened = live.over[0].window_order()
+        live.over[0].raise_window(AIR_WINDOW)
+        let pressed = live.over[0].stack.top()
+        live.over[0].stack.compact = true
+        live.over[0].raise_window(AIR_WINDOW)
+        let compact = live.over[0].window_order()
+        close_test_map(move live)
+        assert opened == [AIR_WINDOW, MAIN_WINDOW] && pressed == .Some(.Window) && compact == [MAIN_WINDOW, AIR_WINDOW]
+    }
+}
 test "a changed map has the windows that stand open when it takes the place of the shown one, and where they stand" {
     provide { wgpu.Calls, wgpu.Memory } {
         let (shown, live) = (without_card(), without_card())

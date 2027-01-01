@@ -112,7 +112,7 @@ fn LiveMap.raise_panes(mut own: LiveMap, art: map.gui.sprites.WindowArt, under: 
     for order in 0..own.ear.changes.len() {
         let change = own.ear.changes[order]
         if change.button != .Some(.Primary) || !change.is_down { continue }
-        if under[order].holder is .Some(.Window(slot)) { own.over[0].stack.raise(window_pane(slot)) }
+        if under[order].holder is .Some(.Window(slot)) { own.over[0].raise_window(slot) }
         if under[order].holder != .Some(.Controls) { continue }
         let pane: Option<map.windows.land_combat.host.Pane> = .None
         if own.over[0].controls.at(art.art, own.to_interface(change.at)) is .Some(place) { pane = own.over[0].controls.placed()[place].control.pane() }
