@@ -681,11 +681,14 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
     }
 }
 
-/// `settle`: goes on until nothing is missing, with every job done here. Outside of a film it draws as behind a jump: a view that stands may leave layers for the pictures after this one.
+/// How `settle` draws. Outside of a film as behind a jump: a view that stands may leave layers for the pictures after this one. And at its own hour, wherever the clock or a hand has gone since: a map that is made ready beside the shown one
+/// needn't have that other hour, and would ask for it again and again.
+fn settled_at(now: MapNow) -> MapNow { if now.at is .Film(_) { now } else { MapNow { is_scrubbing: true, hand: .None, ..now } } }
+/// `settle`: goes on until nothing is missing, with every job done here.
 fn LiveMap.settle_here(mut own: LiveMap, mut parts: map.world.Parts, files: MapFiles, now: MapNow, wants: MapWants, mut bench: MapBench, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Vec<str> needs { MapTurning, MapWorking } fails { wgpu.CardFault } {
     // Portraits that could not be put in once are not asked for again and again.
     let is_broken = false
-    let at_rest = if now.at is .Film(_) { now } else { MapNow { is_scrubbing: true, ..now } }
+    let at_rest = settled_at(now)
     loop {
         let _ = own.go(files.map(parts), files.source, at_rest, wants, mut card, mut ring)?
         own.draw(files.map(parts), files.source, card, mut ring)?
