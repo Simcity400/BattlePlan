@@ -24,8 +24,8 @@ struct PiecesHeld {
     /// What is known of each thing that others are made of, by its name: once for each way in which it was read.
     known: Map<str, Vec<PieceKnown>> = Map.new()
     waiting: Vec<Waiting> = []
-    /// One, once a recording's mount had to know it.
-    installed: Vec<InstalledWords> = []
+    /// The keywords of the installed game's program, by their digest, and those that only it or only the recording has. One, once a recording's mount had to know it.
+    installed: Vec<([u8; 32], Vec<str>)> = []
     /// The thread that looks for them, or has.
     searcher: Option<u64> = .None
     /// These words are looked for when all is read (`Mount.keep_later`), and what was made until then, in the order in which it was.
@@ -41,12 +41,10 @@ struct PiecesHeld {
     live_stamps: Map<(u64, u64), Option<FileStamp>> = Map.new()
     folder_same: Map<(u64, u64), bool> = Map.new()
 }
-/// The layers that a reader saw, and how. With visual mods over a recording the map reads the models twice, and each is another piece under the same name.
-@derive(Copy, Eq, Ord)
-struct SeenSo { sees: Sees, draws: bool, strict: bool }
-priv fn Layers.seen_so(layers: Layers) -> SeenSo { SeenSo { sees: layers.sees, draws: layers.draws(), strict: layers.strict } }
+/// Which layers a reader sees, whether he only draws by them and whether he is strict. With visual mods over a recording the map reads the models twice, and each is another piece under the same name.
+priv fn Layers.seen_so(layers: Layers) -> (Sees, bool, bool) { (layers.sees, layers.draws(), layers.strict) }
 /// `rests`: what was asked for it, and for those that it is made of itself. `holds`: a digest of what it holds, if it is kept, as its file says it or as it was made (`Mount.ground`). `is_own`: this mount gave the answers itself, and not the one before it.
-struct PieceKnown { by: SeenSo, rests: Vec<Answered>, holds: Option<[u8; 32]>, is_own: bool }
+struct PieceKnown { by: (Sees, bool, bool), rests: Vec<Answered>, holds: Option<[u8; 32]>, is_own: bool }
 /// A file that is to be written, without its head, with all answers that it rests on, also those behind what it is made of; and the new parts that
 /// belong behind it (see `shelf`). A file with parts is written if one of these may be.
 struct Waiting { path: str, key: [u8; 32], file: content.kept.Packed, rests: Vec<Answered>, leaves: Vec<WaitingLeaf> }
