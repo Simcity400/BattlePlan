@@ -188,7 +188,7 @@ pub fn read_again(on: record.file.Recording, kept: Kept, wishes: [Wish], at: rec
     let unpacker = on.container.unpacker()
     for i in 0..wishes.len() {
         let is_same = planes[i].is_of(wishes[i], at.run)
-        if is_same && planes[i].held.holds(at.hour) && (ahead == 0 || planes[i].held.until > at.hour.saturating_add(ahead)) {
+        if is_same && planes[i].held.holds(at.hour) {
             planes[i].at = at
             continue
         }
@@ -219,10 +219,10 @@ fn Planes.is_of(planes: Planes, wish: Wish, run: u32) -> bool {
     }
 }
 
-/// Leaves out what the planes from before still hold at the planned hour.
+/// Leaves out what the planes from before still tell of the planned hour, be it that they know what came.
 priv fn Plan.leave(mut planned: Plan, before: Planes) {
     if !before.standing.has_values() || planned.marks_reads != before.read.is_some() { return }
-    for source in 0..planned.sources.len() { if before.column_of(source).stays(planned.at.hour) && before.column_of(source).answers(std.num.max(planned.looks_to, planned.at.hour)) { planned.sources[source] = .Same } }
+    for source in 0..planned.sources.len() { if before.column_of(source).answers(planned.at.hour) { planned.sources[source] = .Same } }
 }
 
 /// The plane that a source of the plan became: the rows that are there, the ones that were read, then the columns.
@@ -230,8 +230,6 @@ fn Planes.column_of(planes: Planes, source: u64) -> view record.file.Plane from 
     if source == 0 { return planes.alive }
     if planes.read is .Some(marks) { if source == 1 { marks } else { planes.columns[source - 2] } } else { planes.columns[source - 1] }
 }
-
-priv fn record.file.Plane.stays(plane: record.file.Plane, hour: i32) -> bool { plane.since <= hour && hour < plane.until }
 
 /// The values of each wish at each hour: first all wishes at the first hour, then all at the next. A table that cannot be read
 /// refuses only itself, in its `standing`. A log has no such values: `log_at` reads its rows.
@@ -579,7 +577,12 @@ fn assemble(planned: Plan, wish: Wish, mut read: Vec<Result<record.file.Plane, r
     for source in planned.sources { if source is .Epoch(_) { next += 1 } }
     for source in 0..planned.sources.len() {
         if planned.sources[source] is .Same {
-            planes.put(source, planned.marks_reads, old.take_column(source, planned.marks_reads))
+            let column = old.take_column(source, planned.marks_reads)
+            if (try column.go_on(planned.at.hour)) is .Err(refused) {
+                planes.refuse(Damage { epoch: .None, why: .Some(refused) })
+                return planes
+            }
+            planes.put(source, planned.marks_reads, move column)
             continue
         }
         let made: Result<record.file.Plane, record.file.Refused> = if planned.sources[source] is .Epoch(_) {

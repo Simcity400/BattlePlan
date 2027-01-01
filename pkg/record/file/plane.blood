@@ -84,6 +84,19 @@ pub fn Plane.gone_on(plane: Plane, hour: i32) -> Plane fails { Refused } {
     }
     out
 }
+/// Becomes the plane of such an hour, and still knows what comes behind that.
+fn Plane.go_on(mut plane: Plane, hour: i32) fails { Refused } {
+    if hour < plane.until { return }
+    let next = plane.gone_on(hour)?
+    let done = plane.coming_hours.find_index({ own => own > hour }) ?? plane.coming_hours.len()
+    next.coming_hours = plane.coming_hours[done..].to_vec()
+    next.coming_rows = plane.coming_rows[done..].to_vec()
+    next.coming_states = plane.coming_states[done..].to_vec()
+    next.coming_numbers = plane.coming_numbers[done..].to_vec()
+    next.coming_texts = std.mem.replace(mut plane.coming_texts, [])
+    next.known = plane.known
+    plane = next
+}
 /// The bytes that what comes takes.
 pub fn Plane.coming_bytes(plane: Plane) -> u64 { plane.coming_hours.len() * 17 + plane.coming_texts.len() }
 /// Takes in what a reader heard who looked ahead. All of it, or none where something may be missing. `ends`: the first hour of which the epoch, or the part behind those that were read, says something else.
