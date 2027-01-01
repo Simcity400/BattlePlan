@@ -459,3 +459,10 @@ pkg/app/turn/live.blood App.choose_hour: the hour before stays until the next on
 pkg/app/turn/showing.blood App.begin_map: the standing of each layer of the map
 pkg/app/turn/telling.blood Untold.told: past.tell writes nothing then, and the recording is told another time
 pkg/app/turn/work.blood Beside.tell_pasts told_until_game: the same as in Untold.told, which they wait for
+
+# The one state of a campaign that goes from hour to hour.
+pkg/record/held/steps.blood step_jobs steps_in: a result for each epoch, with its refusal
+pkg/record/world/world.blood World.go_to World.open_epochs: World.refused of the column, which is asked again at the next step
+pkg/record/world/world.blood World.look_at_tables WorldTable.read_keys: World.keys fails with it
+pkg/map/hour/world_hour.blood HourColumns.take_world: a table with a column that the state can't tell is left to read_states, and its standing says why
+pkg/map/hour/read_columns.blood HourColumns.by_world: the same
