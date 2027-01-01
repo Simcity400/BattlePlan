@@ -1022,6 +1022,14 @@ test "neither does the cover go nor a picture pass for whole before the view has
         live.is_shown_whole = false
         live.view_[0].passes.steps.push(.Sprawl)
         assert live.has_all(parts.bare(), first) && live.is_shown_whole
+        // A map that comes where none was fades in. One that takes the place of another doesn't, also when the pictures behind its first one are asked to.
+        for (first_one, fades) in [(0.0f32, false), (0.2f32, true)] {
+            live.reveal = first_one
+            live.is_shown_whole = false
+            assert live.has_all(parts.bare(), first) && live.is_shown_whole
+            live.reveal = 0.2f32
+            assert live.is_fading_in() == fades
+        }
         // Another quality is wanted, whose passes and targets are still to come; then nobody sees the map.
         live.wanted_shape = .Some(map.view.ViewShape { quality: map.ground.Quality { samples: 1, ..FINE }, ..SHAPE })
         assert !live.has_all(parts.bare(), [])
