@@ -423,3 +423,26 @@ test "the designer's comparison button opens the tray and the foreign filter can
         }
     }
 }
+
+test "a list of ship names shows its first names, those afloat in grey, and says when a ship in production may have one" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("DIVISION_NAMES_GROUP_LIST_HEADER", "Examples")
+        ("DIVISION_NAMES_GROUP_LIST_ENTRY", "\n  $$NAME$$")
+        ("DIVISION_NAMES_GROUP_LIST_ENTRY_FALLBACK", "\nFallback: $$NAME$$")
+    ])?
+    let read = content.parser.parse("Birds = { type = ship prefix = \"HMS \" link_numbering_with = { Fish } unique = { \"Heron\" \"Swan\" \"Wren\" } } Men = { unique = { \"One\" } }")?
+    let names = content.texts.division_names.Database.new()
+    for item in read.items { if item.value.items() is .Some(fields) { assert names.add_list(item.key_str()?, fields).is_empty() } }
+    let .Some(fields) = read.items[0].value.items() else { assert false }
+    let birds = ShipGroup.read("Birds", "BIRDS", fields)
+    assert birds.linked == ["fish"]
+    let claims = NameClaims {}
+    claims.take(b"FISH", 1, false)
+    claims.in_yard(b"Whales")
+    let card = example_names(texts, names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims.clone()))
+    assert card.title == "Examples\n  HMS Heron\n  \u{11}gHMS Swan\u{11}!" && card.missing.is_empty()
+    claims.in_yard(b"fish")
+    assert example_names(texts, names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims)).missing.len() == 1
+    let refused = example_names(texts, names, .Ship, "Men", [], .Ok(2), .Ok(NameClaims {}))
+    assert refused.title.is_empty() && refused.missing.len() == 1
+}

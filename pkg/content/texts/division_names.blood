@@ -32,7 +32,8 @@ pub enum Unresolved {
     NoGroup
     EmptyKey
     GroupAbsent
-    NotArmy(Table)
+    /// The kind it has, and the kind that was asked for.
+    OtherTable(Table, Table)
     GroupRefused
     RailwayGunNamesUnavailable(Vec<u8>)
     UnassignedOrder
@@ -59,7 +60,7 @@ pub fn Unresolved.why(unresolved: Unresolved) -> str {
         .NoGroup => "it has neither a name group nor a stored name, so the game builds a legacy name from the template, which is not reproduced"
         .EmptyKey => "its recorded name group key is empty, which a null name group and the group a name file declares with an empty name both give"
         .GroupAbsent => "no name file that was read declares its recorded name group"
-        .NotArmy(table) => "its name group is first declared with type ${table.keyword()}, so it is not in the army table a division's group comes from"
+        .OtherTable(has, wanted) => "its name group is first declared with type ${has.keyword()}, so it is not in the ${wanted.keyword()} table a ${if wanted == .Army { "division" } else { wanted.keyword() }}'s group comes from"
         .GroupRefused => "a name file that declares or could declare its name group was refused"
         .RailwayGunNamesUnavailable(key) => "Name group ${content.escape_ascii(key)}: railway_gun name groups are unsupported"
         .UnassignedOrder => "its ordered name is not yet assigned (order 0 asks the simulation's allocator)"
@@ -73,10 +74,10 @@ pub fn Database.new() -> Database { Database { groups: std.BTreeMap.new(), refus
 priv fn Group.new(table: Table) -> Group { Group { table, ordered: std.BTreeMap.new(), unordered: [], fallback: .None, prefix: .None } }
 
 /// The name of a division with this number in its group.
-pub fn Database.resolve(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { database.resolve_in(group_key, order, ordered, true)? }
+pub fn Database.resolve(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { database.resolve_in(group_key, order, ordered, .Some(.Army))? }
 /// As `resolve`, for a group of any kind.
-pub fn Database.resolve_any(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { database.resolve_in(group_key, order, ordered, false)? }
-priv fn Database.group_for(database: Database, group_key: [u8], army: bool) -> view Group from { database } fails { Unresolved } {
+pub fn Database.resolve_any(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { database.resolve_in(group_key, order, ordered, .None)? }
+priv fn Database.group_for(database: Database, group_key: [u8], wanted: Option<Table>) -> view Group from { database } fails { Unresolved } {
     let key = content.parser.lower(group_key)
     if key.is_empty() {
         if database.refused.contains(key) || database.groups.contains(key) || database.railway_only.contains(key) { fail .EmptyKey }
@@ -86,11 +87,11 @@ priv fn Database.group_for(database: Database, group_key: [u8], army: bool) -> v
     if database.refused.contains(key) { fail .GroupRefused }
     if database.railway_only.contains(key) { fail Unresolved.RailwayGunNamesUnavailable(group_key.to_vec()) }
     let .Some(group) = database.groups.get_view(key) else { fail .GroupAbsent }
-    if army && group.table != .Army { fail Unresolved.NotArmy(group.table) }
+    if wanted is .Some(table) && group.table != table { fail Unresolved.OtherTable(group.table, table) }
     group
 }
-priv fn Database.resolve_in(database: Database, group_key: [u8], order: i32, ordered: bool, army: bool) -> str fails { Unresolved } {
-    let group = database.group_for(group_key, army)?
+priv fn Database.resolve_in(database: Database, group_key: [u8], order: i32, ordered: bool, wanted: Option<Table>) -> str fails { Unresolved } {
+    let group = database.group_for(group_key, wanted)?
     if ordered && order == 0 { fail .UnassignedOrder }
     let name: Vec<u8> = []
     if ordered && group.ordered.get_view(order) is .Some(own) {
@@ -122,8 +123,8 @@ pub struct Examples {
     pub unordered: Vec<str>
     pub fallback: str
 }
-pub fn Database.examples(database: Database, group_key: str, limit: u64) -> Examples fails { Unresolved } {
-    let group = database.group_for(std.bytes.of_str(group_key), true)?
+pub fn Database.examples(database: Database, group_key: str, table: Table, limit: u64) -> Examples fails { Unresolved } {
+    let group = database.group_for(std.bytes.of_str(group_key), .Some(table))?
     let ordered: Vec<(i32, str)> = []
     for at in 0..std.num.min(limit, group.numbers.len()) {
         let order = group.numbers[at]

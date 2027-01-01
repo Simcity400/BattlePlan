@@ -1,0 +1,98 @@
+/// The card of a list of names, for divisions and for ships: its first names, and in grey those that the country has given already.
+namespace map.windows.equipment
+
+/// The names that a country has given: the list in small letters and the number in it.
+pub struct NameClaims {
+    priv ordered: std.BTreeSet<(str, i32)> = std.BTreeSet.new()
+    priv unordered: std.BTreeSet<(str, i32)> = std.BTreeSet.new()
+    priv uncertain: std.BTreeSet<(str, i32, bool)> = std.BTreeSet.new()
+    /// Lists from which ships in production have names that the recording lacks.
+    priv in_production: std.BTreeSet<str> = std.BTreeSet.new()
+}
+pub fn NameClaims.take(mut claims: NameClaims, key: [u8], order: i32, ordered: bool, hidden: bool = false) {
+    if key.is_empty() { return }
+    let group = std.text.ascii_lower_str(std.text.from_utf8_lossy(key))
+    if hidden { let _ = claims.uncertain.insert((group, order, ordered)) }
+    else if ordered { let _ = claims.ordered.insert((group, order)) }
+    else { let _ = claims.unordered.insert((group, order)) }
+}
+/// A ship in production has a name from this list already, and nobody recorded which.
+fn NameClaims.in_yard(mut claims: NameClaims, key: [u8]) { let _ = claims.in_production.insert(std.text.ascii_lower_str(std.text.from_utf8_lossy(key))) }
+/// Why nobody knows whether this name is free. None: it is known.
+priv fn NameClaims.doubt(claims: NameClaims, groups: [str], number: i32, ordered: bool) -> Option<str> {
+    if std.slice.any(groups, { key => claims.uncertain.contains((key.clone(), number, ordered)) }) { return .Some("The recording lacks the original name length of a division using this list.") }
+    if std.slice.any(groups, { key => claims.in_production.contains(key) }) { return .Some("The recording lacks the names of ships in production that use this list.") }
+    .None
+}
+priv fn NameClaims.write(claims: NameClaims, mut hover: map.windows.host.Hover, texts: content.texts.localisation.Localisation, name: str, groups: [str], number: i32, ordered: bool) {
+    let used: view std.BTreeSet<(str, i32)> = if ordered { claims.ordered } else { claims.unordered }
+    let taken = std.slice.any(groups, { key => used.contains((key.clone(), number)) })
+    if !taken && hover.missing.is_empty() && claims.doubt(groups, number, ordered) is .Some(why) { hover.missing.push(why) }
+    hover.title.push(said(texts, "DIVISION_NAMES_GROUP_LIST_ENTRY", [("NAME", .Text(if taken { coloured("g", name) } else { name.clone() }))]))
+}
+
+/// How many names of each kind the card shows at most.
+pub fn example_limit(defines: Result<view content.defines_values.Defines, view str>) -> Result<u64, str> {
+    let values: view content.defines_values.Defines = match defines { .Ok(own) => own, .Err(why) => return .Err(why.to_owned()) }
+    let count = values.int32("NGraphics", "DIVISION_NAMES_GROUP_MAX_TOOLTIP_ENTRIES") catch { content.Failure { why, .. } => return .Err(why) }
+    .Ok(std.num.max(count, 0).to_u64())
+}
+
+/// `linked`: the lists that share their numbers with this one, in small letters.
+pub fn example_names(texts: content.texts.localisation.Localisation, database: content.texts.division_names.Database, table: content.texts.division_names.Table, key: str, linked: [str], limit: Result<u64, str>, taken: Result<NameClaims, str>) -> map.windows.host.Hover {
+    let count = match limit { .Ok(value) => value, .Err(why) => return map.windows.host.Hover { missing: [why.clone()] } }
+    let names = database.examples(key, table, count) catch { why => return map.windows.host.Hover { missing: ["Name group $key: ${why.why()}"] } }
+    let groups = linked.to_vec()
+    groups.push(std.text.ascii_lower_str(key))
+    let hover = map.windows.host.Hover { title: said(texts, "DIVISION_NAMES_GROUP_LIST_HEADER", []) }
+    let empty = NameClaims {}
+    let claims: view NameClaims = match taken {
+        .Ok(own) => own
+        .Err(why) => { hover.missing.push(why.clone()); empty }
+    }
+    // Both loops stop before the index that would emit an ellipsis.
+    for (order, name) in names.ordered { claims.write(mut hover, texts, name, groups, order, true) }
+    for at in 0..names.unordered.len() { claims.write(mut hover, texts, names.unordered[at], groups, at.to_i32(), false) }
+    if !names.fallback.is_empty() { hover.title.push(said(texts, "DIVISION_NAMES_GROUP_LIST_ENTRY_FALLBACK", [("NAME", .Text(names.fallback.clone()))])) }
+    hover
+}
+
+/// The names that the country's ships have from lists. One that a player typed leaves its number free.
+fn Site.ship_names_in_use(site: Site) -> NameClaims fails { content.Refused } {
+    let frame = site.given.frame
+    let numbers = links_of(frame, site.hour.design.creator_link)?
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = all_rows(frame)?
+    let own: std.BTreeSet<u64> = std.BTreeSet.new()
+    for force in forces { if numbers.contains(force.roster_owner) { let _ = own.insert(force.id) } }
+    let groups = ShipGroups { known: Map.new() }
+    let claims = NameClaims {}
+    let ships: Vec<record.tables.domains.naval.ShipRow> = all_rows(frame)?
+    for ship in ships {
+        if !own.contains(ship.task_force) { continue }
+        let .Value(.Some(naming)) = ship.naming else { fail refused("The recording lacks what ship ${ship.id} is named after.") }
+        if naming.kind != 1 || !naming.override_name.is_empty() { continue }
+        let variant = naming.equipment ?? model_of(frame, ship.id)?
+        if groups.of(frame, variant)? is .Some(key) { claims.take(key, naming.order, naming.ordered != 0) }
+    }
+    let lines: Vec<record.tables.domains.economy.ProductionLineRow> = all_rows(frame)?
+    for line in lines {
+        if !numbers.contains(line.country) { continue }
+        if groups.of(frame, line.variant)? is .Some(key) { claims.in_yard(key) }
+    }
+    claims
+}
+priv fn model_of(frame: record.derive.Frame, ship: u64) -> u64 fails { content.Refused } {
+    let found: Option<record.tables.domains.presentation.ShipModelRow> = witnessed(frame, ship)?
+    let .Some(model) = found else { fail refused("The recording lacks the design of ship $ship.") }
+    model.variant
+}
+/// The list of each design that was asked for.
+priv struct ShipGroups { known: Map<u64, Option<Vec<u8>>> }
+priv fn ShipGroups.of(mut groups: ShipGroups, frame: record.derive.Frame, variant: u64) -> Option<Vec<u8>> fails { content.Refused } {
+    if groups.known.get_cloned(variant) is .Some(known) { return known }
+    let found: Option<record.tables.domains.economy.VariantDefinitionRow> = witnessed(frame, variant)?
+    let .Some(row) = found else { fail refused("The recording lacks design $variant.") }
+    let .Value(design) = row.design else { fail refused("The recording lacks the name list of design $variant.") }
+    groups.known.insert(variant, design.division_names_group.clone())
+    design.division_names_group.clone()
+}

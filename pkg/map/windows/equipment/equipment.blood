@@ -35,11 +35,11 @@ pub fn reads_of(view_: map.windows.host.WindowView) -> Vec<record.derive.Reads> 
 }
 /// Whether the view also needs role definitions and the tables for naming ideas.
 pub fn asks_scripts(view_: map.windows.host.WindowView) -> bool fails { map.windows.host.Unshown } { hour_needs(view_)?.0 }
-/// The three decisions belong in the hour cache key. The last one: whether Save asks if the original is in use.
+/// The three decisions belong in the hour cache key. The last one: whether Save asks if the original is in use, or the lists of names which of them the ships have.
 pub fn hour_needs(view_: map.windows.host.WindowView) -> (bool, bool, bool) fails { map.windows.host.Unshown } {
     let edit = Edit.read(view_.sub_view)?
     let saved = Edit.read(view_.saved_edit)?
-    (edit.uses_scripts(needs_teams(edit, saved) || view_.presets.browsing), edit.comparison is .Some(_), edit.is_edited() && !view_.is_draft && view_.saved_edit is .None)
+    (edit.uses_scripts(needs_teams(edit, saved) || view_.presets.browsing), edit.comparison is .Some(_), edit.menu is .Some(.ShipNames) || edit.is_edited() && !view_.is_draft && view_.saved_edit is .None)
 }
 /// The list already needs the module conditions, before any choice is hovered or fitted.
 fn Edit.uses_scripts(edit: Edit, with_teams: bool) -> bool {

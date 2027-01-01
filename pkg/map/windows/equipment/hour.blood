@@ -34,7 +34,7 @@ priv const OWN_READS: [record.derive.Reads; 30] = [
     record.derive.Reads { table: .Politics, columns: "*" }
     record.derive.Reads { table: .ActiveIdeas, columns: "*" }
 ]
-/// Where a design can be found in use, once an edit of it could be saved.
+/// Where a design can be found in use, once an edit of it could be saved, and the names of the ships.
 const USE_READS: [record.derive.Reads; 12] = [
     record.derive.Reads { table: .Stockpiles, columns: "*" }
     record.derive.Reads { table: .ProductionLines, columns: "*" }

@@ -1,7 +1,7 @@
 /// The rules of name lists, war goals and texts that scripts choose, each on made-up ones.
 namespace content.texts
 
-priv fn or_why(name: Result<str, content.texts.division_names.Unresolved>) -> str { match name { .Ok(own) => own.clone(), .Err(refused) => "!${match refused { .NoGroup => "no group", .EmptyKey => "empty", .GroupAbsent => "absent", .NotArmy(_) => "not army", .GroupRefused => "refused", .RailwayGunNamesUnavailable(_) => "railway", .UnassignedOrder => "unassigned", .NoFallback => "no fallback", .NotText => "no text", .NotTheCampaigns(_) => "changed" }}" } }
+priv fn or_why(name: Result<str, content.texts.division_names.Unresolved>) -> str { match name { .Ok(own) => own.clone(), .Err(refused) => "!${match refused { .NoGroup => "no group", .EmptyKey => "empty", .GroupAbsent => "absent", .OtherTable(_, _) => "not army", .GroupRefused => "refused", .RailwayGunNamesUnavailable(_) => "railway", .UnassignedOrder => "unassigned", .NoFallback => "no fallback", .NotText => "no text", .NotTheCampaigns(_) => "changed" }}" } }
 /// With a trigger that no reader is known for: a file that uses it cannot be read on.
 priv fn unread_words() -> content.script.Vocabulary fails { content.Refused } {
     let words = content.script.sample_words()
