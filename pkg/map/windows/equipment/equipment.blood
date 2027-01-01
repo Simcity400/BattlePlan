@@ -99,7 +99,8 @@ pub enum Finding {
 pub trait DesignSource {
     /// Why neither pictures nor models can be told at this hour, as the whole line for the report: the rules or the hour can't be read.
     fn refusal(own: Self) -> Option<str>
-    /// The picture of a design under the name of its equipment, which another role changes. None: the game shows none.
+    /// The picture of a design under the name of its equipment, which another role changes. None: the game shows none. It is asked for without the
+    /// unit, unlike `pictures`: so the game does it, and a picture for one unit alone is never the automatic one, whatever the list shows.
     fn picture(own: Self, design: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Result<Option<map.windows.host.Icon>, str>
     fn find(mut own: Self, icon: map.windows.host.Icon) -> Finding
     /// The pictures that a country may choose for a kind of equipment, each once, the best first. `unit`: the sub-unit that carries it, for which some are made alone.
