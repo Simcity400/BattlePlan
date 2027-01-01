@@ -160,8 +160,9 @@ pub struct NextLane {
     /// For what the first hours of a play were made ahead while time stands, and how many of them were asked for (`wants_start`).
     starts_for: Option<StartsFor> = .None
     starts: u64 = 0
-    /// How long an hour of a play took to make, in seconds, when one was made last while time went.
+    /// How long an hour of a play takes to make, in seconds, and what that was when the last one was made while time went: each rest begins from there anew.
     pace: f64 = USUAL_PACE
+    played_pace: f64 = USUAL_PACE
     /// What the last hour has read of a run that the memory lacks, while nobody is at one with it.
     known: Option<map.hour.KnownRun> = .None
     /// What the memory was when neither it nor the file had anything for a play: until it is another one nobody asks for the same nothing.
@@ -598,6 +599,7 @@ priv fn NextLane.starts_at(mut lane: NextLane, now: StartsFor) {
     lane.lay_back()
     lane.starts_for = .Some(now)
     lane.starts = 0
+    lane.pace = lane.played_pace
 }
 /// The hour at which the hand is by then.
 priv fn NextLane.start_hour(lane: NextLane, from: i32, speed: f64) -> i32 {
@@ -733,8 +735,16 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         if next.slot.pair.hand_on() is .Some(own) { lane.stores.push(own) }
     }
     let took = next.made_ns.saturating_sub(next.asked_ns).to_f64() / 1.0e9
-    // A start at rest can open the file. It is still a start if a step has cleared starts_for before it comes back.
-    if next.is_made && next.fills && next.starts_from is .None { lane.pace = (lane.pace * 3.0 + took.min(LONGEST_BEAT)) / 4.0 }
+    // A start at rest can open the file, so the hours behind it take no longer than it did. It is still a start if a step has cleared starts_for before it comes back.
+    if next.is_made {
+        if next.starts_from is .Some(_) {
+            lane.pace = lane.pace.min(took)
+        } else if next.fills {
+            // At rest an hour has the computer to itself: what that one took is good for the second hour alone.
+            lane.played_pace = (lane.played_pace * 3.0 + took.min(LONGEST_BEAT)) / 4.0
+            lane.pace = lane.played_pace
+        }
+    }
     // An answer without an hour says nothing of how long one takes, and one from the file nothing of those that the memory has.
     if next.is_made {
         if next.is_read {
