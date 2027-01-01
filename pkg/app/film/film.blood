@@ -434,19 +434,19 @@ priv fn Film.take_finding(mut film: Film, move missing: campaign.open.Missing, m
 /// Gives the finished pictures to the reel. Whether there was one.
 priv fn Film.hand_over(mut film: Film) -> bool needs { Painting } fails { app.agent.NotFilmed } {
     let (has_sent, is_through, is_heard) = finish_hand_over(
-        mut film.courses[0].readback, film.courses[0].is_over, mut film.courses[0].broke, film.courses[0].notes, film.courses[0].pass.windows, mut film.unused, mut film.apart.card, film.tells
+        mut film.courses[0].readback, film.courses[0].is_over, mut film.courses[0].broke, film.courses[0].notes, film.courses[0].pass.windows, mut film.unused, film.apart.card, film.tells
     )?
     if !is_heard { film.is_ended = true }
     if is_through { film.courses[0].is_through = true }
     has_sent
 }
 /// Drains ready pictures from `readback` into `tells` up to `AHEAD`, and only once `readback` is empty ends the way with either `broke` or `.Through`.
-fn finish_hand_over(mut readback: Readback, is_over: bool, mut broke: Option<app.agent.NotFilmed>, notes: [str], windows: [(u64, u64)], mut unused: u64, mut card: wgpu.Card, tells: std.sync.Sink<ToReel>) -> (bool, bool, bool) needs { wgpu.Gpu } fails { app.agent.NotFilmed } {
+fn finish_hand_over(mut readback: Readback, is_over: bool, mut broke: Option<app.agent.NotFilmed>, notes: [str], windows: [(u64, u64)], mut unused: u64, card: wgpu.Card, tells: std.sync.Sink<ToReel>) -> (bool, bool, bool) needs { wgpu.Gpu } fails { app.agent.NotFilmed } {
     let has_sent = false
     while unused < AHEAD {
         let is_ready = readback.is_ready(card) catch { wgpu.CardFault { why, .. } => fail card_fault(why) }
         if !is_ready { break }
-        let taken = readback.take(mut card) catch { wgpu.CardFault { why, .. } => fail card_fault(why) }
+        let taken = readback.take(card) catch { wgpu.CardFault { why, .. } => fail card_fault(why) }
         let .Some(shot) = move taken else { break }
         let window = window_of(windows, shot.frame.index) ?? 0
         match move tells.send(.Shot { shot, window }) {

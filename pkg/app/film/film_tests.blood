@@ -423,15 +423,15 @@ test "a film drains already-drawn frames before telling the reel that reading fa
         let broke: Option<app.agent.NotFilmed> = .Some(app.agent.NotFilmed { why: "reading lost" })
         // Encoder queue is full: nothing fails yet while drawn frames still sit in readback.
         let unused = AHEAD
-        let held = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, mut card, film_tells)
+        let held = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, card, film_tells)
         let broke_after_held = broke is .Some(_)
         // Free one slot: first drawn frame goes to the reel, failure still waits behind the second.
         unused -= 1
-        let one = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, mut card, film_tells)
+        let one = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, card, film_tells)
         let broke_after_one = broke is .Some(_)
         // Free another slot: second drawn frame goes to the reel, then failure is raised (and no .Through is sent).
         unused -= 1
-        let ended = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, mut card, film_tells)
+        let ended = try finish_hand_over(mut readback, true, mut broke, [], [], mut unused, card, film_tells)
         let m0_ok = match move reel_hears.try_recv() { .Ok(word) => match move word { .Shot { shot: s0, .. } => s0.frame.index == 0, other => { other.drop(); false } }, .Err(_) => false }
         let m1_ok = match move reel_hears.try_recv() { .Ok(word) => match move word { .Shot { shot: s1, .. } => s1.frame.index == 1, other => { other.drop(); false } }, .Err(_) => false }
         let m2_ok = match move reel_hears.try_recv() { .Err(.Empty) => true, .Ok(item) => { item.drop(); false }, .Err(_) => false }

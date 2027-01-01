@@ -154,7 +154,7 @@ pub linear struct Ring {
 }
 
 /// Up to here a buffer is kept for the next frame. What pictures write again and again is far smaller.
-const KEPT: u64 = 4 << 20
+const KEPT: u64 = ALONE
 
 pub fn Ring.new() -> Ring { Ring { free: [], away: [] } }
 

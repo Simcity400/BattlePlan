@@ -491,16 +491,31 @@ pub fn Card.write_texture(card: Card, to: Texels, bytes: [u8], row: u32, rows: u
 
 /// What a buffer holds once everything sent is done. It needs `BufferUsage.COPY_SRC`, and `size` is a multiple of four.
 pub fn Card.read_buffer(mut card: Card, from: Buffer, size: u64) -> Vec<u8> needs { Gpu } fails { CardFault } {
-    let staging = card.new_buffer(BufferAsk { label: "read back", size, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST })?
+    let staging = card.new_readable("read back", size)?
     defer staging.release()
     let encoder = card.encoder()
     encoder.copy_span(Span { buffer: from, at: 0, len: size }, staging, 0)
     let sent = card.send_one(encoder.finish()?)?
-    let at = card.map_to_read(staging, size, sent)?
+    card.read_filled(staging, size, sent)?
+}
+
+/// From this size on a buffer has memory of its own, and what was released of it goes back to the driver only with `Card.settle`. So whoever reads pictures again and again keeps a buffer for them, and whoever
+/// reads one settles behind it. Smaller ones share memory that is used again by itself.
+pub const ALONE: u64 = 4 << 20
+
+/// A buffer that the card copies into and this program reads, as often as wanted: `Card.read_filled`.
+pub fn Card.new_readable(card: Card, label: str, size: u64) -> Buffer needs { Gpu } fails { CardFault } {
+    card.new_buffer(BufferAsk { label: label.clone(), size, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST })?
+}
+
+/// The first `size` bytes of such a buffer, once the card has finished `sent`, which copied into it. Afterwards the card may fill it again.
+pub fn Card.read_filled(card: Card, readable: Buffer, size: u64, sent: Sent) -> Vec<u8> needs { Gpu } fails { CardFault } {
+    let at = card.map_to_read(readable, size, sent)?
+    defer Calls.unmap(readable)
     bytes_at(at, size)
 }
 
-/// Waits until the card has finished `sent`, which filled `staging`, and answers where its bytes are until it is released. Not for what others send meanwhile: that wait would hold the hand-over of the pictures up.
+/// Waits until the card has finished `sent`, which filled `staging`, and answers where its bytes are until it is unmapped or released. Not for what others send meanwhile: that wait would hold the hand-over of the pictures up.
 priv fn Card.map_to_read(card: Card, staging: Buffer, size: u64, sent: Sent) -> u64 needs { Gpu } fails { CardFault } {
     if card.is_unsent { fail CardFault { why: "This card drops what it is sent, so nothing can be read back from it" } }
     let _ = Calls.map(staging, MAP_READ, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(size), no_callback())
@@ -524,7 +539,7 @@ pub fn Card.read_texture(mut card: Card, texture: Texture, format: TextureFormat
     let rows = (up_to_step(height.to_u64(), side.to_u64()) / side.to_u64()).to_u32()
     let padded = up_to_step(row, COPY_ROW)
     let size = padded * rows.to_u64()
-    let staging = card.new_buffer(BufferAsk { label: "read back", size, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST })?
+    let staging = card.new_readable("read back", size)?
     defer staging.release()
     let encoder = card.encoder()
     encoder.copy_to_buffer(Texels.of(texture), staging, 0, padded.to_u32(), rows, Extent { width, height })
