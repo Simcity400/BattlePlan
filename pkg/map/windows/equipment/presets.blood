@@ -221,10 +221,15 @@ priv fn Site.preset_icon<S: DesignSource>(site: Site, mut row: map.windows.host.
         else if source.picture(site.without_picture(), equipment) is .Ok(own) { own.clone() }
         else { .None }
     let .Some(icon) = choice else { return row.hide("icon") }
-    match map.windows.equipment.DesignSource.find(mut source, icon) {
+    write_saved(mut row, site.given.given, map.windows.equipment.DesignSource.find(mut source, icon))
+}
+/// Where the saved picture is gone, with its mod for instance, the game leaves the sprite that the window's file gives this place. It doesn't look for the automatic one.
+fn write_saved(mut row: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, found: Finding) {
+    match found {
         .NotYet => row.wait()
-        .Found { icon: own, .. } => row.icon(site.given.given, "icon", .Some(own.clone()))
-        .Missing(why) | .Failed(why) | .Refused { why, .. } => {
+        .Found { icon: own, .. } => row.icon(given, "icon", .Some(own.clone()))
+        .Missing(why) => row.warn(why)
+        .Failed(why) | .Refused { why, .. } => {
             row.hide("icon")
             row.warn(why)
         }
