@@ -162,7 +162,7 @@ struct LedFor { number: u64, options: map.layers.run.MapOptions }
 
 /// The next hour for this view too (`View.asks_next` and `asks_sought` of the leading one). It needs no hour in its hands for that.
 pub fn View.asks_along(mut view_: View, number: u64, given: MapGiven, source: Source, mut next: NextHour) {
-    if next.is_texts || next.is_near || view_.on_screen.len() != 1 || view_.asked.len() != 1 || view_.sight.is_empty() { return }
+    if next.is_texts || next.is_near || next.reads || view_.on_screen.len() != 1 || view_.asked.len() != 1 || view_.sight.is_empty() { return }
     let camera = view_.heights_of(view_.asked[0].camera, view_.asked[0].target)
     let ask = HourAsk { options: view_.on_screen[0], camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_aided: true, coming: view_.way.coming() }
     next.led.push(view_.next.led_part(number, view_.slot, source, ask, view_.own.reads))
@@ -241,7 +241,7 @@ pub fn HourSlot.sit(mut slot: HourSlot, mut lane: NextLane, seat: u64) {
     slot.layers = map.layers.run.Layers.numbered(seat, 0)
 }
 pub fn NextLane.leads(mut lane: NextLane, others: [(u64, map.layers.run.MapOptions)]) { lane.followers = [LedFor { number: own.0, options: own.1.clone() } for own in others] }
-pub fn HourSlot.asks_along(slot: HourSlot, mut lane: NextLane, source: Source, ask: HourAsk, reads: OwnReads, mut next: NextHour) { if !next.is_texts && !next.is_near { next.led.push(lane.led_part(lane.seat, slot, source, ask, reads)) } }
+pub fn HourSlot.asks_along(slot: HourSlot, mut lane: NextLane, source: Source, ask: HourAsk, reads: OwnReads, mut next: NextHour) { if !next.is_texts && !next.is_near && !next.reads { next.led.push(lane.led_part(lane.seat, slot, source, ask, reads)) } }
 /// Another view of the campaign goes to the hour from now on. The hour goes over to it as it stands, and what the one before had asked for ahead is of no use any more.
 pub fn View.takes_lead(mut view_: View, mut before: View) {
     before.slot.hand_on(mut view_.slot)
