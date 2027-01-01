@@ -790,6 +790,28 @@ test "a step elsewhere goes ahead of a joined start and that start cannot end it
     assert !lane.awaits_sought()
 }
 
+test "only a slow hour of a running play makes the next start reach further ahead" {
+    for joined in [false, true] {
+        let lane = NextLane.new()
+        if joined {
+            assert start_from(mut lane, 1_000, 24.0, 0, 9_000) == 1_001
+            let step = AskedHour { line: 1, seek: 2, hour: 1_001, pace: .Stands }
+            lane.join_start(step, { _ => true })
+            let plays = pulled_to(1_001.0)
+            assert lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(1_001), plays) == .Before
+            lane.receive(NextHour { fills: true, starts_from: .Some(at_hour(1_000).at), start_speed: 24_000, ..made(1_001, 7, 0.25) })
+            assert lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(1_001), plays) == .Come(at_hour(1_001))
+        } else {
+            lane.receive(NextHour { fills: true, ..made(1_001, 7, 0.25) })
+        }
+        lane.rest(at_hour(1_001), 1)
+        assert start_from(mut lane, 1_001, 24.0, 0, 9_000) == 1_002
+        lane.receive(NextHour { fills: true, starts_from: .Some(at_hour(1_001).at), start_speed: 24_000, ..made(1_002, 7, 0.05) })
+        let second = start_from(mut lane, 1_001, 24.0, 0, 9_000)
+        assert second == (if joined { 0 } else { 1_003 })
+    }
+}
+
 test "when Play would still be on the first hour a step never discards a second one" {
     for speed in [1.0f64, 24.0] {
         let lane = NextLane.new()

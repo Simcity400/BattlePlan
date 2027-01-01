@@ -733,8 +733,8 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         if next.slot.pair.hand_on() is .Some(own) { lane.stores.push(own) }
     }
     let took = next.made_ns.saturating_sub(next.asked_ns).to_f64() / 1.0e9
-    // Not those of a rest: with the first of them everything is opened.
-    if next.is_made && next.fills && lane.starts_for is .None { lane.pace = (lane.pace * 3.0 + took.min(LONGEST_BEAT)) / 4.0 }
+    // A start at rest can open the file. It is still a start if a step has cleared starts_for before it comes back.
+    if next.is_made && next.fills && next.starts_from is .None { lane.pace = (lane.pace * 3.0 + took.min(LONGEST_BEAT)) / 4.0 }
     // An answer without an hour says nothing of how long one takes, and one from the file nothing of those that the memory has.
     if next.is_made {
         if next.is_read {
