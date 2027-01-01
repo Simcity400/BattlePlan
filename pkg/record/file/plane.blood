@@ -50,12 +50,53 @@ pub struct Plane {
     /// No cell changes in the hours from `since` on and before `until`.
     pub since: i32
     pub until: i32
+    /// What changes from then on, by hour, and before which hour that is all of it (`Walker.cells_ahead`): a list for each part of a `Coming`, which take a third less than one of them all. No list and a day long ago where nobody looked.
+    coming_hours: Vec<i32> = []
+    coming_rows: Vec<u32> = []
+    coming_states: Vec<State> = []
+    coming_numbers: Vec<i64> = []
+    coming_texts: Vec<u8> = []
+    known: i32 = std.i32.MIN
 }
 
 /// Learns that a cell changed in `hour`, which is one the plane has passed or one that is still to come.
 @inline
 fn Plane.note(mut plane: Plane, hour: i32, upto: i32) {
     if hour <= upto { plane.since = std.num.max(plane.since, hour) } else { plane.until = std.num.min(plane.until, hour) }
+}
+
+/// Whether it tells the cells of this hour: of one in which they are as here, or of one up to which it knows what comes.
+pub fn Plane.answers(plane: Plane, hour: i32) -> bool { plane.since <= hour && hour < std.num.max(plane.until, plane.known) }
+/// The cells of an hour for which it `answers`. What comes behind that stays here.
+pub fn Plane.gone_on(plane: Plane, hour: i32) -> Plane fails { Refused } {
+    let out = Plane { kind: plane.kind, states: plane.states.clone(), numbers: plane.numbers.clone(), heap: plane.heap.clone(), dead: plane.dead, base: plane.base, since: plane.since, until: plane.until }
+    if hour < plane.until { return out }
+    out.until = plane.known
+    for at in 0..plane.coming_hours.len() {
+        if plane.coming_hours[at] > hour {
+            out.until = plane.coming_hours[at]
+            break
+        }
+        out.since = plane.coming_hours[at]
+        let (state, number) = (plane.coming_states[at], plane.coming_numbers[at])
+        let span = if state == .Value && plane.kind == .Bytes { Span.of(number) } else { Span { from: 0, length: 0 } }
+        out.set(plane.coming_rows[at].to_u64(), state, number, plane.coming_texts[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()])?
+    }
+    out
+}
+/// The bytes that what comes takes.
+pub fn Plane.coming_bytes(plane: Plane) -> u64 { plane.coming_hours.len() * 17 + plane.coming_texts.len() }
+/// Takes in what a reader heard who looked ahead. All of it, or none where something may be missing. `ends`: the first hour of which the epoch, or the part behind those that were read, says something else.
+fn Plane.take_coming(mut plane: Plane, move ahead: LooksAhead, ends: i32) {
+    if !ahead.is_sure || plane.until > ahead.to { return }
+    plane.known = std.num.min(ahead.to.saturating_add(1), ends)
+    // Each row's are in their order already.
+    ahead.changes.sort_by { a, b => a.hour.cmp(b.hour) }
+    plane.coming_hours = [change.hour for change in ahead.changes]
+    plane.coming_rows = [change.row for change in ahead.changes]
+    plane.coming_states = [change.state for change in ahead.changes]
+    plane.coming_numbers = [change.number for change in ahead.changes]
+    plane.coming_texts = std.mem.replace(mut ahead.texts, [])
 }
 
 /// The unused bytes a plane keeps before it packs its values together again.

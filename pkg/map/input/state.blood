@@ -1,7 +1,11 @@
-/// Which columns of the shown hour lie decoded in the memory, for clicks, windows, cards and scripts alike (`record.hour.StateShelf`): whatever one of them may ask for. A column that is missing here is no
+/// Which columns of the shown hour lie decoded in the memory, for clicks, windows, cards, scripts and the play that begins there alike (`record.hour.StateShelf`): whatever one of them may ask for. A column that is missing here is no
 /// fault: it comes from the file and takes its time.
 namespace map.input
 
+/// The shelf of a map for it. For so many hours it knows what changes next, so a play that begins there reads no file until then.
+pub fn state_shelf() -> record.hour.StateShelf { record.hour.StateShelf.new(state_wishes(), PLAYED_FROM_STATE) }
+/// A day more makes the state a tenth dearer.
+pub const PLAYED_FROM_STATE: i32 = 24
 pub fn state_wishes() -> Vec<record.hour.Wish> {
     let all: Vec<record.derive.Reads> = []
     for selection in [map.reads.combat.Selection.Land(0), .Naval(0), .NavalResult(0), .AirRegion(0), .State(0), .NavalRegion(0), .Raid(0)] { map.cards.join_reads(mut all, map.windows.land_combat.host.window_reads(selection)) }
@@ -11,7 +15,14 @@ pub fn state_wishes() -> Vec<record.hour.Wish> {
     ] { map.cards.join_reads(mut all, list) }
     // What the texts and rules of scripts look at, whole as their world reads it.
     for table in SCRIPT_TABLES { all.push(record.derive.Reads { table, columns: "*" }) }
-    [own.wish() for own in record.derive.gathered(all)]
+    let wishes: Vec<record.hour.Wish> = [own.wish() for own in record.derive.gathered(all)]
+    // What the map draws: the first hours of a play go on from there.
+    for table in map.layers.run.LayerSet.every_column().tables {
+        let place = wishes.find_index({ own => own.table == table.table }) ?? wishes.len()
+        if place == wishes.len() { wishes.push(record.hour.Wish { table: table.table, fields: [], rows: .All }) }
+        for field in table.fields { if field is .Value(_) && !wishes[place].fields.contains(field) { wishes[place].fields.push(field) } }
+    }
+    wishes
 }
 priv const SCRIPT_TABLES: [record.tables.Table; 29] = [
     .Countries, .LexicalTokens, .CountryLinks, .CountryCounterInputs, .CountryAppearance, .Politics, .PoliticalParties, .ResearchTechnologies, .TechnologyDefinitions, .Projects, .ScriptVariables, .ModifierDefinitions, .SimulationFeatures, .UnitLeaders, .UnitLeaderTraits, .CharacterRoleTraits, .Characters

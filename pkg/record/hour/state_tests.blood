@@ -58,6 +58,108 @@ test "what the state of an hour tells is what the file tells, at its own hour an
         assert answered > 0
     }
 }
+/// Recordings in which changes lie in every form that the file has for them: some that were recorded, and one of few texts that come again and again.
+priv const KINDS: [str; 5] = ["extremes", "following", "fifth-campaign", "rewritten", "texts"]
+/// `sample`: the recording of this kind, if it is one that was recorded.
+priv fn lay_out(sample: [u8]) needs { record.write.Writing } fails { std.sys.IoError, record.write.NotWritten, record.Invalid } {
+    if !sample.is_empty() { return std.sys.Fs.write("r", sample.to_vec())? }
+    let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    let run = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let table = record.tables.Table.States
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 0)]
+    for at in 0..table.columns().len() { fields.push((.Value(at.to_u16()), if table.column_kind(at) == .Some(.Bytes) { .Bytes } else { .Number }, 0)) }
+    let _ = writer.declare(run, record.write.table_of(.Recorded(table.id()), .State, fields))?
+    let rows: Vec<u32> = []
+    for hour in 1_000i32..1_400 {
+        if hour == 1_000 { for key in 0..300u64 { rows.push(writer.runs[run].states[0].born(record.file.Key { high: 0, low: key + 1 })?) } }
+        for at in 0..rows.len() {
+            let turn = at * 7 + hour.to_u32().to_u64() * 13
+            if hour != 1_000 && turn % 31 != 0 { continue }
+            for column in 0..table.columns().len() {
+                if hour != 1_000 && (turn + column) % 3 == 0 { continue }
+                let cell: record.write.Cell = if (turn + column) % 11 == 3 { .Absent } else if table.column_kind(column) == .Some(.Bytes) { .Bytes(std.bytes.of_str("the same few words, and number ${turn % 5}")) } else { .Number((turn % 17).to_i64()) }
+                writer.runs[run].states[0].set(rows[at], column.to_u16(), cell)?
+            }
+        }
+        writer.end_hour(run, hour)?
+    }
+    writer.finish_run(0, [])?
+}
+/// Of how many columns a state answers for an hour.
+priv fn answered(kept: Kept, on: record.file.Recording, wishes: [Wish], at: record.file.RunHour) -> u64 {
+    let out: u64 = 0
+    for wish in wishes { for field in wish.fields { if kept.in_state(on, at, record.file.Column { table: wish.table, field }) is .Some(_) { out += 1 } } }
+    out
+}
+test "a state that looks ahead tells of the hours behind its own what the file tells, and of more columns than one that doesn't" {
+    for kind in KINDS {
+        let sample: Vec<u8> = if kind == "texts" { [] } else { provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$kind.recording")? } }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+            lay_out(sample)?
+            let on = state_opened()?
+            defer on.close()
+            let (wishes, run, more) = (all_of(on), on.runs[0].directory.run, 0u64)
+            let (first, through) = (on.runs[0].directory.first, on.runs[0].directory.through)
+            for ahead in [1i32, 24, 1_000] { for part in 0..6i32 {
+                let hour = first + (through - first) / 6 * part
+                let at = record.file.RunHour { run, hour }
+                let (own, plain) = (Kept.of_hour(on, wishes, at, ahead), Kept.of_hour(on, wishes, at))
+                for step in [0i32, 1, 2, 5, 23, 24, 25, 80, 999, 1_001] {
+                    if hour + step > through { continue }
+                    let there = record.file.RunHour { run, hour: hour + step }
+                    let (told, right) = (read(on, own, wishes, [there]), read(on, Kept.nothing(), wishes, [there]))
+                    for i in 0..wishes.len() { assert are_alike(told[i], right[i]) && told[i].held.holds(there.hour) }
+                    assert answered(own, on, wishes, there) >= answered(plain, on, wishes, there)
+                    more += answered(own, on, wishes, there) - answered(plain, on, wishes, there)
+                }
+            } }
+            assert more > 0
+        }
+    }
+}
+test "what somebody has read for himself lies in the state, and only the rest is made" {
+    for kind in KINDS {
+        let sample: Vec<u8> = if kind == "texts" { [] } else { provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$kind.recording")? } }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+            lay_out(sample)?
+            let on = state_opened()?
+            defer on.close()
+            let (wishes, run) = (all_of(on), on.runs[0].directory.run)
+            let (first, through) = (on.runs[0].directory.first, on.runs[0].directory.through)
+            let shelf = StateShelf.new(wishes.clone(), 24)
+            defer shelf.close()
+            // Every other column of every other table, in an order of its own. The second hour finds the state of the first.
+            let part: Vec<Wish> = [Wish { fields: [wishes[i].fields[wishes[i].fields.len() - 1 - at] for at in 0..wishes[i].fields.len() if at % 2 == 0], ..wishes[i].clone() } for i in 0..wishes.len() if i % 2 == 0]
+            for hour in [first + (through - first) / 3, first + (through - first) / 2] {
+                let at = record.file.RunHour { run, hour }
+                let (own, _) = read_near(on, Kept.nothing(), part, [at], .None, .None, 24)
+                shelf.lay(on, at, move own)
+                assert !shelf.has(on, at)
+                for step in [0i32, 1, 24, 30] {
+                    let there = record.file.RunHour { run, hour: std.num.min(hour + step, through) }
+                    let right = read(on, Kept.nothing(), wishes, [there])
+                    let told = shelf.look(on, there, false) { kept =>
+                        assert step > 0 || answered(kept, on, part, there) > 0
+                        read(on, kept, wishes, [there])
+                    }
+                    for i in 0..wishes.len() { assert are_alike(told[i], right[i]) }
+                }
+                assert shelf.unpack(on, at) { => true } == .Whole && shelf.has(on, at) && shelf.has_any(on)
+                let (told, right) = (shelf.look(on, at, true) { kept => read(on, kept, wishes, [at]) }, read(on, Kept.nothing(), wishes, [at]))
+                for i in 0..wishes.len() { assert are_alike(told[i], right[i]) }
+                // Somebody asks for another hour while the play still looks at this one: he gets all of it, and the play keeps what it has.
+                let other = record.file.RunHour { run, hour: std.num.min(hour + 2, through) }
+                let both = shelf.look(on, at, true) { kept =>
+                    let there = shelf.look(on, other, true) { own => read(on, own, wishes, [other]) }
+                    (there, read(on, kept, wishes, [at]))
+                }
+                let plain = read(on, Kept.nothing(), wishes, [other])
+                for i in 0..wishes.len() { assert are_alike(both.0[i], plain[i]) && are_alike(both.1[i], right[i]) }
+            }
+        }
+    }
+}
 test "some rows come out of the state as they come out of the file" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

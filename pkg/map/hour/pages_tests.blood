@@ -51,6 +51,28 @@ priv fn paged(columns: HourColumns) -> u64 {
     count
 }
 
+test "a state of an hour that is made out of pages tells of no later hour more than it knows" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_pages()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.tables.Table.States
+        let wishes = [record.hour.Wish { table: .Recorded(table.id()), fields: [record.file.Field.Value(at.to_u16()) for at in 0..table.columns().len()], rows: .All }]
+        for from in [0i32, 7, 100, 250] {
+            let kept = record.hour.Kept.of_hour(on, wishes, at_run(BEGAN + from).at, 24)
+            for step in [0i32, 1, 3, 23, 24, 25, 90] {
+                let there = at_run(BEGAN + from + step).at
+                let (told, right) = (record.hour.read(on, kept, wishes, [there]), record.hour.read(on, record.hour.Kept.nothing(), wishes, [there]))
+                assert told[0].len() == right[0].len()
+                for column in 0..right[0].columns.len() { for row in 0..right[0].len() { assert told[0].columns[column].same_cell(row, right[0].columns[column], row) } }
+            }
+        }
+    }
+}
+
 test "an hour out of pages is the hour that the file holds, whatever the memory has of it" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         write_pages()?

@@ -61,7 +61,9 @@ priv fn Sections.go_on<W: Watcher>(sections: Sections, move plane: Plane, entry:
     // What the parts behind these change is not read, only when it can begin.
     if due.len() < parts.len() { plane.until = std.num.min(plane.until, parts[due.len()].after.saturating_add(1)) }
     let rewrite = parts[0].coding.rewrite()
-    if rewrite == .Nothing { plane } else { plane.rewritten(rewrite)? }
+    if rewrite == .Nothing { return plane }
+    plane.tell_missed(mut watcher)
+    plane.rewritten(rewrite)?
 }
 
 /// The cells of the epoch at `hour`, as `Sections.cells_in` gives them. `later` has the sections of the parts behind the first one. The columns
@@ -69,6 +71,14 @@ priv fn Sections.go_on<W: Watcher>(sections: Sections, move plane: Plane, entry:
 pub fn Walker.cells(mut walker: Walker, on: Container, place: EpochPlace, later: Sections, hour: i32, wanted: Chunks) -> Plane needs { Reading } fails { Refused } {
     let nobody = Unwatched {}
     walker.cells_for(on, place, later, hour, wanted, mut nobody)?
+}
+/// The same with what changes behind that hour, up to `to`: that costs next to nothing beside the cells, and whoever goes on from there needs the epoch no more until then.
+pub fn Walker.cells_ahead(mut walker: Walker, on: Container, place: EpochPlace, later: Sections, hour: i32, wanted: Chunks, to: i32) -> Plane needs { Reading } fails { Refused } {
+    let ahead = LooksAhead { to }
+    let plane = walker.cells_for(on, place, later, hour, wanted, mut ahead)?
+    let due = parts_due(place.parts, hour).len()
+    plane.take_coming(move ahead, if due < place.parts.len() { place.parts[due].after.saturating_add(1) } else { place.entry.last.saturating_add(1) })
+    plane
 }
 /// The same beside somebody who hears of them or passes over some rows.
 pub fn Walker.cells_for<W: Watcher>(mut walker: Walker, on: Container, place: EpochPlace, later: Sections, hour: i32, wanted: Chunks, mut watcher: W) -> Plane needs { Reading } fails { Refused } {
@@ -116,6 +126,7 @@ priv fn open_paged<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, as
     let (room, before) = (record.page.Room.new(), wanted.first_row())
     if !watcher.hears() {
         let own = record.page.open(raw, entry.first, hour, rows, mut room)?
+        if own.until <= watcher.looks_to() { watcher.misses() }
         return plane_of(own, own.codes, std.num.min(own.reach, behind), before)
     }
     let heard = record.page.hear(raw, entry.first, hour, rows, mut room)?
@@ -206,6 +217,7 @@ priv fn open_whole<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, ho
         plane.replay(c.ahead(c.remaining())?, part.coding, Replay { after: first, through, changes, upto: hour, wanted }, mut watcher)?
     } else if changes > 0 {
         plane.until = first.saturating_add(1)
+        plane.tell_missed(mut watcher)
     }
     plane
 }
@@ -260,6 +272,7 @@ priv fn open_bundled<W: Watcher>(raw: [u8], slot: u16, entry: EpochEntry, part: 
     watcher.opened(plane, head.first)
     if hour <= head.first {
         if column.changes > 0 { plane.until = head.first.saturating_add(1) }
+        plane.tell_missed(mut watcher)
         return plane
     }
     for held in head.columns { c.skip(held.snapshot_bytes)? }

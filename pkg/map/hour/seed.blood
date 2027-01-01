@@ -79,15 +79,20 @@ priv const HOURS_AHEAD: i64 = 48
 ///
 /// The epochs do not come with the hour, for laying them out takes twice the time and the processor of the hour alone (long8 near the ground: 40 ms and 22).
 pub fn History.at_first(on: record.file.Recording, every: Wanted, moment: Moment) -> (History, HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+    let (history, shown, _) = History.at_first_ahead(on, every, moment, 0)
+    (history, shown)
+}
+/// The same for whoever goes on from there: with what was read for the state of that hour (`record.hour.StateShelf.lay`), which looks so many hours ahead.
+pub fn History.at_first_ahead(on: record.file.Recording, every: Wanted, moment: Moment, looks_ahead: i32) -> (History, HourColumns, Vec<record.hour.Planes>) needs { record.file.Reading, std.tasks.Tasks } {
     let history = History.begun(on, Wanted.nothing(), every, FAR_SHARE)
-    let .Some(place) = on.runs.find_index({ run => run.directory.run == moment.at.run }) else { return (history, HourColumns.of(history, every)) }
+    let .Some(place) = on.runs.find_index({ run => run.directory.run == moment.at.run }) else { return (history, HourColumns.of(history, every), []) }
     // Nobody knows anything yet, so the view reads the rows and the notes for itself, beside the cells.
     let nobody = History.nothing()
     nobody.looks = history.looks
     let shown = HourColumns.of(nobody, every)
     shown.begin(moment)
-    let all = shown.choose(every)
-    shown.finish(on, nobody, Near.nothing(), all)
+    let (all, planes): (Chosen, Vec<record.hour.Planes>) = (shown.choose(every), [])
+    shown.finish_first(on, nobody, all, looks_ahead, mut planes)
     let unheld: Vec<Unheld> = []
     let RunHistory { notes, .. } = std.mem.replace(mut shown.own, RunHistory.nothing())
     let begun = history.begin_run(on, on.runs[place], on.container.runs[place].clone(), notes, mut unheld)
@@ -108,7 +113,7 @@ pub fn History.at_first(on: record.file.Recording, every: Wanted, moment: Moment
     shown.made_for = history.stamp
     shown.lanes = history.lanes.len()
     for table in mut shown.tables { if table.is_read && !table.is_log { table.has_rows = (try history.rows.in_chapter(table.table, 0, moment.at.run)) is .Ok(.Some(_)) } }
-    (history, shown)
+    (history, shown, planes)
 }
 
 /// Before its first hour: it holds nothing, and nothing is read for it.

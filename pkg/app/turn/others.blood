@@ -568,7 +568,7 @@ fn App.settle_others(mut a: App, with_: RoundGiven, shown: map.view.Held, mut ot
                 hours.first = []
                 a.own.maps.note_other(key, .There)
                 a.own.maps.others[a.own.maps.others.len() - 1].has_own_still = !still.is_empty()
-                others.push_linear(OtherHours { key, hours: move hours, still: move still, contents: Vec.new_linear(), begun: std.sync.Channel.unbounded<map.hour.StepBegun>(), shelf: record.hour.StateShelf.new(map.input.state_wishes()) })
+                others.push_linear(OtherHours { key, hours: move hours, still: move still, contents: Vec.new_linear(), begun: std.sync.Channel.unbounded<map.hour.StepBegun>(), shelf: map.input.state_shelf() })
             } else {
                 a.own.maps.others.retain({ own => own.key != key })
                 for one in move still { one.close(with_.shades.store) }

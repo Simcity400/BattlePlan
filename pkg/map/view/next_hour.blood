@@ -276,7 +276,7 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     if source.held.history.run_reaching(next.at.at) is .Some(_) { next.known = .None }
     if next.known is .Some(known) { next.slot.pair.is_told(known) }
     let started = std.perf.now_ns()
-    next.is_made = next.slot.go_ahead(source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited())
+    next.is_made = go_by_state(mut next.slot, source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited(), if next.fills { given.state } else { .None })
     if next.slot.pair.tells(source.held.history, next.known) is .Some(known) { next.known = .Some(known) }
     if next.opens {
         next.is_made = false
@@ -295,6 +295,11 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     }
     if next.is_made { next.work_texts(source, given) }
     next.made_ns = std.perf.now_ns()
+}
+/// `HourSlot.go_ahead` for an hour of a play, with the state of the hour on which it began. That is right also for an hour that lies elsewhere: then it says of no column that it knows it.
+priv fn go_by_state(mut slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk, limits: map.layers.run.Limits, without: [map.layers.run.Layer], lacks_own: bool, is_awaited: bool, state: Option<view record.hour.StateShelf>) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(shelf) = state else { return slot.go_ahead(source, at, ask, limits, without, lacks_own, is_awaited) }
+    shelf.look(source.on, at.at, false) { kept => slot.go_ahead(Source { stands: .Some(kept), ..source }, at, ask, limits, without, lacks_own, is_awaited) }
 }
 fn NextHour.make_room(mut next: NextHour, source: Source) {
     defer next.slot.pair.keep_sections()

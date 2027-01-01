@@ -58,6 +58,8 @@ priv fn Plane.replay_hour_edits<W: Watcher>(mut plane: Plane, run: HourRun, rewr
     let told: Vec<u8> = []
     let next: u64 = 0
     let at: u64 = 0
+    // By row the text that it has behind the asked hour, where it has changed there.
+    let beyond: Map<u64, Vec<u8>> = Map.new()
     for group in run.groups {
         for _ in 0..group.held {
             let row = run.rows[at]
@@ -70,6 +72,12 @@ priv fn Plane.replay_hour_edits<W: Watcher>(mut plane: Plane, run: HourRun, rewr
                 row -= run.wanted.first_row()
                 // Its cell may be an old one, on which no edit stands.
                 if watcher.passes(row) { continue }
+                if group.hour > run.upto {
+                    if beyond.get_view(row) is .Some(text) { edit.apply(text.view_of(), CHANGE_RUN, mut value)? } else { edit.apply(plane.bytes(row), CHANGE_RUN, mut value)? }
+                    watcher.comes(Coming { hour: group.hour, row: row.to_u32(), state, number: watcher.keeps(value) })
+                    let _ = beyond.insert(row, value.clone())
+                    continue
+                }
                 edit.apply(plane.bytes(row), CHANGE_RUN, mut value)?
                 plane.put_bytes(row, value)?
                 if rewrite is .Structured { rule } && watcher.hears() {
@@ -83,6 +91,11 @@ priv fn Plane.replay_hour_edits<W: Watcher>(mut plane: Plane, run: HourRun, rewr
                 let reason = if state == .Missing { run.numbers[next - 1] } else { 0 }
                 if !run.wanted.wants(row / CHUNK) { continue }
                 row -= run.wanted.first_row()
+                if group.hour > run.upto {
+                    watcher.comes(Coming { hour: group.hour, row: row.to_u32(), state, number: reason })
+                    let _ = beyond.insert(row, [])
+                    continue
+                }
                 plane.clear(row, state, reason)
                 watcher.emptied(row, group.hour, state, reason)
             }
@@ -162,7 +175,7 @@ fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, rest: Cursor, replay: Replay
     let codec = BytesCodec.read(mut c)?
     // How many texts there are and where they begin.
     let (count, listed): (u64, u64) = (0, 0)
-    let texts = Named { last: [], words: [], spans: [], all: watcher.hears() && !watcher.takes_entries() }
+    let texts = Named { last: [], soon: [], words: [], spans: [], all: watcher.hears() && !watcher.takes_entries() }
     if codec == .Dictionary {
         count = c.count()?
         listed = c.position() - rest.position()
@@ -184,16 +197,37 @@ fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, rest: Cursor, replay: Replay
     }
     c.finish(CHANGE_RUN)?
     plane.put_named(rest.ahead(rest.remaining())?[listed..], mut texts)?
+    tell_named(rest.ahead(rest.remaining())?[listed..], mut texts, mut watcher)?
 }
 
 /// The texts of a run that names them by number. Written out they can take many times the bytes that they have in the file.
 priv struct Named {
     /// Which one each row ends with.
     last: Vec<(u32, u64)>
+    /// Which one a row gets in an hour behind the asked one.
+    soon: Vec<(u32, u32, i32)>
     /// All of them, only for somebody who hears the text of every change.
     all: bool
     words: Vec<u8>
     spans: Vec<Span>
+}
+
+/// Tells whoever looks ahead the texts that rows get behind the asked hour, each text once.
+priv fn tell_named<W: Watcher>(listed: [u8], mut texts: Named, mut watcher: W) fails { Refused } {
+    if texts.soon.is_empty() { return }
+    // Those of a row stay in the order of their hours once all lie by hour (`Plane.take_coming`).
+    texts.soon.sort_by { a, b => a.0.cmp(b.0) }
+    let (c, next) = (Cursor.over(listed), 0u64)
+    let value: Vec<u8> = []
+    each_entry(mut c, texts.soon[texts.soon.len() - 1].0.to_u64() + 1, CHANGE_RUN, mut value) { number, text =>
+        if texts.soon[next].0.to_u64() == number {
+            let kept = watcher.keeps(text)
+            while next < texts.soon.len() && texts.soon[next].0.to_u64() == number {
+                watcher.comes(Coming { hour: texts.soon[next].2, row: texts.soon[next].1, state: .Value, number: kept })
+                next += 1
+            }
+        }
+    }?
 }
 
 /// Gives the rows the texts that they end with. Rows with the same text share it.
@@ -236,6 +270,9 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
     for run in runs {
         // What nobody wants to hear of is read past, and its cell stays as it was.
         let last_due = if watcher.passes(run.row) { 0 } else { run.due }
+        // Up to there somebody looks ahead. The cell gets its text before that.
+        let (last_soon, is_put) = (last_due, false)
+        if !watcher.passes(run.row) { while last_soon < run.changes && hours[at + last_soon] <= watcher.looks_to() { last_soon += 1 } }
         let entry: i64 = 0
         value.clear()
         value.push_bytes(plane.bytes(run.row))
@@ -243,6 +280,11 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
             let state = marks.state(at)
             at += 1
             let due = i < last_due
+            let is_soon = !due && i < last_soon
+            if is_soon && !is_put {
+                is_put = true
+                if last_due > 0 && codec != .Dictionary && marks.state(at - 2) == .Value { plane.put_bytes(run.row, value)? }
+            }
             let is_told = watcher.hears() && due && (i + 1 == last_due || hours[at] > lasts)
             if state != .Value {
                 if state == .Missing { reason += 1 }
@@ -252,16 +294,21 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
                     watcher.emptied(run.row, hours[at - 1], state, why)
                     value.clear()
                 }
+                if is_soon {
+                    watcher.comes(Coming { hour: hours[at - 1], row: run.row.to_u32(), state, number: if state == .Missing { reasons[reason - 1] } else { 0 } })
+                    value.clear()
+                }
                 continue
             }
             match codec {
                 .Edits => {
                     let edit = Edit.read(mut c)?
-                    if due { edit.apply(value, CHANGE_RUN, mut next)? }
+                    if due || is_soon { edit.apply(value, CHANGE_RUN, mut next)? }
                 }
                 .Dictionary => {
                     entry = entry.wrapping_add(c.zigzag()?)
                     if entry < 0 || entry.to_u64() >= entries { fail damaged(CHANGE_RUN, "names a dictionary entry out of range") }
+                    if is_soon { texts.soon.push((entry.to_u32(), run.row.to_u32(), hours[at - 1])) }
                     if !due { continue }
                     if i + 1 == last_due { texts.last.push((entry.to_u32(), run.row)) }
                     if !is_told { continue }
@@ -271,20 +318,23 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
                     } else if watcher.takes_entries() { watcher.names(run.row, hours[at - 1], entry.to_u64()) }
                     continue
                 }
-                .Xors => xors.apply_next(mut c, value, due, mut next)?
+                .Xors => xors.apply_next(mut c, value, due || is_soon, mut next)?
                 .Patches => {
                     let patch = c.ahead(patch_length(c)?)?
                     c.skip(patch.len())?
-                    if due { apply_patch(patch, value, mut next)? }
+                    if due || is_soon { apply_patch(patch, value, mut next)? }
                 }
             }
             if due {
                 std.mem.swap(mut value, mut next)
                 if is_told { watcher.bytes(run.row, hours[at - 1], value) }
+            } else if is_soon {
+                std.mem.swap(mut value, mut next)
+                watcher.comes(Coming { hour: hours[at - 1], row: run.row.to_u32(), state, number: watcher.keeps(value) })
             }
         }
         let ends_with_value = last_due > 0 && marks.state(at - run.changes + last_due - 1) == .Value
-        if ends_with_value && codec != .Dictionary { plane.put_bytes(run.row, value)? }
+        if ends_with_value && !is_put && codec != .Dictionary { plane.put_bytes(run.row, value)? }
     }
     c.finish("a key-major bytes chunk")?
 }
