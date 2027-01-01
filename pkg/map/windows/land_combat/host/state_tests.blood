@@ -184,6 +184,26 @@ test "an hour stands for all in which nothing changed, and is replaced when it i
     assert window.show(.Some(OnScreen { at: record.file.RunHour { run: 0, hour: 8 }, seek: 2 })) == .Loading && window.show(on_screen(9)) == .Loading
 }
 
+priv fn in_session(run: u32, hour: i32, branch: Option<u64>) -> Option<OnScreen> { .Some(OnScreen { at: record.file.RunHour { run, hour }, seek: 1, viewer: .Some(3), branch }) }
+/// A hand that drags from one session into the next of the same history.
+test "the window of a place stays over the border of two sessions, and no battle's, and none of another history" {
+    for (selection, stays) in [(map.reads.combat.Selection.State(7), true), (.AirRegion(7), true), (.NavalRegion(7), true), (.Land(7), false), (.Raid(7), false)] {
+        let window = CombatWindow.new()
+        window.open(selection, .None)
+        let ask = asked(mut window)?
+        window.offer(read_for(ask, 5, 6, shown("First", [])))
+        assert window.show(in_session(0, 5, .Some(4))) == .Fresh
+        assert window.show(in_session(1, 9, .Some(4))) == (if stays { Showing.Kept } else { Showing.Loading }) && window.is_loading() && window.is_showing() == stays
+        // It is read anew all the same, and that takes its place.
+        let next = read_for(ask, 9, 10, shown("Next", []))
+        next.at.run = 1
+        window.offer(move next)
+        assert window.show(in_session(1, 9, .Some(4))) == .Fresh && window.title() == .Some("Next") && !window.is_loading()
+        // The other history has no part in it, and where nobody says which one it is there is none to go on.
+        assert window.show(in_session(0, 9, .Some(5))) == .Loading && !window.is_showing() && window.show(in_session(0, 9, .None)) == .Loading
+    }
+}
+
 test "a flag delivered by another map changes the still picture even without a new sprite" {
     let parts = map.world.Parts.nothing()
     let sprites = map.gui.sprites.Sprites.bare()?

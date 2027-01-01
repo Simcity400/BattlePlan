@@ -268,7 +268,7 @@ fn LiveMap.offer_window(mut own: LiveMap, move made: map.windows.land_combat.hos
 /// The hand may be many hours in front of the layers.
 fn LiveMap.show_window(mut own: LiveMap) {
     own.limits.on_screen = if own.shown is .Some(shown) && shown.viewer is .Some(_) {
-        .Some(map.windows.land_combat.host.OnScreen { at: shown.at, seek: shown.seek, viewer: shown.viewer })
+        .Some(map.windows.land_combat.host.OnScreen { at: shown.at, seek: shown.seek, viewer: shown.viewer, branch: .Some(shown.branch) })
     } else { .None }
     let nato = own.choices.counter_settings().nato
     for window in mut own.over[0].windows {
