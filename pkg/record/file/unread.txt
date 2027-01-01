@@ -465,4 +465,4 @@ pkg/record/held/steps.blood step_jobs steps_in: a result for each epoch, with it
 pkg/record/world/world.blood World.go_to World.open_epochs: World.refused of the column, which is asked again at the next step
 pkg/record/world/world.blood World.look_at_tables WorldTable.read_keys: World.keys fails with it
 pkg/map/hour/world_hour.blood HourColumns.take_world: a table with a column that the state can't tell is left to read_states, and its standing says why
-pkg/map/hour/read_columns.blood HourColumns.by_world: the same
+pkg/map/hour/read_columns.blood HourColumns.by_world: what the state can't tell is left to read_states, and the standing of the table says why

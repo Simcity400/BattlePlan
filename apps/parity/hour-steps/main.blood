@@ -29,14 +29,14 @@ priv fn read(args: Vec<str>) -> bool needs { record.file.Reading, std.tasks.Task
         }
     }
 }
-/// One line for each hour in which any does: SESSION HOUR COLUMNS WEIGHT. Not the first hour of a session, in which all do.
+/// One line for each hour in which any does: SESSION HOUR COLUMNS CHANGES ROWS: the last two are the changes of those epochs and the rows of their first states. Not the first hour of a session, in which all do.
 priv fn epochs(on: record.file.Recording) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
     let unpacker = on.container.unpacker()
     defer unpacker.close()
     let wanted = asked()
     for run in on.runs {
         let (first, hours) = (run.directory.first, (run.directory.through - run.directory.first + 1).to_i64().to_u64())
-        let (columns, weights): (Vec<u64>, Vec<u64>) = (Vec.filled(hours, 0), Vec.filled(hours, 0))
+        let (columns, changes, rows): (Vec<u64>, Vec<u64>, Vec<u64>) = (Vec.filled(hours, 0), Vec.filled(hours, 0), Vec.filled(hours, 0))
         for table in wanted.tables {
             let Option.Some(held) = run.directory.table(table.table) else { continue }
             for field in table.fields {
@@ -47,11 +47,12 @@ priv fn epochs(on: record.file.Recording) -> bool needs { record.file.Reading, s
                     if place.entry.first <= first || place.entry.first > run.directory.through { continue }
                     let at = (place.entry.first - first).to_i64().to_u64()
                     columns[at] += 1
-                    weights[at] += place.entry.changes.to_u64() + place.entry.keys.to_u64()
+                    changes[at] += place.entry.changes.to_u64()
+                    rows[at] += place.entry.keys.to_u64()
                 }
             }
         }
-        for at in 0..hours { if columns[at] != 0 { std.sys.Stdio.eprintln("${run.directory.run} ${first.to_i64() + at.to_i64()} ${columns[at]} ${weights[at]}") } }
+        for at in 0..hours { if columns[at] != 0 { std.sys.Stdio.eprintln("${run.directory.run} ${first.to_i64() + at.to_i64()} ${columns[at]} ${changes[at]} ${rows[at]}") } }
     }
     true
 }
