@@ -104,6 +104,19 @@ class Verdict(unittest.TestCase):
             self.assertLess(text.index("background output"), text.index(message))
         self.assertNotIn(f"== {passed}", text)
 
+    def test_what_a_test_has_written_down_is_shown_when_one_fails_and_only_then(self):
+        said = self.root / run_tests.SAID
+        self.assertEqual(run_tests.notes(self.root), [])
+        said.mkdir(parents=True)
+        (said / "hands.txt").write_text("course 3: [.Go]\n", encoding="utf-8")
+        shown = run_tests.notes(self.root)
+        self.assertEqual(shown, [f"== {run_tests.SAID}/hands.txt", "course 3: [.Go]"])
+        for failed in (0, 1):
+            with self.subTest(failed=failed), patch.object(run_tests, "notes", return_value=shown):
+                report = f"{'ASSERT' if failed else 'ok'}\t{FILE}:1:1 A\n" + ended(1, 1 - failed, failed=failed)
+                code, _, text = self.run_plan(["A"], lambda command: (failed, report, ""))
+                self.assertEqual((code, "course 3: [.Go]" in text), (failed, bool(failed)))
+
     def test_a_filter_uses_the_case_in_the_source_for_the_native_program(self):
         report = f"ok\t{FILE}:2:1 Always\n" + ended(2, 1)
         self.assertEqual(self.run_plan(["Always"], lambda command: (0, report, ""), key="always")[:2], (0, [["0/1", "Always"]]))
