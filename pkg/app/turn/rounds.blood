@@ -1015,12 +1015,14 @@ fn App.newer_ask(a: App, hours: StillHours) -> Option<NewerAsk> {
 /// A growing recording can get another save even while the viewer is paused.
 /// Only playback, a drag or an export asks for other hours.
 fn App.wants_held_steps(a: App) -> bool { a.is_hour_moving() || a.makes_films() }
+/// Whether the hours that are shown now come out of a world, so that nobody needs the campaign's columns in the memory for them. A film and a drag still do.
+fn App.goes_by_world(a: App) -> bool { a.by_world && a.is_playing() && !a.makes_films() }
 /// A film writes what it reads.
 priv fn App.makes_films(a: App) -> bool { a.own.maps.is_for_films || !a.own.films.runs.is_empty() }
 /// Up to which hour the memory is filled while time stands: what the speed that is set plays in `PLAYED_FROM_REST`. None while somebody waits for something, and in a turn in which somebody touches something: a step ends as soon as he does, so nobody has to wait whether he is done. Not for a recording under way: the
 /// game needs the computer.
 fn App.fills_to(a: App, line: record.hour.Line) -> Option<i32> {
-    if line.live || !a.may_fill_at_rest() || a.is_touched() || a.said.is_short || a.own.maps.gave_back_at is .Some(at) && a.own.maps.rests_at == .Some(at) { return .None }
+    if line.live || a.by_world || !a.may_fill_at_rest() || a.is_touched() || a.said.is_short || a.own.maps.gave_back_at is .Some(at) && a.own.maps.rests_at == .Some(at) { return .None }
     let sample = a.state.map_sample()?
     let hour = sample.hour().to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
     .Some(std.num.min(hour.min(2.0e9).to_i64().to_i32(), line.through()))
@@ -1074,7 +1076,7 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     if unpacks is .Some(at) && !a.own.maps.was_unpacking { return .Some(.Unpack(at)) }
     let may_fill = a.may_hold_hours() && (wants_steps || unpacks is .None && fills is .Some(_))
     if may_fill && a.step_beside(source, true) is .Some(step) { return .Some(.HoldNext(step)) }
-    let due = hours.held.due(source.on, asks, a.own.maps.owes_hours && a.may_hold_hours() && wants_steps)
+    let due = if a.goes_by_world() { hours.held.past_due(source.on, asks) } else { hours.held.due(source.on, asks, a.own.maps.owes_hours && a.may_hold_hours() && wants_steps) }
     let .Some(due) = due else {
         if unpacks is .Some(at) { return .Some(.Unpack(at)) }
         if may_fill && a.step_beside(source, false) is .Some(step) { return .Some(.HoldNext(step)) }
@@ -1153,7 +1155,8 @@ priv fn App.begin_due_step(mut a: App, still: MapStill, signs: MapSigns, steps: 
     a.own.maps.was_other_step = false
     let may_fill = !gives_way && a.may_hold_hours() && (wants_steps || is_filled)
     if may_fill && a.begin_beside(signs, steps, source, true) { return true }
-    let .Some(due) = source.held.due_now(source.on, asks, gives_way, a.own.maps.owes_hours && wants_steps) else {
+    let found = if a.goes_by_world() { source.held.past_due(source.on, asks) } else { source.held.due_now(source.on, asks, gives_way, a.own.maps.owes_hours && wants_steps) }
+    let .Some(due) = found else {
         if may_fill && a.begin_beside(signs, steps, source, false) { return true }
         if a.begin_other_step(still, signs, steps, gives_way, wants_steps) { return true }
         let .Some(lent) = still.lent else { return false }
@@ -1174,6 +1177,7 @@ priv fn App.begin_due_step(mut a: App, still: MapStill, signs: MapSigns, steps: 
 }
 /// The step that is due of the memory beside the shown one. `is_first`: asked before that one's own, which only counts where a play comes to another session in some seconds. Else the shown one has all that it needs.
 priv fn App.step_beside(a: App, source: map.view.Source, is_first: bool) -> Option<map.view.HoldStep> {
+    if a.goes_by_world() { return .None }
     let next = source.next?
     if is_first && !a.nears_border(source.line, source.held.hand_hour()) { return .None }
     let step = next.next()?
@@ -1320,7 +1324,7 @@ priv fn App.nears_border(a: App, line: record.hour.Line, hand: record.file.RunHo
 }
 /// The memory begins with the session that is shown, for that one is there at once. Once it has all that it needs, or a play comes near its border, one with all sessions is filled beside it, and while time stands it takes its place: behind that nobody meets a border.
 priv fn App.follow_all(mut a: App, mut hours: StillHours, signs: MapSigns) needs { Errands } {
-    if !hours.held.leaves_some_out() || a.own.maps.is_for_films || a.has_ground_alone() { return }
+    if !hours.held.leaves_some_out() || a.by_world || a.own.maps.is_for_films || a.has_ground_alone() { return }
     let until = a.fills_to(hours.line)
     if a.said.is_short || !a.is_playing() && until is .None { return }
     let hand = hours.held.hand_hour()

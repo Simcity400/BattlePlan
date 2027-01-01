@@ -908,6 +908,12 @@ pub fn Held.due(held: Held, on: record.file.Recording, asks: [PastAsk], owes_ste
     for place in 0..asks.len() { if held.lacks_past(on, asks[place]) { return .Some(.Past(place)) } }
     .None
 }
+/// The same for a play whose hours come out of a world, which needs none of the campaign in the memory: only what the hours before tell, of the shown one first, then of those that the hand comes to.
+pub fn Held.past_due(held: Held, on: record.file.Recording, asks: [PastAsk]) -> Option<HeldDue> {
+    if held.lacks_first(on, asks) is .Some(place) { return .Some(.Past(place)) }
+    for place in 0..asks.len() { if held.lacks_soon(on, asks[place]) { return .Some(.Past(place)) } }
+    .None
+}
 /// The same while other work is under way, for whoever begins it at once: what an hour lacks that somebody looks at, then the step without which hours are missing, then what the hand soon comes to. `gives_way`: somebody waits for
 /// something else, or only passes these hours, so nothing begins that is not of the hour itself. What lies packed around it is opened later, for a view that has jumped opens its one hour itself.
 /// `owes_step` as for `due`, but only a hand on its way always has another hour that lacks something.
