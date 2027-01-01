@@ -155,8 +155,10 @@ pub fn Labels.build(mut out: Labels, given: map.layers.run.LayerGiven) needs { m
     out.tables = (move tables) ?? []
 }
 
-/// When each table that labels are made of changed last, but for who holds a province. None where nobody can say it, and within it for a table without rows to believe.
-priv fn tables_of(hour: map.hour.Hour, provinces: map.hour.TableAt, countries: map.hour.TableAt, states: Option<map.hour.TableAt>) -> Option<Vec<Option<map.hour.LastChange>>> fails { map.hour.Withheld } {
+/// When each table that labels are made of changed last, but for who holds a province. None where nobody can say it, and within it for a table without rows to believe. None too while states or the looks of countries have a gap: a name that is missing for it says why,
+/// and that may be another reason in the next hour.
+fn tables_of(hour: map.hour.Hour, provinces: map.hour.TableAt, countries: map.hour.TableAt, states: Option<map.hour.TableAt>) -> Option<Vec<Option<map.hour.LastChange>>> fails { map.hour.Withheld } {
+    if hour.seen(.States)? != .Complete || hour.seen(.CountryAppearance)? != .Complete { return .None }
     let out: Vec<Option<map.hour.LastChange>> = [
         provinces.last_change([STATE_OF.column, POINTS.column])?, countries.last_change([COUNTRY_SLOT.column, COUNTRY_TAG.column])?, hour.whole(.CountryLinks)?.last_change([LINK_SLOT.column])?
     ]
