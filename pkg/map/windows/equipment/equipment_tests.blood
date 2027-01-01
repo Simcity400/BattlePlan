@@ -449,9 +449,10 @@ test "a list of ship names shows its first names, those afloat in grey, and says
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         // The first file that declares a list says of which kind it is, as the game reads the folders.
-        let mount = content.script.sample_mount(folder.path(), [("common/units/names_divisions/a.txt", "Men = { type = army }"), ("common/units/names_ships/a.txt", text.clone())])?
+        let mount = content.script.sample_mount(folder.path(), [("common/units/Names_Divisions/a.txt", "Men = { type = army } Wrong = { type = \"common/units/names_ships/\" }"), ("common/units/names_ships/a.txt", text.clone())])?
         defer content.script.close_sample(move mount)
-        let names: Result<content.texts.division_names.Database, str> = .Ok(content.texts.division_names.read(mount.layers(), content.script.sample_names())?.0)
+        let files = DesignFiles.read(mount.layers(), .Err("no rules"), content.script.sample_names())
+        assert files.notes_in("common/units/names_divisions").len() == 1 && files.notes_in("common/units/names_ships").is_empty()
         let read = content.parser.parse(text)?
         let .Some(fields) = read.items[0].value.items() else { assert false }
         let birds = ShipGroup.read("Birds", "BIRDS", fields)
@@ -459,11 +460,11 @@ test "a list of ship names shows its first names, those afloat in grey, and says
         let claims = NameClaims {}
         claims.take(b"FISH", 1, false)
         claims.in_yard(b"Whales")
-        let card = example_names(texts, names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims.clone()))
+        let card = example_names(texts, files.names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims.clone()))
         assert card.title == "Examples\n  HMS Heron\n  \u{11}gHMS Swan\u{11}!" && card.missing.is_empty()
         claims.in_yard(b"fish")
-        assert example_names(texts, names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims)).missing.len() == 1
-        let refused = example_names(texts, names, .Ship, "Men", [], .Ok(2), .Ok(NameClaims {}))
+        assert example_names(texts, files.names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims)).missing.len() == 1
+        let refused = example_names(texts, files.names, .Ship, "Men", [], .Ok(2), .Ok(NameClaims {}))
         assert refused.title.is_empty() && refused.missing.len() == 1
     }
 }

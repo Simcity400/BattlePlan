@@ -885,6 +885,7 @@ priv fn Site.ship_groups(site: Site, mut form: map.windows.host.Form, design: De
         choices.push(Choice { name: chosen_name(text_or_key(given.texts, group.title), content.parser.same_word(selected, group.key)), does: .Press(.Show(chosen.text())) })
     }
     if missing is .Some(why) { form.warn(why) }
+    for note in site.given.files.notes_in("common/units/names_ships") { form.warn(note) }
     show_drop_down(mut form, given, "equipment_names", "names_grid", "equipment_designer_name_group_entry", choices, mut portraits) { at, mut row =>
         row.text(given, "name", choices[at].name)
         if at > 0 { row.hover_all(given, examples[at - 1]) }

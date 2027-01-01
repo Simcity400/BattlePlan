@@ -23,7 +23,7 @@ struct NameGroup {
     rule: Vec<content.parser.Item>
     linked: Vec<str> = []
 }
-priv const NAMES: str = "common/units/names_divisions"
+const NAMES: str = "common/units/names_divisions"
 
 /// Once a campaign, beside the pictures: some dozen small files, milliseconds (my guess). Never in a frame.
 pub fn DivisionFiles.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> DivisionFiles needs { content.Reading } {
