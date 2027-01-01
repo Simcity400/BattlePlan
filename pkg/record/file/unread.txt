@@ -122,7 +122,7 @@ pkg/map/hour/rows.blood RowsOfTable.follow: Standing.Unreadable of the table, fo
 pkg/record/file/settled.blood Container.moves_from: the whole file may move, which only says that nothing of it can wait
 pkg/record/file/settled.blood Container.settled_to: none, which each of its two callers takes for the careful answer
 pkg/record/file/container.blood Container.continues: no, so nothing of the state before is kept and all of it is read anew
-pkg/map/hour/turn.blood HourColumns.finish HourColumns.finish_first Pair.go show: Standing.Unreadable of the table, for this hour alone
+pkg/map/hour/turn.blood HourColumns.finish HourColumns.finish_first Pair.go Pair.go_for_rows show: Standing.Unreadable of the table, for this hour alone
 pkg/map/view/hour_slot.blood HourSlot.go_later HourSlot.go_whole go_to: Standing.Unreadable of the table, for this hour alone (HourColumns.finish)
 pkg/map/input/march.blood march_to unit_order unit_under: the answer to a click, which is not kept
 pkg/map/view/scripts_asked.blood ScriptsAsked.read Singer.sing: MapJob.run marks the whole reply unread. LiveMap.accept forgets the request and drops the new worlds, offers and singers together
