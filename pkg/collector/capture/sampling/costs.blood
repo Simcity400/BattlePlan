@@ -101,7 +101,7 @@ priv const NO_COST: UnitCost = UnitCost { lines: 0, compared: 0, walked: 0, copi
 /// Sums over the hours of a kind, by the places of the units and of the tables.
 priv struct Sums { hours: u64, pass_ns: u64, dealt_ns: u64, list: ListCost, units: Vec<UnitCost>, tables: Vec<TableCost> }
 priv fn Sums.nothing() -> Sums {
-    Sums { hours: 0, pass_ns: 0, dealt_ns: 0, list: ListCost {}, units: Vec.filled(UNITS.len(), NO_COST), tables: Vec.filled(record.tables.TABLE_COUNT, TableCost { gate_ns: 0, beside_ns: 0 }) }
+    Sums { hours: 0, pass_ns: 0, dealt_ns: 0, list: ListCost {}, units: Vec.filled(UNITS.len(), NO_COST), tables: Vec.filled(record.tables.TABLE_COUNT, TableCost { gate_ns: 0, beside_ns: 0, gate_cycles: 0, beside_cycles: 0 }) }
 }
 
 pub struct Costs {
@@ -219,6 +219,7 @@ pub fn Costs.add(mut costs: Costs, times: collector.timing.TableTimes, units: [(
 
 /// How long the reading took behind the gate, and the making of each table by its place: for `Hour.took`, once, behind the last `telling`. The hour is counted with that.
 pub fn Costs.take(mut costs: Costs, at: collector.projection.At) -> (u64, Vec<u64>) {
+    let cycles = [costs.gate.take_cycles(), costs.beside.take_cycles()]
     let gate = costs.gate.take()
     let beside = costs.beside.take()
     let units = std.mem.replace(mut costs.units, Vec.filled(UNITS.len(), NO_COST))
@@ -226,7 +227,7 @@ pub fn Costs.take(mut costs: Costs, at: collector.projection.At) -> (u64, Vec<u6
     costs.pass_ns = 0
     costs.last_ns = pass_ns
     for unit in units { costs.last_ns += unit.gate_ns }
-    costs.sums[kind_of(at)].add(units, pass_ns, gate, beside)
+    costs.sums[kind_of(at)].add(units, pass_ns, gate, beside, cycles)
     costs.sums[kind_of(at)].dealt_ns += std.mem.replace(mut costs.dealt_ns, 0)
     costs.sums[kind_of(at)].list.add(std.mem.replace(mut costs.list, ListCost {}))
     if kind_of(at) != WHOLE && costs.last_ns > costs.slowest.held_ns { costs.slowest = Slowest { hour: at.hour, held_ns: costs.last_ns, pass_ns, units: move units } }
@@ -234,7 +235,7 @@ pub fn Costs.take(mut costs: Costs, at: collector.projection.At) -> (u64, Vec<u6
     for i in 0..gate.len() { both.push(gate[i].saturating_add(beside[i])) }
     (costs.last_ns, both)
 }
-priv fn Sums.add(mut sums: Sums, units: [UnitCost], pass_ns: u64, gate: [u64], beside: [u64]) {
+priv fn Sums.add(mut sums: Sums, units: [UnitCost], pass_ns: u64, gate: [u64], beside: [u64], cycles: [Vec<u64>]) {
     sums.hours += 1
     sums.pass_ns += pass_ns
     for i in 0..units.len() {
@@ -250,10 +251,14 @@ priv fn Sums.add(mut sums: Sums, units: [UnitCost], pass_ns: u64, gate: [u64], b
     for i in 0..gate.len() {
         sums.tables[i].gate_ns += gate[i]
         sums.tables[i].beside_ns += beside[i]
+        sums.tables[i].gate_cycles += cycles[0][i]
+        sums.tables[i].beside_cycles += cycles[1][i]
     }
 }
 /// The hour at hand was given up: what it has cost belongs to none.
 pub fn Costs.drop(mut costs: Costs) {
+    let _ = costs.gate.take_cycles()
+    let _ = costs.beside.take_cycles()
     let _ = costs.gate.take()
     let _ = costs.beside.take()
     costs.pass_ns = 0
@@ -317,7 +322,13 @@ priv fn ListCost.add(mut all: ListCost, one: ListCost) {
     all.bytes = one.bytes
 }
 @derive(Copy, Eq, std.Json)
-pub struct TableCost { pub gate_ns: u64, pub beside_ns: u64 }
+pub struct TableCost {
+    pub gate_ns: u64
+    pub beside_ns: u64
+    /// Of each of them, what the thread that has read or told worked itself (`TableTimes.working`). 0 for the many tables that nobody asks this of.
+    pub gate_cycles: u64
+    pub beside_cycles: u64
+}
 
 /// `reading` in `status.json`.
 @derive(std.Json)

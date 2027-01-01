@@ -39,3 +39,24 @@ test "a spread is told exactly" {
     one.add(5)
     assert one.status() == SpreadStatus { calls: 1, total_ns: 5, mean_ns: 5.0, p50_ns: 5, p95_ns: 5, p99_ns: 5, max_ns: 5 }
 }
+
+test "a table's own work is counted beside the clock, joined over the threads, and handed over once" {
+    provide { collector.slots.Native, std.sys.Clock.Live } {
+        let (times, other) = (TableTimes.new(), TableTimes.new())
+        let clock = std.time.Timer.start()
+        let sum: u64 = 0
+        times.working(.States) { mut _t => while clock.elapsed_ns() < 3_000_000 { sum = sum.wrapping_mul(31).wrapping_add(clock.elapsed_ns()) } }
+        other.working(.States) { mut _t => while clock.elapsed_ns() < 6_000_000 { sum = sum.wrapping_mul(31).wrapping_add(clock.elapsed_ns()) } }
+        assert sum != 0
+        let at = std.arena.Ordinal.index(record.tables.Table.States)
+        let own = other.take_cycles()
+        assert own[at] > 0 && other.take_cycles()[at] == 0
+        other.working(.States) { mut _t => while clock.elapsed_ns() < 9_000_000 { sum = sum.wrapping_mul(31).wrapping_add(clock.elapsed_ns()) } }
+        times.add(other)
+        // Within another table's time both go to that one.
+        times.timed(.Fleets) { mut times => times.working(.Politics) { mut _t => while clock.elapsed_ns() < 11_000_000 { sum = sum.wrapping_mul(31).wrapping_add(clock.elapsed_ns()) } } }
+        let both = times.take_cycles()
+        assert both[at] > 0 && times.take()[at] >= 1_000_000
+        for i in 0..both.len() { assert i == at || both[i] == 0 }
+    }
+}
