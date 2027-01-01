@@ -2972,7 +2972,8 @@ test "a room that goes from one memory to the one that takes its place tells of 
                 let guest = Guest { room: map.hour.Pair.of(one.history, held.all), reads: [], since: .None, cells: 0, rows: 0 }
                 for hour in [here.hour, here.hour + 7] { guest.look_in(on, one, held.all, record.file.RunHour { run: here.run, hour })? }
                 guest.since = .None
-                (guest.cells, guest.rows) = (0, 0)
+                guest.cells = 0
+                guest.rows = 0
                 for hour in [there.hour, there.hour + 7, there.hour + 20] { guest.look_in(on, other, held.all, record.file.RunHour { run: there.run, hour })? }
                 assert most < 5_000 || guest.cells > 0 && guest.rows > 0
             }
