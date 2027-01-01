@@ -4,6 +4,7 @@ namespace map.windows.land_combat.host
 /// What windows and the cards of battles are read from. It holds only views: copy it freely.
 @derive(Copy)
 pub struct WindowGiven {
+    pub weather: Option<view map.cards.Weather> = .None
     pub on: view record.file.Recording
     pub kept: view record.hour.Kept
     pub line: view record.hour.Line
@@ -465,8 +466,8 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     }
     room.note("scripts", mut clock)
     if given.gives_way() { return made }
-    if ask.selection is .State(_) {
-        room.speech.regions.temperatures.follow(mut room.book, given.on, given.kept, given.world, at, given.way)
+    if ask.selection is .State(province) {
+        room.speech.regions.temperatures.follow(mut room.book, given.on, given.kept, given.world, at, province, given.weather, given.way)
         room.note("temperatures", mut clock)
         if given.gives_way() { return made }
     }

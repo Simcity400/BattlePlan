@@ -61,6 +61,15 @@ pub fn Memo.retain_held(mut memo: Memo, alive: (u64, i32) -> bool) {
     memo.held.retain { held => alive(branch, held.hour) }
 }
 
+/// Keep the last `count` answers and the one a second reader is going on from, however far apart their hours were.
+pub fn Memo.keep_recent(mut memo: Memo, count: u64, also: Option<i32> = .None) {
+    let older = memo.held.len().saturating_sub(count)
+    for i in 0..older {
+        let at = older - i - 1
+        if also != .Some(memo.held[at].hour) { let _ = try memo.held.remove(at) }
+    }
+}
+
 priv fn Memo.keep(mut memo: Memo, move simulation: Option<Simulation>) {
     memo.simulation = simulation
     memo.scratch.witness = .None
@@ -70,6 +79,10 @@ priv fn Memo.keep(mut memo: Memo, move simulation: Option<Simulation>) {
 /// caller knows them.
 pub fn Memo.states<R: ProvinceRows>(mut memo: Memo, branch: u64, hour: i32, rows: R, plan: Result<Plan, str>, changed: Option<[uint.U128]>) -> [State] from { memo } fails { game.Refused } {
     memo.states_with(branch, hour, rows, plan, changed, { => false }, { mut own, content, seed, collect, mut scratch => try own.advance(content, seed, collect, mut scratch) })?
+}
+/// The same until `stops` says so, which is asked before each hour of the pass: then it refuses (`was_stopped`), and the next call goes on from the hours that it has.
+pub fn Memo.states_until<R: ProvinceRows>(mut memo: Memo, branch: u64, hour: i32, rows: R, plan: Result<Plan, str>, stops: () -> bool) -> [State] from { memo } fails { game.Refused } {
+    memo.states_with(branch, hour, rows, plan, .None, stops, { mut simulation, own, seed, collect, mut scratch => try simulation.advance(own, seed, collect, mut scratch) })?
 }
 /// The same by all threads. `changes` then names nothing. `stops` is asked before each hour of the pass: with a yes it refuses (`was_stopped`), and the next call goes on from the hours that it has.
 pub fn Memo.states_by_all<R: ProvinceRows>(mut memo: Memo, branch: u64, hour: i32, rows: R, plan: Result<Plan, str>, stops: () -> bool) -> [State] from { memo } needs { std.tasks.Tasks } fails { game.Refused } {

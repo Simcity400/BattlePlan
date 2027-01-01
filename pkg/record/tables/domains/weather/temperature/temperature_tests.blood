@@ -178,6 +178,22 @@ test "temperatures that gave way go on from the hours that they have" {
     }
 }
 
+test "a reader twelve hours behind goes on from the last request before its hour" {
+    let plan: Result<Plan, str> = .Ok(Plan.new(content()))
+    let seeds = [Option<u32>.Some(i) for i in 0..124u32]
+    let memo = Memo.holding()
+    for (hours, steps) in [(100u64, 100u64), (124, 24), (112, 12)] {
+        let expected = after(content(), 1, anchored(), seeds[..hours])?
+        let given = rows(anchored(), HOUR - 1, seeds[..hours], expected.witness())
+        let asked = std.sync.Atomic.new(0u64)
+        let states = memo.states_until(1, expected.hour, given, plan, { => asked.fetch_add(1, .AcqRel) >= steps })?
+        assert states == expected.states && asked.load(.Acquire) == steps
+        memo.keep_recent(4)
+    }
+    memo.keep_recent(1)
+    assert memo.held() == 1
+}
+
 test "a later hour of the same pass needs no province read again, and no other pass goes on from it" {
     let plan: Result<Plan, str> = .Ok(Plan.new(content()))
     let seeds: Vec<Option<u32>> = [.Some(0x9e37_79b9), .None, .Some(77), .Some(5)]

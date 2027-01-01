@@ -187,14 +187,14 @@ pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) {
     for name in [SLOT_STRIP, NO_BUILDING, NO_INTEL] { let _ = out.sprites.insert(std.bytes.of_str(name)) }
 }
 
-/// What these windows work out once and go on from: temperatures from the hour before, distances over the sea. One for each `WindowRoom`, in its `Speech`, as long as its recording is open.
+/// The temperature of the province shown and distances over the sea. One for each `WindowRoom`, in its `Speech`, as long as its recording is open.
 pub struct RegionRoom {
     temperatures: map.cards.Temperatures
     ways: map.counters.naval.SeaWays
     /// What the words of the recording say of resources: for as long as no word comes to them (`WindowRoom.know`).
     resource_words: Option<map.base.sight.ResourceWords> = .None
 }
-pub fn RegionRoom.new() -> RegionRoom { RegionRoom { temperatures: map.cards.Temperatures.new(), ways: map.counters.naval.SeaWays.new() } }
+pub fn RegionRoom.new() -> RegionRoom { RegionRoom { temperatures: map.cards.Temperatures.new(true), ways: map.counters.naval.SeaWays.new() } }
 
 /// The columns of the window of a state, besides those that names of countries, resources and temperatures need.
 priv const STATE_READS: [record.derive.Reads; 35] = [

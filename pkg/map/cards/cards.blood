@@ -139,6 +139,7 @@ pub struct CardScripts { pub facts: view script.triggers.Facts, pub content: vie
 /// What a card is made from. It holds only views: copy it freely.
 @derive(Copy)
 pub struct CardGiven {
+    pub weather: Option<view Weather> = .None
     pub on: view record.file.Recording
     pub kept: view record.hour.Kept
     pub line: view record.hour.Line
@@ -240,7 +241,7 @@ priv fn CardRoom.found_card(mut room: CardRoom, given: CardGiven, ask: Ask) -> O
     room.found_names = CountryWords.new()
     if ask.wants_scripts() && !map.base.gives_way(given.way) { room.scripts.tune(given) }
     let tells_weather = ask is .Province { card, .. } && card is .Location { .. }
-    if tells_weather { room.temperatures.follow(mut room.found.book, given.on, given.kept, given.world, given.moment.at, given.way) }
+    if tells_weather && ask is .Province { province, .. } { room.temperatures.follow(mut room.found.book, given.on, given.kept, given.world, given.moment.at, province, given.weather, given.way) }
     loop {
         if map.base.gives_way(given.way) { return .Some(map.base.Tooltip.default()) }
         let rosters = if tells_weather && ask is .Province { province, .. } { rosters_for(given, room.found.rows, province) } else { AirRosters.nothing() }
@@ -358,7 +359,7 @@ priv fn CardRoom.place_card(mut room: CardRoom, given: CardGiven, province: u32,
         room.fell = .Some("its rows are not enough")
         return .None
     }
-    room.temperatures.follow(mut room.near.book, given.on, given.kept, given.world, given.moment.at, given.way)
+    room.temperatures.follow(mut room.near.book, given.on, given.kept, given.world, given.moment.at, province, given.weather, given.way)
     if map.base.gives_way(given.way) { return .Some(map.base.Tooltip.default()) }
     let rosters = rosters_for(given, room.near.rows, province)
     let own = if given.rosters.is_unread() { CardGiven { rosters, ..given } } else { given }
@@ -379,7 +380,9 @@ pub fn CardRoom.make_of_tables(mut room: CardRoom, given: CardGiven, ask: Ask) -
     let rosters = if ask is .Province { province, card, .. } && card is .Location { .. } { rosters_for(given, room.rows, province) } else { AirRosters.nothing() }
     let given = if given.rosters.is_unread() { CardGiven { rosters, ..given } } else { given }
     if (ask.wants_scripts() || ask.searches(room.rows.frame)) && !map.base.gives_way(given.way) { room.scripts.tune(given) }
-    if ask is .Province { card, .. } && card is .Location { .. } && !map.base.gives_way(given.way) { room.temperatures.bring(RowsGiven { world: given.world, frame: room.rows.frame, links: room.rows.links }, given.moment.at.run, given.way) }
+    if ask is .Province { province, card, .. } && card is .Location { .. } && !map.base.gives_way(given.way) {
+        room.temperatures.bring(RowsGiven { world: given.world, frame: room.rows.frame, links: room.rows.links }, given.moment.at, province, given.weather, given.way)
+    }
     if map.base.gives_way(given.way) { return Card { tip: map.base.Tooltip.default(), held: record.hour.Held.at(given.moment.at.hour) } }
     let tip = room.written(given, ask)
     // A text may ask for a part of the files that nobody has read: then it is read and the card written again.
