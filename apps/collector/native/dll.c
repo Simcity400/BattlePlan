@@ -130,10 +130,12 @@ static void begin_questions(void) {
     questions = core_thread(answer_questions);
     if (!questions) core_step("the recorder's questions can't be answered: no thread for them", NULL, -1);
 }
-static int end_questions(void) {
-    if (!questions) return 1;
+static void stop_questions(void) {
     atomic_store(&questions_over, 1);
     WakeByAddressAll(&questions_over);
+}
+static int end_questions(void) {
+    if (!questions) return 1;
     int is_over = WaitForSingleObject(questions, core_patience()) == WAIT_OBJECT_0;
     CloseHandle(questions);
     questions = NULL;
@@ -177,11 +179,19 @@ static void still_writing(u64 waiting) {
     core_step("still_writing", NULL, (i64)waiting);
 }
 
+static void last_words(HMODULE module) {
+    static uint8_t error[600];
+    u64 length = 0;
+    u32 core_has_session(void);
+    core_phase = P_STATUS;
+    if (core_has_session() && !step(tells, module)) core_tell_plainly(session, *stays != 0);
+    if (core_reason(error, sizeof error - 1, &length)) write_beside(module, L"collector.error.txt", (const char *)error);
+    if (*stays) write_beside(module, L"collector.resident.txt", stays);
+}
+
 static u32 is_opened;
 void core_recording_opened(void) { is_opened = 1; }
 static void finish(HMODULE module) {
-    static uint8_t error[600];
-    u64 length = 0;
     Account account;
     void core_walk_ends(void);
     core_walk_ends();
@@ -191,6 +201,7 @@ static void finish(HMODULE module) {
     core_flushes_stop();
     core_hours_close();
     core_read_to_the_end();
+    stop_questions();
     core_step("hourly_restored", NULL, take_out(THE_HOUR));
     int is_quiet = core_reader_stop();
     if (!core_crew_stop(CREW_READERS)) { is_quiet = 0; stay("a thread that helps to read doesn't end"); }
@@ -216,21 +227,21 @@ static void finish(HMODULE module) {
     if (is_opened && is_quiet) core_tell_detached();
     else if (is_opened) core_step("history_not_released: a thread that may use its files doesn't end", NULL, -1);
     core_step("spool_finished", NULL, -1);
-    if (!*stays && !step(looks_for_quiet, module)) stay("nobody could say whether a thread is still in it");
     if (!*stays) core_answer(keeps_last_fields, NULL, OWN);
+    u32 had_stopped = atomic_load(&core_stopped), had_to_stay = *stays != 0;
+    last_words(module);
+    core_step("done", NULL, -1);
+    let_go(OUTPUT); core_witness_close();
+    if (held[DONE]) SetEvent(held[DONE]);
+
+    core_phase = P_TEARDOWN;
+    if (!*stays && !step(looks_for_quiet, module)) stay("nobody could say whether a thread is still in it");
     if (!*stays && !step(releases, NULL)) stay("what the hooks built can't be taken back");
     if (!*stays) { core_marks_close(); core_notes_end(); }
+    if ((*stays && !had_to_stay) || (atomic_load(&core_stopped) && !had_stopped)) last_words(module);
     core_step(*stays ? "retained" : "released", NULL, -1);
-
-    u32 core_has_session(void);
-    core_phase = P_STATUS;
-    if (core_has_session() && !step(tells, module)) core_tell_plainly(session, *stays != 0);
     if (!*stays) core_reader_close();
-    if (core_reason(error, sizeof error - 1, &length)) write_beside(module, L"collector.error.txt", (const char *)error);
-    if (*stays) write_beside(module, L"collector.resident.txt", stays);
-    core_step("done", NULL, -1);
-    let_go(OUTPUT); core_witness_close(); let_go(PROGRESS);
-    if (held[DONE]) SetEvent(held[DONE]);
+    let_go(PROGRESS);
     let_go(READY); let_go(DETACH); let_go(DONE);
     if (!*stays) { let_go(NAME); let_go(IDLE); }
 }

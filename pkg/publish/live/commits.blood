@@ -156,6 +156,16 @@ pub fn LiveWriter.work_ahead(mut writer: LiveWriter, orders: Orders, mut heard: 
     writer.tell_finder(lent)?
     if writer.hours > 0 || (orders.saves && !writer.is_saved()) { writer.commit(writer.place(), false, orders, mut heard, lent)? }
 }
+/// The same without a commit, for an end that is told in a moment: that one commits, and then only once. A commit waits twice for the disk, and on a busy one the end would come behind both.
+pub fn LiveWriter.lay_ahead(mut writer: LiveWriter, lent: Lent) needs { publish.Outside } fails { Failed } {
+    if writer.file.is_none() || writer.is_finished || writer.catching.is_some() || writer.hours == 0 { return }
+    writer.tell_finder(lent)?
+    writer.take_parts(lent)?
+    let file = writer.take_file()?
+    let done = try file.lay_ahead({ => lent.pace.is_alone() })
+    writer.put_back(move file)
+    if done is .Err(why) { fail .Recording(why) }
+}
 priv fn LiveWriter.is_saved(writer: LiveWriter) -> bool { if writer.file is .Some(file) { file.saved() == .Some(file.file.newest()) } else { false } }
 
 /// Commits the end of the capture, and nothing else: somebody waits. What grows with the campaign was done beside its hours. What came since the last compaction stays as it lies, thousands of

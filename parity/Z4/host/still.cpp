@@ -810,7 +810,7 @@ static void one_of_ours_inside() {
     for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
     InTheWay somebody((const void *)r.look_at, (void (*)())GetProcAddress(r.module, "core_enlist"));
     SetEvent(r.detach);
-    check(!r.wait_done(2500) && has(r.file(L"progress"), " spool_finished") && original.same(), "the hooks go though a thread that counts as ours isn't stopped for them, but as long as it stands in the DLL that stays");
+    check(r.wait_saved() && !wait_until([&] { return r.has_left(); }, 2500) && original.same(), "the hooks go though a thread that counts as ours isn't stopped for them, but as long as it stands in the DLL that stays");
     somebody.leaves();
     check(r.wait_done() && r.wait_gone(), "once it is out the DLL goes");
     check_left(r, nullptr);

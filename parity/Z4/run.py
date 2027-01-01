@@ -66,7 +66,7 @@ PACKAGES = ("codec", "collector", "engine", "exe", "game", "record", "sys", "x86
 SCENARIOS = """play crowded held unproved unreadable within overrun hour-pending double-hour inside-update inside-midnight stopped-inside hangs-inside hangs-behind hangs-in-ours hangs-writing last-overtaken last-owed last-bare last-refused last-unproved cut frame-memory poor poor-thread
     poor-for-good part-written unnamed straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after
     trap-escaped trap-read trap-kept trap-again trap-again-held trap-held trap-part trap-errand trap-errand-again trap-job trap-tell trap-tell-held trap-locked-read trap-locked-hook trap-storm refused question-trap trap-write trap-written trap-runtime trap-steps
-    trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing slow-writer lingering ending exit-inside refuse
+    trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing slow-writer lingering leaves-behind ending exit-inside refuse
     blocked quit quit-reading repeat
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family refused-alone busy-family files long-path witness-slow slow-finish slow-answers between requests
     not-continued damaged-length cores cores-four exceptions trap-nested trap-nobody bad-pointer-read bad-pointer-hook too-deep-read too-deep-hook bad-pointer-part too-deep-part bad-pointer-job too-deep-job bad-pointer-held too-deep-held bad-pointer-locked too-deep-locked too-deep-heap look-only trap-hour paused paused-held

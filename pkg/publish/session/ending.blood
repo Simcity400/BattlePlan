@@ -341,7 +341,7 @@ priv fn retire_after_publication(folder: str, deferred: [(u32, u32, bool)], clos
 /// Commits what is in the recording and gives it its place and name, while hours of it still wait in the journal and its writer goes on.
 priv fn Campaign.end_early(mut campaign: Campaign, places: Places, saves: bool, naming: Naming, lent: publish.live.Lent) -> Ended needs { publish.Outside } fails { publish.Failed } {
     let since = std.sys.Clock.now()
-    campaign.work_ahead(places, Way { saves, is_over: true, has_names: false, is_packing_facts: false, rhythm: publish.live.AT_THE_END }, lent)?
+    campaign.work_ahead(places, Way { saves, is_over: true, has_names: false, is_packing_facts: false, rhythm: publish.live.AT_THE_END }, true, lent)?
     if saves && (try campaign.name_early(places, naming)) is .Err(publish.Failed { why }) {
         // One that lies among the others already is saved also under the name that it had while it was recorded, and the end names it again.
         if campaign.path() is .Some(path) && is_unsaved_recording(path) { fail publish.Failed { why } }

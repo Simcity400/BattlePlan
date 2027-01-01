@@ -475,6 +475,17 @@ fn Writer.commit_in_steps(mut writer: Writer, step: () -> bool) needs { Writing 
     writer.or_shut(move done)?
 }
 
+/// Lays down what a commit would and hands it to the system, without a wait for the disk. Nothing names it yet: whoever reads the file, or finds it after a power cut, has the newest revision as before.
+pub fn Writer.lay_ahead(mut writer: Writer, step: () -> bool) needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
+    let done = try writer.laid(step)
+    writer.or_shut(move done)?
+}
+priv fn Writer.laid(mut writer: Writer, step: () -> bool) needs { Writing } fails { NotWritten } {
+    for at in 0..writer.runs.len() { let _ = writer.settle_run(at, false, [], step)? }
+    writer.file.flush()?
+}
+
 priv fn Writer.committed(mut writer: Writer, step: () -> bool) needs { Writing } fails { NotWritten } {
     let open: Vec<record.file.RunRef> = []
     for at in 0..writer.runs.len() { open.push(writer.settle_run(at, false, [], step)?) }

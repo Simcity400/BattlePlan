@@ -48,7 +48,17 @@ struct Recorder {
     bool attach(Lies lies) { prepare(lies); return inject() && wait_ready(); }
     bool attach() { return attach(Lies{}); }
     bool reads() { return wait_until([&] { return look().admitted != 0; }, 30000); }
-    bool wait_done(DWORD patience = 60000) { return WaitForSingleObject(done, patience) == WAIT_OBJECT_0; }
+    bool wait_saved(DWORD patience = 60000) { return WaitForSingleObject(done, patience) == WAIT_OBJECT_0; }
+    bool has_left() const {
+        std::string steps = file(L"progress");
+        size_t end = steps.rfind(" detach_requested\n");
+        return end != std::string::npos && (steps.find(" released\n", end) != std::string::npos || steps.find(" retained\n", end) != std::string::npos);
+    }
+    bool wait_done(DWORD patience = 60000) {
+        if (!wait_saved(patience)) return false;
+        wait_until([&] { return has_left(); }, 20000);
+        return true;
+    }
     bool wait_gone(DWORD patience = 60000);
     bool leave() { SetEvent(detach); return wait_done() && wait_gone(); }
     void close();

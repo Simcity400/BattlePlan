@@ -1102,6 +1102,24 @@ static void slow_writer() {
     check_game();
 }
 
+static void leaves_behind() {
+    Recorder r(dll, folder);
+    check(r.attach(), "ready");
+    for (int i = 0; i < 10; i++) play_hour();
+    HANDLE thread = CreateThread(nullptr, 0, (LPTHREAD_START_ROUTINE)(void *)r.look_at, malloc(sizeof(Look)), CREATE_SUSPENDED, nullptr);
+    SetEvent(r.detach);
+    bool saved = r.wait_saved();
+    check(saved && !r.has_left() && GetModuleHandleW((r.bin + L"\\collector.dll").c_str()), "the recorder goes on while a thread still keeps the DLL in the game");
+    std::string status = r.status();
+    check(has(status, "\"state\":\"detached\"") && has(status, "\"drain_complete\":true") && r.is_folder_free(), "by then the last status is there, and the recordings are free: %s", status.c_str());
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    ResumeThread(thread);
+    check(WaitForSingleObject(thread, 60000) == WAIT_OBJECT_0 && r.wait_gone(), "that thread finds its code still there, and then the DLL goes");
+    CloseHandle(thread);
+    check_left(r, nullptr);
+    check_game();
+}
 static void lingering() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -1824,7 +1842,7 @@ int wmain(int argc, wchar_t **argv) {
         {L"measure-hours", [] { Recorder r(dll, folder); measure_hours(r); }},
         {L"trap-runtime", [] { trap(AT_RUNTIME, "the collector's own thread: ", true); }}, {L"trap-steps", trap_steps}, {L"trap-for-good", trap_for_good},
         {L"frame-memory", frame_memory}, {L"unnamed", unnamed}, {L"sleeper", sleeper}, {L"hour-pending", hour_pending}, {L"double-hour", double_hour}, {L"crowded", crowded}, {L"exit-inside", exit_inside}, {L"inside-update", inside_update}, {L"inside-midnight", inside_midnight}, {L"stopped-inside", stopped_inside}, {L"hangs-inside", [] { hangs_inside(false); }}, {L"hangs-behind", [] { hangs_inside(true); }}, {L"hangs-in-ours", hangs_in_ours}, {L"hangs-writing", hangs_writing}, {L"last-overtaken", last_overtaken}, {L"last-owed", last_owed}, {L"last-bare", [] { last_alone(true, true); }}, {L"last-refused", [] { last_alone(true, false); }}, {L"last-unproved", [] { last_alone(false, false); }},
-        {L"poor", poor}, {L"poor-thread", poor_thread}, {L"part-written", part_written}, {L"poor-for-good", poor_for_good}, {L"functions", functions}, {L"quit-reading", quit_reading}, {L"blocked", blocked}, {L"ended", ended}, {L"straggler", [] { straggler(false); }}, {L"straggler-foreign", [] { straggler(true); }}, {L"within", within}, {L"cut", cut}, {L"overrun", overrun}, {L"standing", standing}, {L"slow-writer", slow_writer}, {L"lingering", lingering},
+        {L"poor", poor}, {L"poor-thread", poor_thread}, {L"part-written", part_written}, {L"poor-for-good", poor_for_good}, {L"functions", functions}, {L"quit-reading", quit_reading}, {L"blocked", blocked}, {L"ended", ended}, {L"straggler", [] { straggler(false); }}, {L"straggler-foreign", [] { straggler(true); }}, {L"within", within}, {L"cut", cut}, {L"overrun", overrun}, {L"standing", standing}, {L"slow-writer", slow_writer}, {L"lingering", lingering}, {L"leaves-behind", leaves_behind},
         {L"stale-throw", [] { stale(true); }}, {L"stale-trap", [] { stale(false); }},
         {L"trap-escaped", [] { escape(THROW, 3, true); }},
         {L"throw-1", [] { escape(THROW, 1, false); }}, {L"throw-2", [] { escape(THROW, 2, false); }}, {L"throw-3", [] { escape(THROW, 3, false); }},
