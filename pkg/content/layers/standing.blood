@@ -294,8 +294,8 @@ struct Held {
     quiet: Option<u64>
     /// What was read, by its true place and a digest of its bytes, in layers whose files have none that could refuse them.
     read: Map<str, u64>
-    /// How often the pictures of the mods were read, by the names that their layers have for them, in small letters. Only up: who came later counts too.
-    pictures_read: Map<str, u32> = Map.new()
+    /// How often somebody asked for the files of the mods, with or without success, by the names that their layers have for them, in small letters: who came later counts too, and whoever only compared what a file says doesn't (`Layers.look_into`).
+    mods_read: Map<str, u32> = Map.new()
     /// Files that changed under the mount and whose new state it stands for since (`Mount.take_over`), by their places.
     taken_over: Map<str, FileStamp> = Map.new()
     /// The first file that a read found changed.
@@ -404,14 +404,17 @@ fn Standing.reads_alike(standing: Standing, file: str, name: str, bytes: [u8], s
         alike
     }
 }
-fn Standing.count_picture(standing: Standing, name: [u8]) {
-    let lower = content.parser.lower(name)
-    if !content.layers.is_picture(lower) { return }
-    let key = display(lower)
+fn Standing.count_read(standing: Standing, name: [u8]) {
+    let key = display(content.parser.lower(name))
     standing.held.with { mut held =>
-        let times = (held.pictures_read.get_cloned(key) ?? 0) + 1
-        held.pictures_read.insert(key.clone(), times)
+        let times = (held.mods_read.get_cloned(key) ?? 0) + 1
+        held.mods_read.insert(key.clone(), times)
     }
+}
+/// Nothing was made of the last reading.
+fn Standing.forget_read(standing: Standing, name: [u8]) {
+    let key = display(content.parser.lower(name))
+    standing.held.with { mut held => if held.mods_read.get_cloned(key) is .Some(times) && times > 0 { held.mods_read.insert(key.clone(), times - 1) } }
 }
 /// Whether the mount stands for this state of a file that is another one than when it was listed.
 fn Standing.stands_for(standing: Standing, path: str, now: FileStamp) -> bool {

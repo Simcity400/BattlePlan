@@ -113,7 +113,7 @@ fn Basis.has_texts_of(basis: Basis, layers: content.layers.Layers, ask: LoadAsk)
     let .Some(paths) = now.edits_since(before)? else { return false }
     !paths.any({ path => content.texts.localisation.is_read(std.bytes.of_str(path), ask.language) })
 }
-/// Only a change to files used by the interface can keep the same terrain.
+/// What a save changes that doesn't touch the land: the interface, its texts and pictures, or nothing at all where no part of the map was made of the saved files. None: the map has to be read anew.
 pub fn Basis.revised_interface(basis: Basis, mount: content.layers.Mount, ask: LoadAsk, stop: content.layers.Stop) -> Option<InterfaceRevision> needs { content.Reading } fails { content.Failure } {
     let changed = mount.edits_since(basis.mount)?
     let .Some(paths) = changed else { return .None }
@@ -145,6 +145,7 @@ pub fn Basis.revised_interface(basis: Basis, mount: content.layers.Mount, ask: L
             sprites = sprites || registry
             continue
         }
+        if basis.mount.has_not_read(mount, path) { continue }
         if !basis.mount.used_file("map-icons", path) { return .None }
         if !(path.ends_with(".dds") || path.ends_with(".tga") || path.ends_with(".png")) { return .None }
         if !art.has(path)? { edit.rebuild_sprites = true; continue }

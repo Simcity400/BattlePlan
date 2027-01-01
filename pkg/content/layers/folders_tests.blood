@@ -209,6 +209,44 @@ test "a picture of a kind that only this reader doesn't know is told from one th
     assert short is .Some(cut) && !cut.is_only_unread() && empty is .Some(none) && !none.is_only_unread()
 }
 
+test "a saved file that nothing was made of is known for that, and one that a piece or a reader used is not" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let room = std.r#test.TempDir.with_prefix("unread-mod")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = room.path().replace("\\", "/")
+        installation(root)?
+        put("$root/mods/A/descriptor.mod", "name=\"Mist\"\n")?
+        let names = ["events/one.txt", "common/units/foot.txt", "common/units/horse.txt", "events/seen.txt", "events/gone.txt"]
+        for name in names { put("$root/mods/A/$name", "one")? }
+        let folder = choose_mod_folder("$root/mods/A")?
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", mod_folders: [folder.clone()] }
+        let choices = [content.layers.visual.Choice { id: folder.id(), name: folder.name.clone() }]
+        let (stop, memory) = (Stop.new(), Memory.new())
+        let (mount, _) = gather_start(options, choices, stop, mut memory)?
+        defer { let _ = mount.close() }
+        mount.words = content.script.Vocabulary.none()
+        mount.keep_in("$root/pieces", "1")
+        // Two kept pieces, one of which asks for a layer's own copy, a plain reader, and somebody who only compares.
+        let of_mod = mount.layers.find_index({ layer => layer.role is .Mod | .Visual }) ?? 0
+        let _ = mount.layers().kept("foot", "1", { stack => match (try stack.read("common/units/foot.txt")) { .Ok(bytes) => .Ok(bytes.len()), .Err(failure) => .Err(failure.clone()) } })?
+        let _ = mount.layers().presentation().kept("horse", "1", { stack => match (try stack.read_copy(of_mod, "common/units/horse.txt")) { .Ok(bytes) => .Ok(bytes.len()), .Err(failure) => .Err(failure.clone()) } })?
+        let _ = mount.layers().presentation().read_uncovered("events/seen.txt")?
+        let _ = mount.layers().presentation().look_into(of_mod, "events/one.txt")?
+        // One that another program has just taken away when somebody asks for it: what he made of that hangs on the file as well.
+        std.sys.Fs.remove("$root/mods/A/events/gone.txt")?
+        let is_refused = (try mount.layers().presentation().read_uncovered("events/gone.txt")).is_err()
+        for name in names { put("$root/mods/A/$name", "another")? }
+        put("$root/mods/A/events/new.txt", "new")?
+        let (now, _) = gather_start(options, choices, stop, mut memory, .Some(mount))?
+        defer { let _ = now.close() }
+        let unread = [mount.has_not_read(now, name) for name in names]
+        let is_new_unread = mount.has_not_read(now, "events/new.txt")
+        now.go_on_from(mount)
+        assert is_refused && unread == [true, false, false, false, false] && !is_new_unread
+        assert now.times_read("events/seen.txt") == 1 && now.rests_on("common/units/horse.txt") && now.rests_on("common/units/foot.txt")
+    }
+}
+
 test "a mount takes a saved picture over, and looks for changes from there" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let room = std.r#test.TempDir.with_prefix("taken-mod")?
