@@ -27,8 +27,8 @@ priv fn ControlsPicture.close(move own: ControlsPicture) needs { wgpu.Gpu } {
 
 /// A part on its way back, with a hand of its own on the card. `is_bgra`: in the order that the desktop wants.
 pub linear struct ControlsRead { number: u64, card: wgpu.Card, copied: CopiedPart, whole: window.Size, is_bgra: bool }
-/// What came of it.
-pub struct ControlsDone { number: u64, read: Result<window.Picture, str> }
+/// What came of it. `is_large`: the driver gets its memory back only once somebody asks (`wgpu.ALONE`).
+pub struct ControlsDone { number: u64, read: Result<window.Picture, str>, is_large: bool }
 fn ControlsRead.close(move own: ControlsRead) needs { wgpu.Gpu } {
     let ControlsRead { card, copied, .. } = move own
     copied.buffer.release()
@@ -38,11 +38,12 @@ fn ControlsRead.close(move own: ControlsRead) needs { wgpu.Gpu } {
 fn ControlsRead.run(move own: ControlsRead) -> ControlsDone needs { wgpu.Gpu } {
     let ControlsRead { number, card, copied, whole, is_bgra } = move own
     let part = copied.part
-    let read = try card.read_buffer(copied.buffer, copied.row * part.height().to_u64())
+    let size = copied.row * part.height().to_u64()
+    let read = try card.read_buffer(copied.buffer, size)
     copied.buffer.release()
     card.close()
     let area = window.Area { x: part.x0.to_i32(), y: part.y0.to_i32(), width: part.width().to_i32(), height: part.height().to_i32() }
-    ControlsDone { number, read: match read { .Ok(bytes) => .Ok(window.Picture { whole, part: area, bytes: rows_for_desktop(bytes, copied.row, part.width().to_u64() * 4, is_bgra) }), .Err(fault) => .Err(fault.why.clone()) } }
+    ControlsDone { number, is_large: size > wgpu.ALONE, read: match read { .Ok(bytes) => .Ok(window.Picture { whole, part: area, bytes: rows_for_desktop(bytes, copied.row, part.width().to_u64() * 4, is_bgra) }), .Err(fault) => .Err(fault.why.clone()) } }
 }
 /// The rows without the room between them, blue first. `wide`: the bytes of a row that count.
 fn rows_for_desktop(bytes: [u8], row: u64, wide: u64, is_bgra: bool) -> Vec<u8> {
@@ -202,6 +203,7 @@ priv fn Screen.next_read(mut s: Screen) -> Option<ControlsRead> needs { wgpu.Gpu
 fn App.take_controls(mut a: App, move done: ControlsDone) needs { Drawing } {
     if a.own.screen.is_empty() || a.own.screen[0].apart.is_empty() || a.own.screen[0].apart[0].number != done.number { return }
     a.own.screen[0].apart[0].is_reading = false
+    if done.is_large { Errands.throw_away(.Rested(a.own.screen[0].card.again())) }
     let ControlsDone { read, .. } = move done
     match move read {
         .Ok(picture) => if a.is_windowed {

@@ -333,6 +333,8 @@ pub fn App.shoot(mut a: App, ask: app.agent.Shoot, still: MapStill) -> (content.
     if ask.is_popout && (a.own.popped.is_empty() || a.own.popped[0].on_card.is_empty()) { fail agent.Failure.usage("popout.none", NO_POPOUT_TO_SHOOT) }
     let target = if ask.is_popout { a.own.popped[0].on_card[0].picture.target() } else { a.own.screen[0].picture.target() }
     let read = try a.own.screen[0].card.read_texture(target.texture, a.own.screen[0].format, target.width, target.height)
+    // Else the memory of one picture after the other stays as long as the map moves.
+    a.own.screen[0].card.settle()
     match move read {
         .Ok(bytes) => {
             let image = content.image.Rgba { width: target.width, height: target.height, pixels: bytes }

@@ -115,7 +115,7 @@ pub fn Stills.step(mut stills: Stills, lent: AppLent, held: app.turn.Held, world
     }
     if stills.works[0].is_drawn {
         if !stills.works[0].readback.is_ready(card)? { return .None }
-        let shot = stills.works[0].readback.take(mut card)?
+        let shot = stills.works[0].readback.take(card)?
         let .Some(own) = move shot else { return .None }
         return stills.done(.Ok(Still { size: ask.size, rgba: tight(own, ask.size) }))
     }
