@@ -132,6 +132,10 @@ fn mounted_at(game_dir: str, user_dir: str, identity: Identity, bytes: Vec<u8>) 
     let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
     mount_recorded(identity, .Some(move pack), "", ResolveOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$user_dir/../cache" })?
 }
+fn mounted_beside(game_dir: str, user_dir: str, identity: Identity, bytes: Vec<u8>, walks: Walks) -> Mount needs { content.Reading } fails { content.Failure } {
+    let (pack, memory) = (Pack.open(.Held(bytes.clone()), bytes.len())?, Memory.new())
+    mount_recorded_beside(identity, .Some(move pack), "", ResolveOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$user_dir/../cache" }, .None, mut memory, .Some(walks))?
+}
 fn options_of(root: str) -> GatherOptions { GatherOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", dlc_order: .None } }
 
 test "layers with other files have another digest, and the same files the same" {
@@ -175,6 +179,92 @@ test "a DLC that comes with the game has its name, and a Workshop mod is known h
     }
 }
 
+/// Folders that somebody watches who tells nothing by himself.
+fn heard_at(folders: Vec<(str, bool)>) -> sys.heard.Ears needs { std.sys.Fs } {
+    let ears = sys.heard.Ears.new()
+    for (folder, below) in folders { if ears.place_for(folder, below) is .Some(place) { let _ = ears.opened(place, sys.heard.folder_at(folder), 0) } }
+    ears
+}
+
+test "a mount that was made beside watchers looks at nothing that stayed quiet, and only at the folder in which something was heard" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-quiet")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let (game, player) = ("$root/steamapps/common/Game", "$root/player")
+        let first = mounted_at(game, player, identity, bytes)?
+        let folders = first.folders()
+        let _ = first.close()
+        let walks = Walks.new()
+        defer walks.close()
+        for (place, below) in folders { if walks.ears.place_for(place, below) is .Some(own) { let _ = walks.ears.opened(own, sys.heard.folder_at(place), 0) } }
+        let mount = mounted_beside(game, player, identity, bytes, walks)?
+        let unheard = mount.unheard()
+        // A change that nobody tells of shows that nothing was looked at.
+        let flag = try put("$game/gfx/flags/NEW.tga", "new")
+        let quiet = try mount.admit()
+        // Something was heard elsewhere: only there is looked.
+        for one in walks.ears.now() { if one.below && one.folder.contains("394360") { walks.ears.hears(one.place) } }
+        let elsewhere = try mount.admit()
+        for one in walks.ears.now() { if one.below && !one.folder.contains("394360") { walks.ears.hears(one.place) } }
+        let there = try mount.admit()
+        let _ = mount.close()
+        flag?
+        assert unheard.is_empty() && quiet is .Ok(_) && elsewhere is .Ok(_) && there is .Err(_)
+    }
+}
+
+test "what one mount takes over from another is vouched for from before the other one looked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-shared")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let (game, player) = ("$root/steamapps/common/Game", "$root/player")
+        let first = mounted_at(game, player, identity, bytes)?
+        let folders = first.folders()
+        let _ = first.close()
+        let walks = Walks.new()
+        defer walks.close()
+        for (place, below) in folders { if walks.ears.place_for(place, below) is .Some(own) { let _ = walks.ears.opened(own, sys.heard.folder_at(place), 0) } }
+        // Another mount is still being made, so what the first one found is there for the second.
+        let _ = walks.begin()
+        defer walks.end()
+        let one = mounted_beside(game, player, identity, bytes, walks)?
+        let _ = one.close()
+        let flag = try put("$game/gfx/flags/NEW.tga", "new")
+        for own in walks.ears.now() { walks.ears.hears(own.place) }
+        let other = mounted_beside(game, player, identity, bytes, walks)?
+        let (shared, admitted) = (walks.shelf_counts().1, try other.admit())
+        let whole = try other.validate()
+        let _ = other.close()
+        flag?
+        assert shared > 0 && whole is .Err(_) && admitted is .Err(_)
+    }
+}
+
+test "a watcher that has ended vouches for nothing any more" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-ended")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (mount, _) = gather(options_of(root))?
+        defer { let _ = mount.close() }
+        let ears = heard_at(mount.folders())
+        defer ears.release()
+        mount.listen(ears)
+        mount.admit()?
+        put("$root/steamapps/common/Game/gfx/flags/NEW.tga", "new")?
+        assert (try mount.admit()) is .Ok(_)
+        for one in ears.now() { ears.loses(one.place) }
+        assert (try mount.admit()) is .Err(_)
+    }
+}
+
 test "a mount notices what changes under it, and asks again only when something stirred" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-changes")?
@@ -184,19 +274,19 @@ test "a mount notices what changes under it, and asks again only when something 
         let (mount, _) = gather(options_of(root))?
         defer { let _ = mount.close() }
         mount.validate()?
-        mount.listen(mount.folders())
+        let ears = heard_at(mount.folders())
+        defer ears.release()
+        assert !mount.unheard().is_empty()
+        mount.listen(ears)
+        assert mount.unheard().is_empty()
         mount.admit()?
-        let before = mount.stirrings()
         put("$root/steamapps/common/Game/gfx/flags/NEW.tga", "new")?
         assert (try mount.admit()) is .Ok(_)
-        mount.stir()
-        assert mount.stirrings() != before
+        for one in ears.now() { ears.hears(one.place) }
         assert !mount.is_unsound()
         assert (try mount.admit()) is .Err(_)
         assert mount.is_unsound()
         assert (try mount.validate()) is .Err(_)
-        mount.deafen()
-        assert mount.stirrings() is .None
     }
 }
 
@@ -212,7 +302,9 @@ test "what nobody watches is looked at every time" {
         let given: Vec<(str, bool)> = []
         for (place, below) in mount.folders() { if !place.contains("394360") { given.push((place.clone(), below)) } }
         assert given.len() > 0 && given.len() < mount.folders().len()
-        mount.listen(given)
+        let ears = heard_at(given)
+        defer ears.release()
+        mount.listen(ears)
         mount.admit()?
         put("$root/steamapps/workshop/content/394360/111/common/ideas/more.txt", "more")?
         assert (try mount.admit()) is .Err(_)
@@ -267,7 +359,9 @@ test "a recorded mod that is not there is noticed when it comes" {
         for gone in [["player/mod/mine.mod", "steamapps/workshop/content/394360/111"], ["steamapps/workshop/content/394360/111", ""], ["steamapps/workshop", "player/mod"]] {
             for at in 0..2 { if gone[at] != "" { std.sys.Fs.rename("$root/${gone[at]}", "$root/aside$at")? } }
             let mount = mounted_again(root, identity, bytes)?
-            mount.listen(mount.folders())
+            let ears = heard_at(mount.folders())
+            mount.listen(ears)
+            ears.release()
             let before = try mount.admit()
             let there = mount.layers[mount.layers.len() - 1].art_unmounted.clone()
             let moved = try std.sys.Fs.rename("$root/aside0", "$root/${gone[0]}")
@@ -529,8 +623,11 @@ test "what is noted while something stirs is looked at again, and what cannot be
     let second = standing.begin()
     let _ = second.note("one", .Names(.Some([1u8; 32])))
     let _ = second.note("two", .File(.None))
-    standing.held.with { mut held => held.stirred += 1 }
-    assert standing.take(second).len() == 1 && standing.begin().since == 2
+    standing.held.with { mut held =>
+        held.stirred += 1
+        held.owes_all = false
+    }
+    assert standing.take(second).len() == 1 && standing.held.with({ mut held => held.owes_all })
     let shut = listing_witness(.Err(std.sys.io(.Denied, "x")))
     assert shut != .Names(.None) && shut == listing_witness(.Err(std.sys.io(.Denied, "x")))
     assert listing_witness(.Err(std.sys.io(.NotFound, "x"))) == .Names(.None)
@@ -1365,4 +1462,175 @@ test "a dependency matches every shared display name before sorting by descripto
     assert shared.len() == 1 && shared[0].descriptors == ["z.mod", "m.mod"]
     assert [one.descriptor.clone() for one in mods] == ["m.mod", "z.mod", "a.mod", "b.mod"]
     assert mods.all({ one => one.withheld.is_none() })
+}
+
+test "another folder in the place of a watched one is vouched for by nobody, for this mount and for the next" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-swapped")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let (game, player, own) = ("$root/steamapps/common/Game", "$root/player", "$root/steamapps/workshop/content/394360/111")
+        let first = mounted_at(game, player, identity, bytes)?
+        let folders = first.folders()
+        let _ = first.close()
+        let walks = Walks.new()
+        defer walks.close()
+        for (place, below) in folders { if walks.ears.place_for(place, below) is .Some(at) { let _ = walks.ears.opened(at, sys.heard.folder_at(place), 0) } }
+        let before = mounted_beside(game, player, identity, bytes, walks)?
+        // No watcher says a word: each stays with the folder that it was given.
+        let moved = try std.sys.Fs.rename(own, "$root/aside")
+        let copied = try put("$own/common/ideas/mod.txt", std.text.from_utf8_lossy((try std.sys.Fs.read("$root/aside/common/ideas/mod.txt")).ok() ?? []))
+        let swapped = try before.admit()
+        let _ = before.close()
+        moved?
+        copied?
+        let after = mounted_beside(game, player, identity, bytes, walks)?
+        let stands = try after.admit()
+        let edited = try put("$own/common/ideas/mod.txt", "ideas = { b = 9 }")
+        let admitted = try after.admit()
+        let _ = after.close()
+        edited?
+        assert swapped is .Err(_) && stands is .Ok(_) && admitted is .Err(_)
+    }
+}
+
+test "a file that has another name is asked at every look, and no folder vouches for files whose names nobody has counted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let file = "$root/steamapps/common/Game/common/ideas/a.txt"
+        for is_counted in [true, false] {
+            let (mount, _) = gather(options_of(root))?
+            let ears = heard_at(mount.folders())
+            mount.listen(ears)
+            ears.release()
+            let stamp = try stamp_of(file)
+            if is_counted {
+                if stamp is .Ok(own) { mount.standing.count_names([(file.clone(), own)]) }
+            } else {
+                mount.standing.held.with { mut held =>
+                    held.seen.is_counted = false
+                    held.sort_out()
+                }
+            }
+            let (first, second) = (try mount.admit(), try mount.admit())
+            // Written through its other name: nobody hears of it.
+            let written = try put(file, "ideas = { a = 7, is_counted = $is_counted }")
+            let third = try mount.admit()
+            let _ = mount.close()
+            written?
+            assert first is .Ok(_) && second is .Ok(_) && third is .Err(_)
+        }
+    }
+}
+
+test "a look that is owed is not forgotten when the ears come, and whoever asks beside a look under way looks at the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-owed")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game"
+        for is_owed in [true, false] {
+            let (mount, _) = gather(options_of(root))?
+            let ears = heard_at(mount.folders())
+            if is_owed { mount.stir() }
+            mount.trust(ears, ears.now())
+            ears.release()
+            let written = try put("$game/gfx/flags/NEW$is_owed.tga", "new")
+            // Another one is at it, and hasn't said yet what he found.
+            if !is_owed { mount.standing.held.with { mut held => held.under_way.push((99, [(canonical(game) ?? "", true)], false)) } }
+            let told = try mount.admit()
+            let _ = mount.close()
+            written?
+            assert told is .Err(_)
+        }
+    }
+}
+
+test "a saved file of a mod is noticed by the open map also where no folder vouches for it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-saved")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        for is_counted in [true, false] {
+            let (mount, _) = gather(options_of(root))?
+            let stamp = try stamp_of(file)
+            // As an archive or a file with another name; and as long as nobody knows which files have one.
+            if is_counted {
+                if stamp is .Ok(own) { mount.standing.count_names([(file.clone(), own)]) }
+            } else { mount.standing.held.with { mut held => held.seen.is_counted = false } }
+            let before = mount.mod_edited(mount.mod_folders())
+            let written = try put(file, "ideas = { b = 5, is_counted = $is_counted }")
+            let after = mount.mod_edited(mount.mod_folders())
+            let _ = mount.close()
+            written?
+            assert !before && after
+        }
+    }
+}
+
+test "a descriptor is asked at every look, and a file whose second name comes to light when it is read from then on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-descriptor")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        put("$root/steamapps/common/Game/loose.txt", "one")?
+        let (identity, bytes) = recorded_in(root)?
+        for is_descriptor in [true, false] {
+            let mount = mounted_again(root, identity, bytes)?
+            let ears = heard_at(mount.folders())
+            mount.listen(ears)
+            ears.release()
+            let file = if is_descriptor { "$root/player/mod/mine.mod" } else { "$root/steamapps/common/Game/loose.txt" }
+            for has_two in [false, true] {
+                if is_descriptor { continue }
+                let seen = mount.standing.begin()
+                if (try stamp_of(file)) is .Ok(stamp) { let _ = if has_two { seen.note_elsewhere(file, .File(.Some(stamp))) } else { seen.note(file, .File(.Some(stamp))) } }
+                let _ = mount.standing.take(seen)
+            }
+            let (first, second) = (try mount.admit(), try mount.admit())
+            let text = try std.sys.Fs.read(file)
+            // Through its other name: no watcher says a word.
+            let written = try put(file, "${std.text.from_utf8_lossy((move text).ok() ?? [])}\n# another line\n")
+            let third = try mount.admit()
+            let _ = mount.close()
+            written?
+            assert first is .Ok(_) && second is .Ok(_) && third is .Err(_)
+        }
+    }
+}
+
+test "a mount hears by watchers that the system opens only long after it was made" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-late")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let (game, player) = ("$root/steamapps/common/Game", "$root/player")
+        let walks = Walks.new()
+        defer walks.close()
+        let mount = mounted_beside(game, player, identity, bytes, walks)?
+        let first = try mount.admit()
+        let all = mount.unheard()
+        for (place, below) in all { if walks.ears.place_for(place, below) is .Some(own) { let _ = walks.ears.opened(own, sys.heard.folder_at(place), 0) } }
+        let second = try mount.admit()
+        let left = mount.unheard()
+        // Nobody tells of this one, so that it goes by unseen shows that nothing is walked any more.
+        let flag = try put("$game/gfx/flags/NEW.tga", "new")
+        let third = try mount.admit()
+        for one in walks.ears.now() { walks.ears.hears(one.place) }
+        let fourth = try mount.admit()
+        let _ = mount.close()
+        flag?
+        assert first is .Ok(_) && !all.is_empty() && second is .Ok(_) && left.is_empty() && third is .Ok(_) && fourth is .Err(_)
+    }
 }

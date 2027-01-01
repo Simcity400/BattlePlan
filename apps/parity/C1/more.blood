@@ -331,7 +331,7 @@ fn told_number(result: Result<u64, content.Failure>) -> str { match result { .Ok
 
 /// What a session of `changes` has open. `heard` are the folders that are watched, by their true names, and `touched` the places that
 /// were changed since somebody last asked.
-linear struct Session { mounts: Vec<content.layers.Mount>, identity: Option<content.layers.Identity>, pack: Vec<u8>, memory: content.layers.Memory, classes: Classes, writers: Vec<std.os.Fd>, picks: Vec<content.layers.visual.Choice>, heard: Vec<(str, bool)>, touched: Vec<str> }
+linear struct Session { mounts: Vec<content.layers.Mount>, identity: Option<content.layers.Identity>, pack: Vec<u8>, memory: content.layers.Memory, classes: Classes, writers: Vec<std.os.Fd>, picks: Vec<content.layers.visual.Choice>, heard: Vec<(str, bool)>, touched: Vec<str>, ears: Vec<sys.heard.Ears> }
 /// A watcher tells of what happens in the folders that it was given, and of nothing else: not of what lies behind a link in them, and not
 /// that such a folder itself gets another name.
 fn tells(heard: Vec<(str, bool)>, place: str) -> bool {
@@ -352,7 +352,7 @@ fn touch(mut session: Session, path: str) needs { content.Reading } {
 fn changes(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
     let lines = lines_of(list)?
     let root = lines[0].clone()
-    let session = Session { mounts: Vec.new_linear(), identity: .None, pack: [], memory: content.layers.Memory.new(), classes: Classes { seen: [], base: [] }, writers: Vec.new_linear(), picks: [], heard: [], touched: [] }
+    let session = Session { mounts: Vec.new_linear(), identity: .None, pack: [], memory: content.layers.Memory.new(), classes: Classes { seen: [], base: [] }, writers: Vec.new_linear(), picks: [], heard: [], touched: [], ears: [] }
     for at in 1..lines.len() {
         out.push_str("> ${lines[at].replace("\t", " ")}\n")
         let parts: Vec<str> = []
@@ -360,7 +360,8 @@ fn changes(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails 
         let told = try step(mut session, parts, root, mut out)
         if told is .Err(failure) { out.push_str("  !${failure.cause == .NotFound} ${brief(failure.why, root)}\n") }
     }
-    let Session { mounts, writers, .. } = move session
+    let Session { mounts, writers, ears, .. } = move session
+    for own in move ears { own.release() }
     mounts.drain_with { move mount => { let _ = mount.close() } }
     writers.drain_with { move fd => std.sys.Fs.close_quiet(move fd) }
 }
@@ -461,13 +462,16 @@ fn step(mut session: Session, parts: Vec<str>, root: str, mut out: std.bytes.Byt
                 session.heard.push((real.clone(), below))
             }
             session.touched = []
-            session.mounts[0].listen(given)
+            let ears = sys.heard.Ears.new()
+            for (folder, below) in given { if ears.place_for(folder, below) is .Some(place) { let _ = ears.opened(place, sys.heard.folder_at(folder), 0) } }
+            session.mounts[0].listen(ears)
+            for before in move std.mem.replace(mut session.ears, [ears]) { before.release() }
         }
         "stir" => {
             let told = false
             for place in session.touched { told = told || tells(session.heard, place) }
             session.touched = []
-            if told { session.mounts[0].stir() }
+            if told { for ears in session.ears { for one in ears.now() { ears.hears(one.place) } } }
         }
         "validate" => { let told = try session.mounts[0].validate(); out.push_str(if told is .Ok(_) { "  stands\n" } else { "  over\n" }) }
         "admit" => { let told = try session.mounts[0].admit(); out.push_str(if told is .Ok(_) { "  stands\n" } else { "  over\n" }) }

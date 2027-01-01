@@ -596,6 +596,8 @@ priv fn keep_campaign(ask: OpeningAsk, stops: Stops, states: std.sync.Channel<Be
     // One, or none. They stay open while the recorder saves: reading them takes seconds, and beside a game that saves sooner than that nobody would ever get a name.
     let held = Vec.new_linear<HeldFiles>()
     let request = ask.clone()
+    inbox.walks.ears.enters()
+    defer if inbox.walks.ears.leaves() { window.changes.end_listening(inbox.walks.ears) }
     loop {
         request.reading = .Some(begun.known.revision)
         let scan = record.write.Stop.new()
@@ -655,6 +657,20 @@ fn Keeping.open(mut keeping: Keeping, ask: OpeningAsk, known: campaign.open.Know
         if keeping.waits_for_drive(orders, stops) { return move out }
     }
 }
+/// Has the folders watched in which the last mount of these files looked, before anybody looks there for the next one: what stays quiet from then on nobody has to look at again.
+fn watch_for(identity: content.layers.Identity, places: content.layers.ResolveOptions, inbox: Inbox) needs { content.Reading, window.changes.Callbacks, sys.threads.Native, std.sys.Clock } {
+    window.changes.listen_at(inbox.walks.ears, content.layers.folders_before(identity, places), WATCH_WAIT)
+    inbox.walks.ears.settle()
+}
+/// The folders that are known only behind the mount, as at a first opening. What happened there meanwhile is looked for once.
+fn watch_rest(mount: content.layers.Mount, inbox: Inbox) needs { window.changes.Callbacks, sys.threads.Native, std.sys.Clock, std.sys.Fs } {
+    let more = mount.unheard()
+    if more.is_empty() { return }
+    window.changes.listen_at(inbox.walks.ears, more, WATCH_WAIT)
+    mount.listen(inbox.walks.ears)
+}
+/// So long, in nanoseconds, a mount waits for the system to watch its folders. One that takes longer is looked at as if nobody watched.
+const WATCH_WAIT: u64 = 30_000_000
 /// Reusing an open mount also reuses its path, the pack (or its absence) and the decision to
 /// withhold names. A recording's merged identity alone cannot say what each session verified.
 fn is_same_game(one: Begun, other: Begun) -> bool {
@@ -686,6 +702,7 @@ priv fn keep_with(
                 if keeping.waits(orders, stops, { => inbox.is_reading_anew() }) { break }
                 continue
             }
+            watch_for(campaign.content.mounted_as(records.identity), keeping.places, inbox)
             let opened = campaign.content.Files.open_beside(on, records, keeping.places, stops.files, mut keeping.memory, mut unpacker, .Some(inbox.walks))
             if opened.is_unread() {
                 opened.close()
@@ -693,6 +710,7 @@ priv fn keep_with(
                 continue
             }
             opened.share_with(inbox.shelf)
+            if (try opened.mount()) is .Ok(mount) { watch_rest(mount, inbox) }
             held.push_linear(HeldFiles { own: campaign.content.Content.nothing(opened), telling: campaign.content.Telling.new(), files: move opened })
         }
         let since = keeping.heard

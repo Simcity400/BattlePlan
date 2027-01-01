@@ -677,3 +677,35 @@ test "keep_made retires WalkedOnce so later readers do not re-retain the provinc
         assert mount.walked().raster(defs, bmp) is .None && mount.walked().walked(defs, bmp) is .None
     }
 }
+
+test "a mount that is made beside watchers keeps what its readers make, and the next one finds it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-beside")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (game, player) = ("$root/steamapps/common/Game", "$root/player")
+        for carries in [false, true] {
+            let (identity, bytes) = if carries { carried_in(root)? } else { recorded_in(root)? }
+            let first = mounted_at(game, player, identity, bytes)?
+            let folders = first.folders()
+            let _ = first.close()
+            let walks = Walks.new()
+            defer walks.close()
+            for (place, below) in folders { if walks.ears.place_for(place, below) is .Some(own) { let _ = walks.ears.opened(own, sys.heard.folder_at(place), 0) } }
+            let made: Vec<bool> = []
+            for _ in 0..2 {
+                let mount = mounted_beside(game, player, identity, bytes, walks)?
+                mount.keep_in("$root/cache/beside-$carries", "1")
+                let got = try mount.layers().kept("flags", "1", { stack => try stack.read("gfx/flags/GER.tga") })
+                let own = mount.made()
+                let faults = mount.keep_made()
+                let _ = mount.close()
+                let _ = got?
+                assert faults.is_empty()
+                made.push(own.contains("flags"))
+            }
+            assert made == [true, false]
+        }
+    }
+}

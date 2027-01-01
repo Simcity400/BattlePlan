@@ -327,14 +327,14 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
     }
     let (now, names, bytes) = read?
     if std.mem.replace(mut asked, .None) is .Some(seen) {
-        let _ = seen.note(path, .File(.Some(now)))
+        let _ = if names > 1 { seen.note_elsewhere(path, .File(.Some(now))) } else { seen.note(path, .File(.Some(now))) }
         if (try canonical(path)) is .Ok(real) && real != seen.truly(path) { seen.link(path, file_link(real)) }
         let _ = mount.standing.take(seen)
     }
     if walked && names > 1 && !mount.standing.knows_file(path) {
         // What is written through another name its folder may not tell.
         let seen = mount.standing.begin()
-        let _ = seen.note(path, .File(.Some(now)))
+        let _ = seen.note_elsewhere(path, .File(.Some(now)))
         let _ = mount.standing.take(seen)
         mount.stir()
     }

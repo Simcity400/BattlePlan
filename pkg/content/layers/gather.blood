@@ -68,7 +68,7 @@ priv fn inventory_layer(mut layer: Layer, shown: bool, mut seen: Seen, mut shelf
         for folder in layer.inventory.folders { let _ = seen.note(folder.path, .Files(.Some((folder.names, folder.stamps)))) }
         return
     }
-    if layer.source is .Archive(path) { let _ = seen.note(path, .File(.Some(stamp_of(path)?))) }
+    if layer.source is .Archive(path) { let _ = seen.note_elsewhere(path, .File(.Some(stamp_of(path)?))) }
     if shelf.take(layer.source, stop) is .Some(kept) {
         layer.inventory = kept
         if layer.source is .Folder(root) && layer.inventory.top_names is .Some(names) && !seen.knows_folder(root) { let _ = seen.note(root, .Names(.Some(names))) }
@@ -95,7 +95,7 @@ priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop:
         for at in layer.inventory.several {
             let path = joined(root, text_of(layer.inventory.path(at))?)
             let own = layer.inventory.member(at)
-            if !own.link && own.stamp is .Some(stamp) { let _ = seen.note(path, .File(.Some(stamp))) } else { seen.file(path) }
+            if !own.link && own.stamp is .Some(stamp) { let _ = seen.note_elsewhere(path, .File(.Some(stamp))) } else { seen.file(path) }
         }
     }
     let beside = std.bytes.Bytes.new()

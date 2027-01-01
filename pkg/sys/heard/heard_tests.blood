@@ -1,0 +1,29 @@
+namespace sys.heard
+
+test "a folder vouches only from the moment that it is watched, and only until something is heard or the watcher ends" {
+    let ears = Ears.new()
+    defer ears.release()
+    let .Some(place) = ears.place_for("C:\\Game", true) else { assert false; return }
+    assert ears.place_for("C:\\Game", true) is .None && ears.place_for("C:\\Game", false) is .Some(_)
+    assert ears.now().is_empty() && ears.are_opening()
+    // Nobody rests on them: then nobody waits. Whoever mounts beside a campaign waits until its folders are watched.
+    assert ears.are_settled()
+    ears.enters()
+    assert !ears.are_settled()
+    ears.settle()
+    assert ears.are_settled() && ears.leaves()
+    assert ears.opened(place, .None, 7)
+    let before = ears.now()
+    assert before.len() == 1 && ears.is_quiet(before[0])
+    ears.hears(place)
+    assert !ears.is_quiet(before[0]) && ears.is_quiet(ears.now()[0])
+    ears.loses(place)
+    assert ears.now().is_empty() && ears.times(place) is .None && !ears.is_quiet(before[0])
+    // Whoever comes later watches it anew, at a place of its own.
+    let .Some(again) = ears.place_for("C:\\Game", true) else { assert false; return }
+    assert again != place && ears.opened(again, .None, 8)
+    let ended: Vec<u64> = []
+    ears.end { number => ended.push(number) }
+    assert ended == [8u64] && ears.now().is_empty() && !ears.opened(again, .None, 9)
+}
+

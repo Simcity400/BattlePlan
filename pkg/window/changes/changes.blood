@@ -26,6 +26,7 @@ pub struct Failed { pub why: str }
 pub linear struct Watch {
     priv folder: str
     priv below: bool
+    priv each_write: bool = false
     priv handle: u64
     priv changed: u64
     priv stopped: u64
@@ -39,8 +40,9 @@ pub struct Stopper { priv event: u64 }
 /// Watches the folder, and with `below` everything below it too. Without, a change inside one of its folders goes by without a
 /// word, but not that such a folder came, went or got another name. That is for a folder with much below it that does not matter:
 /// on Linux each folder below would take a place on the system's short list of what is watched.
-pub fn Watch.open(folder: str, below: bool) -> Watch needs { Windows, Linux, std.sys.Fs } fails { Failed } {
-    if std.os.target() is .Windows { open_on_windows(folder, below)? } else if std.os.target() is .Linux { open_on_linux(folder, below)? } else {
+/// `each_write`: on Linux also what is written to a file that stays open, and a new date or owner; by itself a file counts as changed once it is closed. For a folder in which something is written all the time that is a word for every write.
+pub fn Watch.open(folder: str, below: bool, each_write: bool = false) -> Watch needs { Windows, Linux, std.sys.Fs } fails { Failed } {
+    if std.os.target() is .Windows { open_on_windows(folder, below)? } else if std.os.target() is .Linux { open_on_linux(folder, below, each_write)? } else {
         fail Failed { why: "this system reports no changes" }
     }
 }

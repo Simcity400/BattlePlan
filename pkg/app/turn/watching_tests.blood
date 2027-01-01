@@ -140,3 +140,97 @@ test "who opens the first recording of a folder that was missing when it was lis
         assert is_awaited && library.kind() == "listed" && library.years_before(first) == .Some(settings.library.Years {})
     }
 }
+
+/// A mount of it compares at once, so it knows which files have other names: only then do the folders vouch for theirs.
+fn a_compared_game(root: str) -> (record.identity.Identity, Vec<u8>, content.layers.ResolveOptions) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let (identity, bytes, places) = a_made_game(root)?
+    (identity, bytes, content.layers.ResolveOptions { compares_later: false, ..places })
+}
+/// The same files as the map mounts them, beside watchers.
+fn mounted_listening(identity: record.identity.Identity, bytes: Vec<u8>, places: content.layers.ResolveOptions, inbox: Inbox) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let (pack, memory) = (content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?, content.layers.Memory.new())
+    content.layers.mount_recorded_beside(campaign.content.mounted_as(identity), .Some(move pack), "", places, .None, mut memory, .Some(inbox.walks))?
+}
+/// Whether the mount soon no longer stands. The system tells of a change a moment behind it.
+priv fn falls(mount: content.layers.Mount) -> bool needs { content.Reading } {
+    let patience = std.sync.Channel.unbounded<bool>()
+    defer patience.release()
+    for _ in 0..500 {
+        if (try mount.admit()) is .Err(_) { return true }
+        let _ = patience.recv_timeout(10_000_000)
+    }
+    false
+}
+test "a mod that is saved before, behind or long after the mount is noticed by whoever is listening, and nobody listens once the campaign is closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, window.changes.Following, wgpu.Calls, wgpu.Memory } {
+        let room = std.r#test.TempDir.with_prefix("instant-open-ears")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = sys.files.canonical(room.path())?.replace("\\", "/")
+        let (identity, bytes, places) = a_compared_game(root)?
+        let file = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        let inbox = Inbox.new()
+        defer inbox.close()
+        inbox.walks.ears.enters()
+        // The first mount leaves the list of its folders for the second.
+        let first = mounted_listening(identity, bytes, places, inbox)?
+        watch_rest(first, inbox)
+        let first_stands = try first.admit()
+        window.changes.end_listening(inbox.walks.ears)
+        let _ = first.close()
+        watch_for(campaign.content.mounted_as(identity), places, inbox)
+        let hears_before = !inbox.walks.ears.now().is_empty() && inbox.walks.ears.are_settled()
+        // Saved between the watch and the mount: the mount has seen it, and stands.
+        let saved = try std.sys.Fs.write(file, std.bytes.of_str("ideas = { b = 3 }"))
+        let mount = mounted_listening(identity, bytes, places, inbox)?
+        watch_rest(mount, inbox)
+        let stands = try mount.admit()
+        let saved_again = try std.sys.Fs.write(file, std.bytes.of_str("ideas = { b = 4, c = 5 }"))
+        let fell = falls(mount)
+        let _ = mount.close()
+        let is_last = inbox.walks.ears.leaves()
+        window.changes.end_listening(inbox.walks.ears)
+        let hears_after = !inbox.walks.ears.now().is_empty()
+        saved?
+        saved_again?
+        assert first_stands is .Ok(_) && hears_before && stands is .Ok(_) && fell && is_last && !hears_after
+    }
+}
+test "no folder of a file system that another computer may write to is listened at" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, sys.files.Native, window.changes.Following } {
+        let room = std.r#test.TempDir.with_prefix("instant-open-far")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let near = room.path().clone()
+        // One that the system itself makes up stands for all that are not its own disks.
+        let ears = sys.heard.Ears.new()
+        defer ears.release()
+        window.changes.listen_at(ears, [("/proc/self", false), (near.clone(), false)], 5_000_000_000)
+        let heard = [own.folder for own in ears.now()]
+        window.changes.end_listening(ears)
+        assert heard == [near]
+    }
+}
+test "what is written to a mod's file that stays open is noticed before it is closed" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, window.changes.Following, wgpu.Calls, wgpu.Memory } {
+        let room = std.r#test.TempDir.with_prefix("instant-open-written")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let root = sys.files.canonical(room.path())?
+        let (identity, bytes, places) = a_compared_game(root)?
+        let inbox = Inbox.new()
+        defer inbox.close()
+        let mount = mounted_listening(identity, bytes, places, inbox)?
+        watch_rest(mount, inbox)
+        let stands = try mount.admit()
+        let opened = try std.sys.Fs.open("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", .Truncate)
+        let (wrote, fell) = (false, false)
+        if move opened is .Ok(file) {
+            wrote = (try std.sys.Fs.write_all(file, std.bytes.of_str("ideas = { b = 8, c = 1 }"))).is_ok()
+            fell = falls(mount)
+            std.sys.Fs.close_quiet(move file)
+        }
+        let _ = mount.close()
+        window.changes.end_listening(inbox.walks.ears)
+        assert stands is .Ok(_) && wrote && fell
+    }
+}

@@ -47,6 +47,15 @@ priv fn load_shelf_hit(folder: str, list: str, list_key: [u8; 32], shown: bool, 
     .Some(ShelfHit { listed, rows, sources, found, searches, sound })
 }
 
+/// The file that names the layers of a stack, and its key.
+fn list_of(folder: str, shown: bool, stack: std.bytes.Bytes) -> (str, [u8; 32]) {
+    let key = std.hash.Blake3.new()
+    key.update(LIST_FORM)
+    key.update(if shown { b"+" } else { b"-" })
+    key.update(stack.view_of())
+    let own = key.finish()
+    (joined(folder, "mount-${content.kept.tag(own)}.bin"), own)
+}
 /// What was kept of the layers of `stack`, as far as it still holds. Without a cache folder there is nothing; nor may anybody believe dates
 /// while there are files that were read otherwise than their dates said.
 priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Bytes>, doubted: Set<str>, stop: Option<view Stop>, walks: Option<view Walks> = .None) -> Shelf needs { content.Reading } {
@@ -55,12 +64,9 @@ priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Byt
     if cache_dir == "" || doubted.len() > 0 { return shelf }
     shelf.folder = joined(cache_dir, "layers")
     let .Some(own) = stack else { return shelf }
-    let key = std.hash.Blake3.new()
-    key.update(LIST_FORM)
-    key.update(if shown { b"+" } else { b"-" })
-    key.update(own.view_of())
-    shelf.list_key = key.finish()
-    shelf.list = joined(shelf.folder, "mount-${content.kept.tag(shelf.list_key)}.bin")
+    let (list, list_key) = list_of(shelf.folder, shown, own)
+    shelf.list = list
+    shelf.list_key = list_key
     let hit: Option<ShelfHit> = if walks is .Some(shared) {
         let hex = ""
         for byte in shelf.list_key { content.push_hex_byte(mut hex, byte) }
@@ -120,7 +126,7 @@ fn Shelf.look_ahead(mut shelf: Shelf, sources: [LayerSource], doubted: Set<str>,
 priv fn looked_through(folder: str, shown: bool, source: LayerSource, doubted: Set<str>, writes: bool, stop: Option<view Stop>) -> LookedThrough needs { content.Reading } {
     let seen = Seen.doubting(doubted)
     if (try going_on(stop)) is .Err(failure) { return LookedThrough { found: .Err(failure.clone()), seen } }
-    if source is .Archive(path) && (try stamp_of(path)) is .Ok(stamp) { let _ = seen.note(path, .File(.Some(stamp))) }
+    if source is .Archive(path) && (try stamp_of(path)) is .Ok(stamp) { let _ = seen.note_elsewhere(path, .File(.Some(stamp))) }
     // It may be kept for another stack, whose list this one doesn't have.
     if folder != "" && doubted.len() == 0 {
         let (known, _) = still_so(folder, shown, [source.clone()], [], stop)

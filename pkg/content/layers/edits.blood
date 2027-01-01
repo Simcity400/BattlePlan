@@ -246,5 +246,6 @@ pub fn Mount.take_over(mount: Mount, now: Mount, paths: [str]) {
             held.kept.see_again(path, witness)
         }
         held.stirred += 1
+        held.owes_all = true
     }
 }

@@ -29,7 +29,8 @@ pub const NOT_COMPARED: str = "The installed game is not compared with the recor
 priv const FOUND_OTHERWISE: str = "the installed files cannot all be compared with the recording's"
 
 /// What the comparison of a mount has found.
-struct Compared { changed: Vec<ChangedLayer>, lines: Vec<str>, base_uncompared: bool, names_of_today: Option<str> }
+/// `several`: the files that have other names too, for the mounts that did not count them themselves (`Seen.is_counted`).
+struct Compared { changed: Vec<ChangedLayer>, lines: Vec<str>, base_uncompared: bool, names_of_today: Option<str>, several: Vec<(str, FileStamp)> = [] }
 enum Comparison { NotPutOff, Due, Done(Compared) }
 /// What it has found before anybody was told: the task that reads the parts says when (`Mount.compare_some` or `Mount.accept_weighed`), so that no part is read half before it and half behind it.
 /// `unsaved` and `unsaved_layers` stay in memory until `flush_unsaved` / `keep_made` writes them behind the comparison.
@@ -47,7 +48,7 @@ fn Standing.put_off(standing: Standing) { standing.held.with { mut held => held.
 pub fn Mount.is_compared(mount: Mount) -> bool { mount.standing.held.with { mut held => !(held.comparison is .Due) } }
 fn Mount.compared(mount: Mount) -> Compared {
     let later: Option<Compared> = mount.standing.held.with { mut held => if held.comparison is .Done(own) { .Some(own.clone()) } else { .None } }
-    later ?? Compared { changed: mount.changed.clone(), lines: mount.lines.clone(), base_uncompared: mount.base_uncompared, names_of_today: mount.names_of_today.clone() }
+    later ?? Compared { changed: mount.changed.clone(), lines: mount.lines.clone(), base_uncompared: mount.base_uncompared, names_of_today: mount.names_of_today.clone(), several: several_in(mount.layers) }
 }
 /// What this mount's comparison has found, for whoever else has mounted the same. None: it isn't done yet.
 pub fn Mount.finding(mount: Mount) -> Option<Finding> {
@@ -66,11 +67,22 @@ pub fn Mount.hear(mount: Mount, finding: Finding) -> bool {
     let .Some(own) = mount.recording else { return false }
     let of = finding.of
     if own.identity != of.identity || own.options.game_dir != of.options.game_dir || own.options.user_dir != of.options.user_dir { return false }
-    mount.standing.held.with { mut held =>
+    let hears = mount.standing.held.with { mut held =>
         let is_due = held.comparison is .Due
         if is_due { held.comparison = .Done(finding.found.clone()) }
         is_due
     }
+    if hears { mount.standing.count_names(finding.found.several) }
+    hears
+}
+/// The covered files of these layers that have other names too, with what they were when that was found out.
+priv fn several_in(layers: [Layer]) -> Vec<(str, FileStamp)> {
+    let out: Vec<(str, FileStamp)> = []
+    for layer in layers {
+        let .Folder(root) = layer.source else { continue }
+        for at in layer.inventory.several { if layer.inventory.member(at).stamp is .Some(stamp) && (try text_of(layer.inventory.path(at))) is .Ok(name) { out.push((joined(root, name), stamp)) } }
+    }
+    out
 }
 /// What a person should know of the names as a whole: that some are withheld, that those of today stand for the campaign's, or that nothing is compared yet.
 pub fn Mount.names_told(mount: Mount) -> Option<str> {
@@ -132,18 +144,22 @@ pub fn Mount.compare_some(mount: Mount, stop: Stop) -> bool needs { content.Read
 }
 /// Installs the weighed comparison result and queues any unsaved hash book or layer caches for `Mount.keep_made`.
 pub fn Mount.accept_weighed(mount: Mount) -> bool {
-    mount.standing.held.with { mut held =>
+    let several: Vec<(str, FileStamp)> = []
+    let is_done = mount.standing.held.with { mut held =>
         let weighed = std.mem.replace(mut held.weighed, [])
         if weighed.is_empty() { return false }
         for own in move weighed {
             let Weighed { found, names, unsaved, unsaved_layers } = move own
             held.remembering = .Some(names)
+            several = found.several.clone()
             held.comparison = .Done(found)
             if unsaved is .Some(book) { held.unsaved = .Some(book) }
             if unsaved_layers is .Some(layers) { held.unsaved_layers = .Some(layers) }
         }
         true
     }
+    if is_done { mount.standing.count_names(several) }
+    is_done
 }
 /// Writes any deferred hash book and digested layer caches queued by `weigh` or an incremental update.
 pub fn Mount.flush_unsaved(mount: Mount) needs { content.Reading } {
@@ -324,7 +340,7 @@ priv fn Mount.finish_comparing(mount: Mount, move known: Vec<Comparing>, stop: S
         let names = mount.forgotten_names_of(layers, mount.packs[0].language_name())
         let lines = mount.lines.clone()
         for line in cmp_lines { lines.push(line.clone()) }
-        let found = Compared { changed, lines, base_uncompared: uncompared, names_of_today }
+        let found = Compared { changed, lines, base_uncompared: uncompared, names_of_today, several: several_in(layers) }
         let unsaved: Option<(HashBook, str, str)> = if (move book).left_to_save() is .Some(left) { .Some((left, game_dir, user_dir)) } else { .None }
         let unsaved_layers: Option<(str, Vec<Layer>)> = if options.cache_dir != "" { .Some((options.cache_dir.clone(), layers)) } else { .None }
         return Weighed { found, names, unsaved, unsaved_layers }
@@ -342,7 +358,7 @@ priv fn Mount.finish_comparing(mount: Mount, move known: Vec<Comparing>, stop: S
     is_same = is_same && other.names_withheld == mount.names_withheld
     // Only the other one has the digests, which the indexes of names are made with.
     let names = if is_same { other.forgotten_names(mount.packs[0].language_name()) } else { Remembering { language: "", folder: "" } }
-    let found = Compared { changed: other.changed.clone(), lines: other.lines.clone(), base_uncompared: other.base_uncompared, names_of_today: other.names_of_today.clone() }
+    let found = Compared { changed: other.changed.clone(), lines: other.lines.clone(), base_uncompared: other.base_uncompared, names_of_today: other.names_of_today.clone(), several: several_in(other.layers) }
     let _ = other.close()
     if !is_same { fail content.Failure.invalid(FOUND_OTHERWISE.clone()) }
     Weighed { found, names }

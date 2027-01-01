@@ -1,0 +1,88 @@
+/// What the watchers of folders have heard, for whoever rests on what lies in them: as long as a folder is quiet nobody has to look whether all in it is as it was.
+///
+///     let ears = sys.heard.Ears.new()
+///     let place = ears.place_for(folder, true)          // and a watcher says `opened`, `hears` and `loses` of that place, each at once
+///     let before = ears.now()                           // BEFORE the first look at the folder
+///     if ears.is_quiet(before[0]) { .. }                // nothing in it is otherwise than that look found it
+///
+/// The watcher marks its place itself, as soon as the system tells it something: a word that still waits in somebody's list would come too late for whoever asks now.
+namespace sys.heard
+
+/// Shared by all who ask and by the threads that watch. It has to be released.
+pub struct Ears { priv table: Shared<Mutex<EarTable>> }
+/// Places are never given to another folder: a number that somebody has noted stays right. `users`: how many campaigns rest on them. `is_settled`: the first of them has had its folders watched.
+priv struct EarTable { all: Vec<Ear>, users: u64 = 0, is_settled: bool = false }
+/// A folder that is being watched, with all below it or without, and how often something had been heard there. `is_open`: the system tells of every change from here on. `ends`: what ends the watcher, while there is one. `which`: the folder that it watches, for a watcher stays with its folder when another one is put in its place.
+pub struct Ear { pub folder: str, pub below: bool, pub place: u64, pub times: u64 = 0, priv is_open: bool = false, priv is_over: bool = false, priv ends: Option<u64> = .None, priv which: Option<(u64, u64)> = .None }
+
+pub fn Ears.new() -> Ears { Ears { table: Shared.new_mutex(EarTable { all: [] }) } }
+pub fn Ears.share(ears: Ears) -> Ears { Ears { table: ears.table.share() } }
+pub fn Ears.release(move ears: Ears) {
+    let Ears { table } = move ears
+    Shared.release_mutex(move table)
+}
+/// A new place where nobody watches this folder yet, or whoever did has ended: then somebody has to open a watcher for it. None where one does, or is being opened.
+pub fn Ears.place_for(ears: Ears, folder: str, below: bool) -> Option<u64> {
+    Shared.with_mutex(ears.table) { mut held =>
+        if held.all.any({ one => !one.is_over && one.folder == folder && one.below == below }) { return Option<u64>.None }
+        let place = held.all.len()
+        held.all.push(Ear { folder: folder.clone(), below, place })
+        .Some(place)
+    }
+}
+/// Which folder lies there now: the volume and the number of the folder on it.
+pub fn folder_at(path: str) -> Option<(u64, u64)> needs { std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { .Some((stat.dev, stat.inode)) } else { .None } }
+/// The system watches this folder from now on (`folder_at`, asked before). `ends`: the watcher's own number for what ends it. False: nobody wants it any more.
+pub fn Ears.opened(ears: Ears, place: u64, which: Option<(u64, u64)>, ends: u64) -> bool {
+    Shared.with_mutex(ears.table) { mut held =>
+        if held.all[place].is_over { return false }
+        held.all[place].is_open = true
+        held.all[place].ends = .Some(ends)
+        held.all[place].which = which
+        true
+    }
+}
+pub fn Ears.hears(ears: Ears, place: u64) { Shared.with_mutex(ears.table) { mut held => held.all[place].times += 1 } }
+/// The watcher ends, or couldn't be opened. Nobody vouches for the folder any more, and nobody ends the watcher from here on.
+pub fn Ears.loses(ears: Ears, place: u64) {
+    Shared.with_mutex(ears.table) { mut held =>
+        held.all[place].is_over = true
+        held.all[place].ends = .None
+    }
+}
+/// Somebody rests on these folders from now on, until he says `leaves`. True: he was the last one, and the watchers may end.
+pub fn Ears.enters(ears: Ears) { Shared.with_mutex(ears.table) { mut held => held.users += 1 } }
+pub fn Ears.leaves(ears: Ears) -> bool {
+    Shared.with_mutex(ears.table) { mut held =>
+        held.users -= 1
+        held.users == 0
+    }
+}
+/// The folders of whoever entered are watched, as far as the system does.
+pub fn Ears.settle(ears: Ears) { Shared.with_mutex(ears.table) { mut held => held.is_settled = true } }
+/// Whether whoever mounts beside a campaign need not wait: its folders are watched, or nobody will have them watched.
+pub fn Ears.are_settled(ears: Ears) -> bool { Shared.with_mutex(ears.table) { mut held => held.is_settled || held.users == 0 } }
+/// A watcher whose folder is no longer the one that lies there vouches for nothing any more: it hears what happens in the old one. Whoever is about to trust the ears asks this first. One question for each folder.
+pub fn Ears.look_after(ears: Ears) needs { std.sys.Fs } {
+    for one in ears.now() {
+        let there = folder_at(one.folder)
+        // Its watcher goes on until all are ended.
+        if there is .None || there != one.which { Shared.with_mutex(ears.table) { mut held => held.all[one.place].is_over = true } }
+    }
+}
+/// Nobody rests on these folders any more. `end` ends a watcher by its number, which is still good while it runs.
+pub fn Ears.end(ears: Ears, end: (u64) -> ()) {
+    Shared.with_mutex(ears.table) { mut held =>
+        for at in 0..held.all.len() {
+            if std.mem.replace(mut held.all[at].ends, .None) is .Some(number) { end(number) }
+            held.all[at].is_over = true
+        }
+    }
+}
+/// Whether somebody is still opening a watcher.
+pub fn Ears.are_opening(ears: Ears) -> bool { Shared.with_mutex(ears.table) { mut held => held.all.any({ one => !one.is_open && !one.is_over }) } }
+/// All folders that are watched now.
+pub fn Ears.now(ears: Ears) -> Vec<Ear> { Shared.with_mutex(ears.table) { mut held => [one.clone() for one in held.all if one.is_open && !one.is_over] } }
+/// What was heard there by now. None: nobody listens there any more.
+pub fn Ears.times(ears: Ears, place: u64) -> Option<u64> { Shared.with_mutex(ears.table) { mut held => if held.all[place].is_over { Option<u64>.None } else { .Some(held.all[place].times) } } }
+pub fn Ears.is_quiet(ears: Ears, before: Ear) -> bool { ears.times(before.place) == .Some(before.times) }

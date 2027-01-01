@@ -27,7 +27,7 @@ priv fn walked_together(root: str, identity: Identity, bytes: Vec<u8>, walks: Wa
     let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "" }
     let both = [false, true]
     // As if a third one were still at it: what was found stays until the last one has it.
-    walks.begin()
+    let _ = walks.begin()
     let told = std.tasks.par_map(both) { _ => try told_of(identity, bytes, options, .Some(walks)) }
     let (walked, taken) = walks.counts()
     assert walked > 1 && taken == walked
@@ -62,7 +62,7 @@ test "two warm mounts of one game share their validated shelf once, and notice l
 }
 priv fn warm_shelf_together(root: str, identity: Identity, bytes: Vec<u8>, options: ResolveOptions, alone: ([u8; 32], Vec<(str, Witness)>), walks: Walks) needs { content.Reading } fails { content.Failure } {
     let both = [false, true]
-    walks.begin()
+    let _ = walks.begin()
     let told = std.tasks.par_map(both) { _ => try told_of(identity, bytes, options, .Some(walks)) }
     let (loaded, taken) = walks.shelf_counts()
     assert loaded == 1 && taken == 1
