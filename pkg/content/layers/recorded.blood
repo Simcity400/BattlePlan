@@ -210,6 +210,9 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     // Another opening asks anew: the mod may be the recording's again by then.
     for id in others { let _ = memory.from_copies.remove(id) }
     let done = (move again)?
+    // They were chosen together. If one of them couldn't be read a second time the others lie over what they don't belong to: then none counts, and the next opening asks again.
+    let is_whole = others.all({ id => done.layers.any({ layer => layer.art_unmounted is .None && layer.is_kept && layer.id == id }) || done.layers.any({ layer => layer.role == .Vanilla && layer.id == id }) && done.layers.any({ layer => layer.id == GAME_MAP }) })
+    if !is_whole { return mounted_once(identity, done.give_back(), missing, options, stop, mut memory, mut hashed, beside, compares, walks)? }
     done.watch_instead(gave_way, seen)
     done
 }
@@ -306,8 +309,13 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     for at in 0..wanted.len() {
         let one: view Wanted = wanted[at]
         let is_absent = identity.loaded.absent.names(new_layer(one.role, one.id.clone(), .Folder(nowhere.clone())))
+        // Before the folder that somebody has chosen for it: the copies count together or not at all.
+        let chosen_copy: Option<SoundCopy> = if one.role == .Mod && install_backed && memory.from_copies.contains(one.id) { (try kept_mod_of([options.cache_dir.clone(), options.recorder_dir.clone()], one.recorded.hash)).ok() ?? .None } else { .None }
         if is_absent {
             places.push(.Err(content.Refused { why: "" }))
+        } else if chosen_copy is .Some(copy) {
+            places.push(.Ok((.Archive(copy.path), .None)))
+            from_kept.push((places.len() - 1, copy.stamp))
         } else if one.role == .Mod && identity.mods.find_index({ item => same_mod_id(one.id, item.id) }) is .Some(index) &&
             options.mod_folders.find_index({ folder => folder.recorded == .Some(identity.mods[index].folder_key()) }) is .Some(chosen) {
             let candidate = folder_candidate(options.mod_folders[chosen])
@@ -326,7 +334,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
             }
         } else {
             let found = try installed_source(one, game_dir, descriptors, mods, claimed, mut seen, mut shelf, stop)
-            if one.role == .Mod && install_backed && (found is .Err(_) || memory.from_copies.contains(one.id)) {
+            if one.role == .Mod && install_backed && found is .Err(_) {
                 match (try kept_mod_of([options.cache_dir.clone(), options.recorder_dir.clone()], one.recorded.hash)) {
                     .Ok(.Some(copy)) => {
                         found = .Ok((.Archive(copy.path), .None))
