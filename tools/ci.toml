@@ -186,6 +186,17 @@ command = ["{python}", "tools/blood.py", "lint", "--against", "{base}"]
 ci-only = true
 
 [[job]]
+name = "lint-touched"
+group = "linux"
+tier = "check"
+kind = "packages"
+reach = "changed"
+toolchain = "python"
+base = true
+command = ["{python}", "tools/blood/lint_touched.py", "{packages}", "--against", "{base}"]
+here-only = true
+
+[[job]]
 name = "lint-windows"
 group = "blood-windows"
 tier = "check"

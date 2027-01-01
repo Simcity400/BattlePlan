@@ -164,6 +164,22 @@ class TestProgram(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 76, "")
             self.assertEqual(lint_warnings.check(["lint"], "base"), 76)
 
+    def test_a_new_warning_in_a_touched_package_is_told_before_a_push_and_what_others_have_is_not_asked(self):
+        import lint_touched
+
+        def report(*rules):
+            return 1 if rules else 0, json.dumps(dict(findings=[dict(file="pkg/a/one.blood", line=at, column=1, severity="warning", rule=rule, message="said", suggestion="") for at, rule in enumerate(rules, 1)], refused=[], unseen=[])), ""
+
+        listing = self.root / "warnings.txt"
+        listing.write_text("pkg/a/one.blood known 1\npkg/b/two.blood known 3\n", encoding="utf-8")
+        found = {name: lint_touched.graph.Package(name, f"pkg/{name}", frozenset(), False) for name in "ab"}
+        known, more = report("known"), report("known", "fresh")
+        for windows, expected, words in ((known, 0, ""), (more, 1, "pkg/a/one.blood:2:1: warning fresh: said"), (report(), 1, ""), ((76, "", "no verdict"), 1, "")):
+            with self.subTest(windows=windows), patch.object(lint_warnings, "LIST", listing), patch.object(subprocess, "check_output", return_value=b""), \
+                    patch.object(lint_touched.graph, "packages", return_value=found), contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(lint_touched.judge({"linux": known, "windows": windows}, ["pkg/a"], "base"), expected)
+            self.assertIn(words, output.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
