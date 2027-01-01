@@ -2431,6 +2431,24 @@ test "a play that begins behind a jump into hours that nobody was near goes on a
             let jump = NextHour.new(slot, Source { on, held, line }, moment_in(run, hand + 5), ask)
             jump.make_room(Source { on, held, line })
             assert jump.slot.go_ahead(Source { on, held, line }, jump.at, HourAsk { jumps: true, ..ask }, CUTOFFS, [], false) && jump.slot.pair.shown.moment() == .Some(jump.at) && jump.slot.pair.shown.has(jump.slot.every)
+            // A first hour belongs to this rest. Play can take it along, a step elsewhere leaves it behind.
+            held.defer_holding()
+            let here = moment_in(run, hand).at
+            held.tell(here, here, near, false, false)
+            let starts = NextLane.new()
+            let rest = HourAsk { sets: .Some(100.0), is_aided: true, ..ask }
+            let .Some(start) = starts.asks(slot, Source { on, held, line }, rest, true, 0) else { assert false; return }
+            assert start.starts_from == .Some(here) && !start.gives_up(Source { on, held, line })
+            held.resume_holding()
+            held.tell(jump.at.at, here, near, false, false)
+            assert !start.gives_up(Source { on, held, line })
+            held.defer_holding()
+            assert start.gives_up(Source { on, held, line }) && start.is_given_up && !start.is_made
+            starts.receive(move start)
+            // The shown hour stays behind. Nobody asks for the discarded start again, however many pictures go by.
+            for _ in 0..20u64 { assert starts.asks(slot, Source { on, held, line }, rest, true, 0) is .None }
+            held.resume_holding()
+            held.tell(here, here, near, false, false)
             let (lane, came, position) = (NextLane.new(), 0u64, hand.to_f64())
             for picture in 0..20u64 {
                 let source = Source { on, held, line }
