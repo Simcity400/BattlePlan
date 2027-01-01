@@ -136,6 +136,18 @@ pub fn SpendingTotals.handed_on(before: SpendingTotals, tables: facts.kit.Tables
     let lost = uncounted.taken_over(over, spending_refused(tables) is .Some(_))
     SpendingTotals { lines, wholes, uncounted, missed: before.missed || lost }
 }
+/// The same for the first run of a recording that goes on from this one, and how many sums have no place there. A design keeps its number, for that stands in the save, and its type goes by its word.
+pub fn SpendingTotals.over_save(before: SpendingTotals, numbers: facts.kit.Numbers) -> (SpendingTotals, u64) {
+    let left: u64 = 0
+    let (lines, wholes): (Vec<SpentLine>, Vec<SpentWhole>) = ([], [])
+    for line in before.lines { if numbers.country(line.country) is .Some(country) { lines.push(SpentLine { country, archetype: numbers.word(line.archetype) ?? 0, ..line }) } }
+    for whole in before.wholes {
+        if numbers.country(whole.country) is .Some(country) { wholes.push(SpentWhole { country, ..whole }) } else if whole.all != .Some(0) { left += 1 }
+    }
+    lines.sort_by_key { line => line.key() }
+    wholes.sort_by_key { whole => whole.country }
+    (SpendingTotals { lines, wholes, uncounted: before.uncounted.clone(), missed: before.missed }, left)
+}
 /// Why hours are missing in the totals, or nothing when none are.
 fn SpendingTotals.lacks(totals: SpendingTotals) -> Option<str> { if totals.missed { .Some(totals.uncounted.reason() ?? SPENDING_MISSED) } else { .None } }
 

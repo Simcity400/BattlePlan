@@ -25,6 +25,16 @@ struct RepairerBefore { country: u32, gap: Option<str>, split: bool }
 /// What a line brings into a run. `from`: the first hour of the run that counts on top. The hour of a load counts as this run read it.
 pub struct RepairEntry { from: i32, before: Vec<RepairedBefore>, known: Vec<RepairerBefore> }
 pub fn RepairEntry.first(from: i32) -> RepairEntry { RepairEntry { from, before: [], known: [] } }
+/// For the first run of a recording that goes on from this one, and how many sums have no place there. A design keeps its number, for that stands in the save.
+pub fn RepairEntry.over_save(entry: RepairEntry, numbers: facts.kit.Numbers) -> (RepairEntry, u64) {
+    let left: u64 = 0
+    let (before, known): (Vec<RepairedBefore>, Vec<RepairerBefore>) = ([], [])
+    for one in entry.before { if numbers.country(one.country) is .Some(country) { before.push(RepairedBefore { country, ..one }) } else { left += 1 } }
+    for one in entry.known { if numbers.country(one.country) is .Some(country) { known.push(RepairerBefore { country, ..one.clone() }) } }
+    before.sort_by_key { one => (one.country, one.design) }
+    known.sort_by_key { one => one.country }
+    (RepairEntry { from: entry.from, before, known }, left)
+}
 /// `found`: what was found in the run that is left.
 pub fn RepairEntry.handed_on(entry: RepairEntry, over: facts.kit.Handover, found: RepairsFound) -> RepairEntry {
     let hour = over.counted_from.saturating_sub(1)
