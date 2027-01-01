@@ -62,14 +62,18 @@ fn placed_rows(tables: facts.kit.Tables, desk: facts.shared.Desk, table: facts.k
     let own: view facts.kit.TableAt = tables.at(table)
     let placing = Placing.new()
     let found: Vec<(facts.kit.RowKey, u32)> = []
+    let is_unread = false
     for row in own.rows() {
-        if placing.slot(tables, desk, (own.number(country, row) ?? 0).to_u32()) is .Some(slot) {
+        let number = own.number(country, row)
+        if number is .None { is_unread = true }
+        if placing.slot(tables, desk, (number ?? 0).to_u32()) is .Some(slot) {
             let key = facts.kit.RowKey { high: slot.to_u64() << 32, low: own.key(row).low }
             if which.takes(.Some(slot), key) { found.push((key, row)) }
         } else { answer.population.unplaced += 1 }
     }
     found.sort_by_key { one => one.0.high }
     say_unplaced(desk, unplaced, mut answer)
+    answer.population.is_of_nobody = !is_unread && desk.holding().unplaced() is .None
     found
 }
 fn say_unplaced(desk: facts.shared.Desk, unplaced: str, mut answer: facts.kit.Answer) {

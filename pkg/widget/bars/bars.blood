@@ -58,7 +58,6 @@ pub struct Spec {
     pub unranked: Option<str> = .None
     pub unsplit: Option<str> = .None
     pub empty: Option<value.body.Empty> = .None
-    pub warnings: Vec<str> = []
     /// Shares are drawn as long as their whole is, not all alike.
     pub counts: bool = false
     pub segment_labels: bool = true

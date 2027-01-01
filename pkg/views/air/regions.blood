@@ -226,7 +226,6 @@ priv struct AreaScore { area: u64, side: u64, score: value.Value<value.number.Fi
 priv fn side_areas(options: views.shared.Options, on: views.shared.Ground, areas: Option<Vec<u32>>, mut spec: widget.bars.Spec, mut work: views.shared.Work) -> Vec<AreaBar> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     work.has_countries(on)
     let picks = views.shared.picked_rows(on, options, sides_option(), 0, mut work)?
-    if picks.gone is .Some(why) { spec.warnings.push(why.clone()) }
     let (met, area_rows, side_rows): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
     let scores: Vec<AreaScore> = []
     let sides: Vec<ComparedSide> = []

@@ -7,7 +7,7 @@ priv const FREQUENCIES: [u64; 6] = [0, 1, 1000, 10_000_000, std.u64.MAX, 3_579_5
 
 pub fn model(mut r: Draws, mut o: str) {
     for _ in 0..3000 { round_of(mut r, mut o) }
-    o.push("words ${p(game.model.decisions.NO_SELECTION_COST)} ${p(game.model.division_career.KILLS_UNKNOWN)} ${p(game.model.chart_markers.POWER_SPEND_MARKERS)} ${all(game.model.diplomacy.PACT_TOKENS)} ${game.model.operatives.NULL_CAPTURE_HOUR} ${all(game.model.leader_career.LAND_SKILL_ICONS)} ${all(game.model.leader_career.NAVY_SKILL_ICONS)}\n")
+    o.push("words ${p(game.model.decisions.NO_SELECTION_COST)} ${p(game.model.division_career.KILLS_UNKNOWN)} ${all(game.model.diplomacy.PACT_TOKENS)} ${game.model.operatives.NULL_CAPTURE_HOUR} ${all(game.model.leader_career.LAND_SKILL_ICONS)} ${all(game.model.leader_career.NAVY_SKILL_ICONS)}\n")
 }
 
 priv fn round_of(mut r: Draws, mut o: str) {

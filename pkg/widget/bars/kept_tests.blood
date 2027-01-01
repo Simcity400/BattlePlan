@@ -80,7 +80,7 @@ test "every rule that rows are drawn by is asked before one is kept" {
     assert is_drawn_alike(base, base)
     for own in others { assert !is_drawn_alike(base, own) && !is_drawn_alike(own, base) && is_drawn_alike(own, own) }
     // What belongs to the hour only is copied, not asked.
-    let later = Spec { form: .Race, caption: .Some(widget.family.named("x")), caption_right: .Some("x"), caption_flag: .Some(value.Art.of("b", "c")), empty: .Some(value.body.Empty { label: "x" }), warnings: ["x"], foot: [ranked_by(false, "x")], counted: .Some((1, 2)), total: .Some(widget.core.Total { figure: widget.family.counted(1), format: .Integer, unit: .None }), kept: .Some(widget.core.Kept { opened: ["x"], colours: [] }), drill: .Some(widget.core.Drillable { trail: [], parts: [], share: .Some("x"), held: [], moved: .None }) }
+    let later = Spec { form: .Race, caption: .Some(widget.family.named("x")), caption_right: .Some("x"), caption_flag: .Some(value.Art.of("b", "c")), empty: .Some(value.body.Empty { label: "x" }), foot: [ranked_by(false, "x")], counted: .Some((1, 2)), total: .Some(widget.core.Total { figure: widget.family.counted(1), format: .Integer, unit: .None }), kept: .Some(widget.core.Kept { opened: ["x"], colours: [] }), drill: .Some(widget.core.Drillable { trail: [], parts: [], share: .Some("x"), held: [], moved: .None }) }
     assert is_drawn_alike(base, later) && renewed_spec(base.clone(), later, true) == later
 }
 priv fn reaching(turn: u64) -> Given {

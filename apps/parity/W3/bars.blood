@@ -42,7 +42,7 @@ priv fn read_bars(mut g: Given) -> widget.bars.Bars {
     s.unranked = g.maybe_word()
     s.unsplit = g.maybe_word()
     if g.maybe_word() is .Some(label) { s.empty = .Some(value.body.Empty { label }) }
-    s.warnings = g.words()
+    let _ = g.words()
     s.counts = g.flag()
     s.segment_labels = g.flag()
     s.name_header = g.maybe_word()
@@ -156,7 +156,7 @@ priv fn say_bars(bars: widget.bars.Bars) -> str {
     out.maybe_word(s.unranked)
     out.maybe_word(s.unsplit)
     out.maybe_word(if s.empty is .Some(own) { .Some(own.label.clone()) } else { .None })
-    out.words(s.warnings)
+    out.words([])
     out.flag(s.counts)
     out.flag(s.segment_labels)
     out.maybe_word(s.name_header)

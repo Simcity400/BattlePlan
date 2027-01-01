@@ -23,8 +23,6 @@ fn industrial_organisations(options: views.shared.Options, on: views.shared.Grou
         link: .Some(views.shared.TableLink { detail: ORGANISATION_DETAIL.clone(), name: "Military Industrial Organisation", subject: organisation_subject })
     }
     let model = views.shared.table_of(on, options, look, 0, mut work)?
-    // That organisations of others have no place is nothing to warn of here.
-    model.spec.warnings.clear()
     model
 }
 fn has_no_policy(policies: [Option<value.Value<value.Text>>]) -> bool {

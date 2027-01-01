@@ -156,7 +156,6 @@ test "the side that attacks stands first, if that is known" {
 test "a share says when it is only a part, and why there is none" {
     assert told_figure(share_value(.Some(6_250), "none")) == "0.625" && told_figure(share_value(.Some(0), "none")) == "0" && told_figure(share_value(.None, "none")) == "none"
     assert told_figure(raw_value(150_000)) == "1.5"
-    assert outside_note(0) is .None && (outside_note(1) ?? "") == "Partial. Figures cover only the countries listed in the recorded group. 1 country on the war roster is outside this group."
 }
 
 test "point 110d: faction absent from readable faction-names uses Rust Labels::read NOT_HELD wording" {

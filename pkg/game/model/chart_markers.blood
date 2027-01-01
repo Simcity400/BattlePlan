@@ -1,8 +1,6 @@
 /// Marks and words on charts.
 namespace game.model.chart_markers
 
-pub const POWER_SPEND_MARKERS: str = "Power spend markers: each payment is in the recorded log PowerSpendPayments, which no dataset reads as occurrences; politics.power-spending holds totals since the stretch began"
-
 /// Which side of the balance of power a range lies on: -1, 0 for both, or 1.
 pub fn bop_range_side(min_raw: i64, max_raw: i64) -> i8 { if max_raw <= 0 { -1 } else if min_raw >= 0 { 1 } else { 0 } }
 /// The borders of the ranges inside the shown part, and the middle.

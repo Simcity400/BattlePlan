@@ -59,8 +59,8 @@ priv fn share_wars(on: views.shared.Ground, mut work: views.shared.Work) -> Vec<
     wars
 }
 /// The war that is shown. Both sides stand in the order in which they are shown. `leads`: whom each is called after, by the place among its
-/// members. `note`: that figures do not cover all who fight.
-priv struct ShownWar { id: facts.wars.WarId, label: str, is_active: bool, as_of: i32, participants: i64, sides: Vec<ShareSide>, leads: Vec<Option<u64>>, titles: Vec<str>, note: Option<str> }
+/// members. `is_group`: its figures do not cover all who fight.
+priv struct ShownWar { id: facts.wars.WarId, label: str, is_active: bool, as_of: i32, participants: i64, sides: Vec<ShareSide>, leads: Vec<Option<u64>>, titles: Vec<str>, is_group: bool }
 priv fn ShownWar.lead(war: ShownWar, side: u64) -> Option<ShareMember> { if war.leads[side] is .Some(at) { .Some(war.sides[side].members[at].clone()) } else { .None } }
 /// "Germany vs. Poland", out of the names or tags of those who lead.
 priv fn ShownWar.opponents(war: ShownWar) -> Option<str> {
@@ -73,10 +73,6 @@ priv fn ShownWar.opponents(war: ShownWar) -> Option<str> {
         }
     }
     if names.len() == 2 { .Some("${names[0]} vs. ${names[1]}") } else if names.len() == 1 { .Some("War involving ${names[0]}") } else { .None }
-}
-fn outside_note(outside: i64) -> Option<str> {
-    if outside == 0 { return .None }
-    .Some("Partial. Figures cover only the countries listed in the recorded group. ${value.format.counted(outside, "country on the war roster is", "countries on the war roster are")} outside this group.")
 }
 /// `told`: what the labels of wars say of it.
 priv fn shown_war(own: ShareWar, told: Option<ToldWar>, wanted: Option<str>) -> ShownWar {
@@ -98,7 +94,7 @@ priv fn shown_war(own: ShareWar, told: Option<ToldWar>, wanted: Option<str>) -> 
         let lead = game.model.war_overview.side_lead(joined, viewpoint, ends)
         leads.push(if lead is .Some(slot) { side.members.find_index({ member => member.slot == slot }) } else { .None })
     }
-    let shown = ShownWar { id: own.id, label, is_active: own.is_active, as_of: own.as_of, participants: own.participants, sides, leads, titles, note: outside_note(own.outside) }
+    let shown = ShownWar { id: own.id, label, is_active: own.is_active, as_of: own.as_of, participants: own.participants, sides, leads, titles, is_group: own.outside > 0 }
     if shown.label.is_empty() { shown.label = shown.opponents() ?? "Unnamed War" }
     shown
 }
@@ -235,7 +231,6 @@ fn contribution_bars(options: views.shared.Options, on: views.shared.Ground, mut
     if measure.of != .Participation && war.sides.any({ side => side.members.len() > 1 }) { for side in 0..2u64 { said.push(side_words(war, shares, side)) } }
     if as_of_words(war, on.hour()) is .Some(text) { said.push(text) }
     if !said.is_empty() { spec.caption_right = .Some(std.text.join(said, BETWEEN_WORDS)) }
-    if war.note is .Some(note) { spec.warnings.push(note.clone()) }
 
     let left = share_halves(answer, war, shares, measure.of, 0)
     let right = share_halves(answer, war, shares, measure.of, 1)
@@ -307,7 +302,6 @@ fn contribution_table(options: views.shared.Options, on: views.shared.Ground, mu
     let table = widget.table.Builder.new(on.hour())
     table.spec.bars = .Off
     table.spec.title = .Some(if as_of_words(war, on.hour()) is .Some(text) { "${war.label}$BETWEEN_WORDS$text" } else { war.label.clone() })
-    if war.note is .Some(note) { table.warn(note) }
     table.spec.noun = .Some(("Side", "Sides"))
     table.spec.empty = .Some(widget.table.NoRows { message: "No War Contribution" })
     let who: widget.table.Col<widget.table.Who> = table.names("country", "Country")
@@ -360,7 +354,7 @@ fn contribution_table(options: views.shared.Options, on: views.shared.Ground, mu
         let line = widget.table.Line.new("total:$side")
         line.info.pane = .Some(pane)
         line.info.is_total = true
-        line.put(who, widget.table.Who.named(if war.note is .Some(_) { "Group Share" } else { "War Share" }))
+        line.put(who, widget.table.Who.named(if war.is_group { "Group Share" } else { "War Share" }))
         for at in 0..measures.len() {
             let own: view game.model.war_overview.MeasureSide<u64> = shares[at].sides[side]
             line.amount(columns[at], if measures[at] == .Participation { value.not_applicable(value.Reason.of("Participation is already each country's share of its side")) } else { share_value(own.share_of_war, shares[at].missing) })

@@ -206,7 +206,7 @@ pub fn training(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
     trainees.sort()
     let needs = TrainingNeeds { templates: Map.new(), needs: [], designs: Map.new() }
     let words: Map<str, facts.kit.NameId> = Map.new()
-    let (unplaced, next) = (0u32, 0u64)
+    let (unplaced, next, is_unread) = (0u32, 0u64, false)
     for row in orders.rows() {
         let order = orders.key(row).low
         while next < trainees.len() && trainees[next].order < order { next += 1 }
@@ -214,6 +214,7 @@ pub fn training(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
         while next < trainees.len() && trainees[next].order == order { next += 1 }
         let country = orders.number(ORDER_COUNTRY, row)
         let slot: Option<u32> = if country is .Some(number) { desk.standing_slot(tables, number.to_u32()) } else { .None }
+        if country is .None { is_unread = true }
         let .Some(own) = slot else { unplaced += 1; continue }
         if !which.takes_country(own) { continue }
         let template = (orders.number(ORDER_TEMPLATE, row) ?? 0).to_u64()
@@ -222,6 +223,7 @@ pub fn training(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
         for place in first..next { put_trainee(tables, own, template, trainees[place], men[place - first], mut needs, mut words, mut answer) }
     }
     answer.population.unplaced = unplaced
+    answer.population.is_of_nobody = !is_unread
     if unplaced > 0 { answer.population.refused = .Some(value.Reason.of("Some training orders are not listed because their country is not known at this hour")) }
     answer
 }

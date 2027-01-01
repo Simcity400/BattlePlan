@@ -148,20 +148,13 @@ priv fn Shown.copied_model(own: Shown) -> Model {
 priv fn Shown.keys(own: Shown) -> str { std.text.join(own.table.state.row_keys(own.table.source().model), " ") }
 priv fn Shown.serials(own: Shown) -> Vec<u64> { if own.table.laid is .Some(laid) { [placed.serial for placed in laid.placed] } else { [] } }
 
-test "rows with one key are all shown, each to be told from the others, and the table says so" {
+test "rows with one key are all shown, each to be told from the others" {
     let table = Builder.new(HOUR)
     let name = table.names("name", "Country")
     for title in ["Germany", "France", "Italy", "Spain"] { let line = Line.new(if title == "France" { "FRA" } else { "GER" }); line.put(name, Who.named(title)); table.push(line) }
     let model = built(table)
     assert [row.key.clone() for row in model.rows] == ["GER", "FRA", "GER (2)", "GER (3)"]
     assert [if row.cells[0] is .Who(who) { said_name(who.view().name) } else { "" } for row in model.rows] == ["Germany", "France", "Italy", "Spain"]
-    assert model.spec.warnings.len() == 1 && model.spec.warnings[0].contains("first \"GER\"")
-    let sound = Builder.new(HOUR)
-    let only = sound.names("name", "Country")
-    let line = Line.new("GER")
-    line.put(only, Who.named("Germany"))
-    sound.push(line)
-    assert built(sound).spec.warnings.is_empty()
 }
 priv fn said_name(name: value.Value<value.Text>) -> str { if name.measured() is .Some(text) { text.text().to_owned() } else { "" } }
 test "a table that a view makes wrongly is refused and says why" {
@@ -210,6 +203,16 @@ test "rows below each other make no circle, have a parent and are no totals" {
     assert refused(family_table(.Some("gone"), true)) == "row \"top\" names parent \"gone\", which is not in the table"
     assert refused(family_table(.None, false)) == "total row \"low\" takes part in a tree"
 }
+test "a table without rows says why its answer isn't whole, and one with rows says nothing of it" {
+    for has_row in [false, true] {
+        let table = Builder.new(HOUR)
+        let name = table.names("name", "Country")
+        table.lacks("Lend-lease was not read at this hour")
+        if has_row { let line = Line.new("GER"); line.put(name, Who.named("Germany")); table.push(line) }
+        table.spec.empty = .Some(NoRows { message: "No Lend-Lease" })
+        assert built(table).spec.empty == .Some(if has_row { NoRows { message: "No Lend-Lease" } } else { NoRows { message: "Lend-lease was not read at this hour", is_unavailable: true } })
+    }
+}
 test "what a row does not say is said by its column" {
     let table = Builder.new(HOUR)
     let _ = table.words("text", "Text")
@@ -227,14 +230,12 @@ test "what a row does not say is said by its column" {
     table.fill(status, value.not_applicable(value.Reason.of("No war")))
     table.fill(sent, unread_amount())
     table.fill(flags, unread_amount())
-    table.warn("Only one country was watched")
-    table.warn("Only one country was watched")
     let line = Line.new("GER")
     line.at_hour(day, HOUR)
     table.push(line)
     let model = built(table)
     let cells = model.rows[0].cells
-    assert model.spec.warnings.len() == 1 && model.rows[0].info.hour == .Some(HOUR) && cells[6] == .Hour(whole(HOUR.to_i64()))
+    assert model.rows[0].info.hour == .Some(HOUR) && cells[6] == .Hour(whole(HOUR.to_i64()))
     assert cells[0].unrecorded() is .Some(_) && cells[1] == .Amount(whole(0)) && !cells[3].applies() && cells[4] is .Blank && cells[5].unrecorded() is .Some(_) && cells[7].unrecorded() is .Some(_)
     // No battle has been decided, so there is no rate.
     if cells[2] is .WinRate(own) { assert own.view().rate is .Absent { gap: .NotApplicable, .. } } else { assert false }

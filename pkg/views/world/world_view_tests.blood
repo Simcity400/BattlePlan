@@ -109,17 +109,6 @@ test "regions are called by their number with and without its sign, a modifier s
     assert modifier_line(0, 16) == 16 && modifier_line(2, 16) == 8_589_934_608
 }
 
-test "point 118: single-country political power chart warns about power spend markers" {
-    let sheet = WorldView.PowerLines.sheet()
-    let many = views.shared.Options.of(sheet, std.BTreeMap.new())?
-    assert power_warnings(many, false).is_empty()
-    let one_map: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
-    one_map.insert(views.shared.COUNTRIES.clone(), .Countries(["GER"]))
-    let one = views.shared.Options.of(sheet, one_map)?
-    assert power_warnings(one, false) == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
-    assert power_warnings(many, true) == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
-}
-
 test "point 117: tension_race ignores custom country colours and finds a chosen tag on a shared slot" {
     let at = record.file.RunHour { run: 0, hour: 100 }
     let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
@@ -232,30 +221,6 @@ test "point 117f: a page of threats behind the last one still says how many are 
         let options = views.shared.Options.of(WorldView.TensionEvents.sheet(), std.BTreeMap.new())?
         let picture = try WorldView.TensionEvents.make(options, on, mut work)
         assert picture is .Ok(.Table(table)) && table.view().spec.paged == widget.table.Paged.of(50, 0)
-    }
-}
-
-test "point 118B: the picture of one country's political power says that spending is not marked" {
-    let at = record.file.RunHour { run: 0, hour: 100 }
-    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
-    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
-        std.sys.Fs.write("r", file)?
-        let unpacker = record.file.Unpacker.open()
-        defer unpacker.close()
-        let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
-        defer recording.close()
-        let kept = record.hour.Kept.nothing()
-        let none: Vec<facts.all.Found> = []
-        let (world, tenures) = (views.shared.World.from_desk(made_desk(at), at), facts.shared.Tenures.none("not recorded"))
-        let on = views.shared.Ground { recording, kept, found: none.view_of(), world, tenures, at, began: 0, own_hours: record.hour.Held.EVER, naming: draw.marks.Stamp { bits: 0 } }
-        let work = views.shared.Work.nothing()
-        work.answers = facts.all.Answers.made_lines(.PoliticalPower, facts.kit.Lines.nothing(100))
-        work.stand_at(facts.all.Places { lines: [0] })
-        let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
-        chosen.insert(views.shared.COUNTRY.clone(), .Country(.Some("GER")))
-        let options = views.shared.Options.of(WorldView.PowerCountry.sheet(), chosen)?
-        let picture = try WorldView.PowerCountry.make(options, on, mut work)
-        assert picture is .Ok(.Chart(chart)) && chart.view().spec.warnings == [game.model.chart_markers.POWER_SPEND_MARKERS.clone()]
     }
 }
 

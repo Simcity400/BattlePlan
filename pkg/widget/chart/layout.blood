@@ -129,7 +129,6 @@ priv fn has_two_plots(c: TimeChart, body: draw.marks.Rect, cx: widget.core.Cx) -
 
 /// Lays the body out. `state` is as the page has it: what this chart does not have any more counts for nothing.
 pub fn lay(given: ChartGiven, state: ChartState, room: widget.core.BodyGiven, move before: Option<ChartLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, ChartLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    for warning in given.now.spec.warnings { value.missing.met_here(warning, .None, .None) }
     let own = state.tidied(given.now)
     if before is .Some(held) { own.labels = held.label_order.clone() }
     let laid = lay_chart(given, own, room.rect, move before, cx)

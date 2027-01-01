@@ -51,7 +51,7 @@ priv fn sits_alike(a: RowInfo, b: RowInfo) -> bool {
         && a.saved_design == b.saved_design && a.fold == b.fold && a.collect == b.collect && a.detail == b.detail
 }
 /// Whether the view says the same of all that decides which rows there are, where they stand and how wide the columns are. What stands
-/// around them may be another: titles, words and totals below the table, the rows of each option, warnings.
+/// around them may be another: titles, words and totals below the table, the rows of each option.
 priv fn is_laid_out_alike(a: Spec, b: Spec) -> bool {
     a.sort == b.sort && a.order == b.order && a.ranks == b.ranks && a.density == b.density && a.bars == b.bars && a.narrow == b.narrow && a.media == b.media && a.has_head == b.has_head && a.top == b.top && a.groups == b.groups && a.panes.len() == b.panes.len() && a.log == b.log
         && a.gaps == b.gaps && a.followed == b.followed && (a.summary is .Some(_)) == (b.summary is .Some(_)) && (a.paged is .Some(_)) == (b.paged is .Some(_)) && a.drill == b.drill && a.stored == b.stored && a.picks == b.picks

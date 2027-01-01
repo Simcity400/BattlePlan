@@ -367,5 +367,7 @@ pub fn withheld(population: value.missing.Population) -> Option<str> {
     if population.refused is .Some(why) { return .Some(why.text().to_owned()) }
     if population.unplaced == 0 { .None } else { .Some(widget.bars.incomplete(population.unplaced.to_u64(), "not placed")) }
 }
+/// Whether what an answer leaves out is no chosen country's.
+pub fn is_of_others(options: Options, population: value.missing.Population) -> bool { population.is_of_nobody && (options.country(COUNTRY) is .Some(_) || !options.countries(COUNTRIES).is_empty()) }
 /// "No Fielded Manpower"
 pub fn nothing_of(measure: str) -> str { "No $measure" }

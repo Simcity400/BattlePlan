@@ -273,7 +273,6 @@ fn transfers_table(options: views.shared.Options, on: views.shared.Ground, mut w
     let names = views.shared.Work.names(on, mut work, 0, every)?
     let keys = views.shared.Work.keys(on, mut work, 0, every)?
     let answer = work.answer(0)?
-    let refused: str = if answer.population.refused is .Some(why) { why.text().to_owned() } else { "" }
     let transfers: i64 = 0
     let rows: Vec<TransferRow> = []
     let chosen = options.countries(views.shared.COUNTRIES)
@@ -308,7 +307,7 @@ fn transfers_table(options: views.shared.Options, on: views.shared.Ground, mut w
     table.spec.bars = .All
     table.sort(net, .Descending)
     table.spec.order = .ProductTies
-    if !refused.is_empty() { table.warn(refused) }
+    views.shared.tell_lacking(options, answer.population, views.shared.withheld(answer.population), mut table)
     if chosen.is_empty() { table.spec.top = options.count(views.shared.TOP) }
     if !follow.is_empty() {
         let own = rows_keyed(keys, follow)

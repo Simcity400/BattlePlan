@@ -46,19 +46,23 @@ struct Flow { pair: u64, resource: u32, buyer: u32, row: u32 }
 const NOBODY_THERE: u32 = std.u32.MAX
 /// A place of a country in the key of a flow, of 24 bits.
 priv fn field_at(key: u64, shift: u64) -> u32 { let own = ((key >> shift) & 0xff_ffff).to_u32(); if own == 0xff_ffff { NOBODY_THERE } else { own } }
-/// The flows between two countries, by the pair, then by the resource, then as the table has them. `unplaced`: those of which one country
-/// stands nowhere.
-fn flows_in(table: facts.kit.TableAt) -> (Vec<Flow>, u32) {
+/// The flows between two countries, by the pair, then by the resource, then as the table has them. Behind them those of which one country
+/// stands nowhere, and whether the other one does stand somewhere in any of these.
+fn flows_in(table: facts.kit.TableAt) -> (Vec<Flow>, u32, bool) {
     let flows: Vec<Flow> = []
-    let unplaced: u32 = 0
+    let (unplaced, is_half_known) = (0u32, false)
     for row in table.rows() {
         let key = table.key(row)
         let (from, to) = (field_at(key.high, 40), field_at((key.high << 32) | (key.low >> 32), 24))
-        if from == NOBODY_THERE || to == NOBODY_THERE { unplaced = unplaced.saturating_add(1); continue }
+        if from == NOBODY_THERE || to == NOBODY_THERE {
+            unplaced = unplaced.saturating_add(1)
+            if from != to { is_half_known = true }
+            continue
+        }
         if from != to { flows.push(Flow { pair: (from.to_u64() << 32) | to.to_u64(), resource: key.low.to_u32(), buyer: field_at(key.low, 32), row }) }
     }
     flows.sort_by { a, b => a.pair.cmp(b.pair).then(a.resource.cmp(b.resource)) }
-    (flows, unplaced)
+    (flows, unplaced, is_half_known)
 }
 
 /// What a civilian factory of each country puts out at the hour, worked out for those that are asked for, each once.
@@ -125,7 +129,7 @@ pub fn trade(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.
     let table: view facts.kit.TableAt = tables.at(facts.kit.TRADE_FLOWS)
     if !table.complete() { return facts.kit.Answer.refused(at, TRADE_DECIMALS, table.stand.refused("Trade flows are")) }
     let answer = facts.kit.Answer.new(at, TRADE_DECIMALS)
-    let (flows, unplaced) = flows_in(table)
+    let (flows, unplaced, is_half_known) = flows_in(table)
     let resources: Vec<u32> = [flow.resource for flow in flows]
     resources.sort()
     resources.dedup()
@@ -146,7 +150,7 @@ pub fn trade(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.
     }
     while next < flows.len() { next = push_pair(mut answer, mut outputs, tables, flows, next, resources) }
     let why: Option<str> = if unplaced == 1 { .Some("1 trade deal name a country the recording cannot link at this hour, so it is withheld") } else if unplaced > 1 { .Some("$unplaced trade deals name a country the recording cannot link at this hour, so they are withheld") } else { holding.unplaced() }
-    answer.population = value.missing.Population { refused: if why is .Some(own) { .Some(value.Reason.of(own)) } else { .None }, unplaced, breakdown: .None }
+    answer.population = value.missing.Population { refused: if why is .Some(own) { .Some(value.Reason.of(own)) } else { .None }, unplaced, breakdown: .None, is_of_nobody: !is_half_known }
     answer
 }
 /// Puts in the row of the pair whose first flow stands at a place, and returns the place behind its last. `resources`: those that have

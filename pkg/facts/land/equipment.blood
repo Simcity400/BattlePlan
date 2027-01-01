@@ -105,6 +105,7 @@ pub fn division_equipment(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
         next += 1
     }
     answer.population.unplaced = nowhere.len().to_u32()
+    answer.population.is_of_nobody = true
     if !nowhere.is_empty() { answer.population.refused = .Some(value.Reason.of("Some countries' division equipment is not listed because the countries are not known at this hour")) }
     answer
 }
@@ -245,6 +246,7 @@ pub fn template_equipment(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
         answer.ids.push(.Number(key.low))
     }
     answer.population.unplaced = unplaced
+    answer.population.is_of_nobody = true
     if unplaced > 0 { answer.population.refused = .Some(value.Reason.of("Some templates' division equipment is not listed because their country is not known at this hour")) }
     answer
 }

@@ -49,7 +49,7 @@ priv fn researched(span: facts.kit.Span, slot: u32, parts: [Clipped], is_complet
     own
 }
 /// What both tables are made of: the entries whose folder is shown, and the names of their technologies.
-priv struct ResearchList { items: Vec<Researched>, names: Numbered, now: SlotsNow, first: i32, has_gaps: bool }
+priv struct ResearchList { items: Vec<Researched>, names: Numbered, now: SlotsNow, first: i32 }
 priv fn research_list(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> ResearchList needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let _ = work.spans(0)?
     let follower = followed_country(options, on, mut work)?
@@ -60,7 +60,7 @@ priv fn research_list(options: views.shared.Options, on: views.shared.Ground, mu
     let wanted: Vec<u64> = [item.technology for item in items]
     let names = numbered(on, mut work, TECHNOLOGIES_ASK, TECHNOLOGIES_NAME, wanted)?
     let shown: Vec<Researched> = [item.clone() for item in items if is_in_folders(picks, names.text(facts.research.TECHNOLOGY_FOLDER_KEY, item.technology))]
-    ResearchList { items: shown, names, now: slots_now(on, options, work), first: follower.first, has_gaps: !work.spans(0)?.gaps.is_empty() }
+    ResearchList { items: shown, names, now: slots_now(on, options, work), first: follower.first }
 }
 priv fn known_hour(hour: i32) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(hour.to_i64())) }
 priv fn count_figure(count: u64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.count(count)) }
@@ -230,7 +230,6 @@ fn research_summary(options: views.shared.Options, on: views.shared.Ground, mut 
     table.spec.noun = .Some(if by_slot { ("Slot", "Slots") } else { ("Category", "Categories") })
     table.sort(done, .Descending)
     if list.items.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NONE_YET.clone() }) }
-    if list.has_gaps { table.warn("The recording has gaps. Only observed research is included.") }
     for own in grouped(list.items, list.names, by_slot) {
         let line = widget.table.Line.new(own.key)
         line.put(group, widget.table.Who { name: own.name.clone() })

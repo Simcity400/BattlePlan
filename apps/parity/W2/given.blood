@@ -418,7 +418,7 @@ priv fn read_spec(mut g: Given, mut spec: widget.table.Spec) {
     spec.gaps = g.many(a_gap)
     spec.followed = g.maybe(text)
     spec.emphasis = g.yes()
-    spec.warnings = g.many(text)
+    let _ = g.many(text)
     spec.empty = g.maybe(no_rows)
     spec.refused = if g.maybe(text) is .Some(why) { .Some(value.missing.Missing.whole(why)) } else { .None }
     spec.end_note = g.maybe(text)

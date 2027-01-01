@@ -140,6 +140,24 @@ priv fn custom_commander_tables(hour: i32, has_portrait: bool, battles_stand: fa
     facts.kit.standing(hour, fields, [leaders, chars, portraits, battles, traits, dates, holders]).held.clone()
 }
 
+test "a commander of whom nobody knows whether the game shows him is missed by his own country alone" {
+    // Country 1 stands in slot 5, country 9 nowhere.
+    for (owner, asked, is_of_nobody) in [(1i64, 5u32, false), (1i64, 6u32, true), (9i64, 5u32, true)] {
+        let cells = general(7)
+        cells[0] = .Number(owner)
+        cells[11] = .Unrecorded
+        cells[12] = .Number(0)
+        let leaders_table = facts.kit.made_table(LEADER_READS, .Complete, [(facts.kit.key(0, OLD_HAND), cells)])
+        let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")])])
+        let tables = facts.kit.standing(1000, leaders_reads(), [leaders_table, holders])
+        let at = record.file.RunHour { run: 0, hour: 1000 }
+        provide { facts.kit.Plain(.Ok(12)) } {
+            let answer = leaders(tables, facts.shared.Desk.of(tables, LEADER_DESK, at), at, .Army, facts.kit.Which.countries([asked]))
+            assert answer.population.unplaced == 1 && answer.population.refused is .Some(_) && answer.population.is_of_nobody == is_of_nobody
+        }
+    }
+}
+
 test "point 107: portrait taken away while serving keeps last portrait" {
     let t1000 = custom_commander_tables(1000, true, .Complete, 0, 0, .Complete)
     let t1010 = custom_commander_tables(1010, false, .Complete, 0, 0, .Complete)
