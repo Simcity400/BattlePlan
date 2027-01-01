@@ -33,11 +33,12 @@ class Verdict(unittest.TestCase):
         (self.root / "tests.json").write_text(json.dumps(plan), encoding="utf-8")
         asked, log = [], io.StringIO()
 
-        def part(command, target, folder):
+        def part(command, target, folder, places):
             asked.append(command[1:])
             return subprocess.CompletedProcess(command, *answer(command[1:])), []
 
         with patch.dict(os.environ, GITHUB_ACTIONS="true" if actions else "false"), patch.object(run_tests, "run_part", side_effect=part), \
+                patch.object(run_tests, "files_in_memory", return_value=contextlib.nullcontext({})), \
                 contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             return run_tests.run_tests(self.root), asked, log.getvalue()
 
@@ -95,7 +96,7 @@ class Verdict(unittest.TestCase):
     def test_a_real_program_is_heard_to_its_end(self):
         script = self.root / "program.py"
         script.write_text(f"import sys; print('ok\\t{FILE}:2:1 A'); print('tests to 1: passed 1, failed 0, trapped 0, crashed 0'); print('beside', file=sys.stderr); sys.exit(3)", encoding="utf-8")
-        done, seconds = run_tests.run_part([Path(sys.executable), str(script)], TARGET, None)
+        done, seconds = run_tests.run_part([Path(sys.executable), str(script)], TARGET, None, {"TMPDIR": str(self.root)})
         self.assertEqual((done.returncode, done.stderr.strip(), len(done.stdout.splitlines())), (3, "beside", 2))
         self.assertEqual([name for _, name in seconds], [f"{FILE}:2:1 A"])
 

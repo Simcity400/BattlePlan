@@ -107,12 +107,30 @@ ENTERED = ("SAME", "RESULT_FIRST", "RESULT_IN_RAX")
 NOTICES = ("TAP", "COUNTED", "COUNTED_CALL", "PUSH_FRAME")
 
 
+PIECES = {"slots.txt", "hooks.def", "reach.txt", "linux.def", "package.blood"}
+seen_by_join = {}
+
+
+def walked(folder):
+    """Where the files of each name in PIECES lie below a folder."""
+    found = {name: [] for name in PIECES}
+    for at, _, files in os.walk(folder):
+        for name in PIECES.intersection(files):
+            found[name].append(Path(at) / name)
+    return found
+
+
+def files_called(folder, name):
+    """Every file of this name below the folder. `join` walks it once for all the files that it writes."""
+    return seen_by_join[folder][name] if folder in seen_by_join else walked(folder)[name]
+
+
 def pieces(packages, name, out):
     """The pieces called `name`, in the order of their folders, as (place, lines that say something)."""
-    for path in sorted(packages.rglob(name), key=lambda path: path.parent.relative_to(packages).as_posix()):
+    for path in sorted(files_called(packages, name), key=lambda path: path.parent.relative_to(packages).as_posix()):
         if path != out:
-            lines = path.read_text(encoding="utf-8").splitlines()
-            yield path, [(f"{path.relative_to(packages).as_posix()}:{at}", line) for at, line in enumerate(lines, 1) if line.strip()]
+            place, lines = path.relative_to(packages).as_posix(), path.read_text(encoding="utf-8").splitlines()
+            yield path, [(f"{place}:{at}", line) for at, line in enumerate(lines, 1) if line.strip()]
 
 
 def once(seen, name, place):
@@ -246,9 +264,10 @@ def with_notes(packages):
     found = sorted(pieces(packages, "hooks.def", packages / "collector" / "native" / "hooks.def"), key=lambda piece: piece[0].parent == packages / "collector" / "core")
     notes = {words_of(line)[0].rstrip(") "): line for _, lines in found for _, line in lines if line.startswith("NOTE(")}
     for path, lines in found:
+        namespace = ".".join(path.parent.relative_to(packages).parts)
         for place, line in lines:
             if HOOK.match(line) and not line.startswith(NO_HOOKS):
-                yield place, ".".join(path.parent.relative_to(packages).parts), words_of(line), notes.get(words_of(line)[0])
+                yield place, namespace, words_of(line), notes.get(words_of(line)[0])
 
 
 TAKEN = re.compile(r"TAKES\(\s*(?:WORD\(\s*(\d+)\s*\)|(\d+))\s*,\s*(-?\w+)\s*,\s*(\w+)\s*\)")
@@ -545,7 +564,7 @@ def native_places(packages, out):
     sites, classes, merged, blocks = native_sites(packages, listed)
     lines, nones, takes, seen = [], [], [], {}
     has_library = (packages.parent / "apps" / "collector_linux" / "package.blood").is_file()
-    for path in sorted(packages.rglob("linux.def") if has_library else (), key=lambda path: path.parent.relative_to(packages).as_posix()):
+    for path in sorted(files_called(packages, "linux.def") if has_library else (), key=lambda path: path.parent.relative_to(packages).as_posix()):
         placed, without, taken = native_lines(packages, path)
         for site in {row.site for row in placed} | {row[0] for row in without}:
             once(seen, site, path.relative_to(packages).as_posix())
@@ -674,7 +693,7 @@ def sync_glibc(packages):
         folder = packages.parent / part
         if not folder.is_dir():
             continue
-        for manifest in sorted(folder.rglob("package.blood")):
+        for manifest in sorted(files_called(folder, "package.blood")):
             target = manifest.parent / "native" / "glibc" / "features.h"
             wants = '"native/glibc"' in manifest.read_text(encoding="utf-8")
             if not wants:
@@ -690,22 +709,26 @@ def sync_glibc(packages):
 def join(packages):
     """Writes the joined files whose text changed, each at once and whole, for another command may be reading it, and
     removes those that no piece is left for."""
-    sync_glibc(packages)
-    for name, made in JOINED.items():
-        out = packages / name
-        joined, there = made(packages, out), out.read_text(encoding="utf-8") if out.is_file() else None
-        if joined == there:
-            continue
-        if there is not None and BY not in there.partition("\n")[0]:
-            raise Refused(f"{name} is written by hand, but this file is joined from pieces and not in Git: "
-                          f"move its lines to a piece in the folder they belong to and delete it (tools/blood/join.py)")
-        if joined is None:
-            out.unlink()
-            continue
-        out.parent.mkdir(parents=True, exist_ok=True)
-        partial = out.with_name(f"{out.name}.{os.getpid()}.partial")
-        partial.write_text(joined, encoding="utf-8", newline="\n")
-        os.replace(partial, out)
+    seen_by_join.update({folder: walked(folder) for folder in (packages, packages.parent / "apps") if folder.is_dir()})
+    try:
+        sync_glibc(packages)
+        for name, made in JOINED.items():
+            out = packages / name
+            joined, there = made(packages, out), out.read_text(encoding="utf-8") if out.is_file() else None
+            if joined == there:
+                continue
+            if there is not None and BY not in there.partition("\n")[0]:
+                raise Refused(f"{name} is written by hand, but this file is joined from pieces and not in Git: "
+                              f"move its lines to a piece in the folder they belong to and delete it (tools/blood/join.py)")
+            if joined is None:
+                out.unlink()
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            partial = out.with_name(f"{out.name}.{os.getpid()}.partial")
+            partial.write_text(joined, encoding="utf-8", newline="\n")
+            os.replace(partial, out)
+    finally:
+        seen_by_join.clear()
 
 
 def main():
