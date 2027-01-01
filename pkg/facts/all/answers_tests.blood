@@ -162,6 +162,20 @@ test "names, keys and order of an answer can be asked for between a new opening 
     }
 }
 
+test "a page that is told by a country's part stays when more of the game's files come, unless something was lacking in it" {
+    for (has_all, has_more, stays) in [(true, true, true), (false, true, false), (true, false, false)] {
+        let at = record.file.RunHour { run: 1, hour: 6_500 }
+        let answer = facts.kit.Answer.new(at, [0])
+        answer.version = 1
+        answer.held = record.hour.Held.EVER
+        let page = facts.kit.Page { answer, rows: [], total: 0, bounded: false, gaps: [], reasons: [], light: .Lit }
+        let given = Answers.nothing()
+        given.pages.push(GivenPage { dataset: .Decisions, ask: facts.kit.PageAsk { limit: 9 }, line: 0, page, book: facts.kit.NameBook.new(), aside: .None, of_part: .Some(3) })
+        given.hear(has_all)
+        given.start_anew(0, { _ => .Nothing }, { _ => has_more })
+        assert given.pages[0].page.answer.held.holds(6_500) == stays
+    }
+}
 test "a finding that comes later joins those that are there" {
     let found = Found.nothing(3)
     assert !found.has(.EquipmentLosses)

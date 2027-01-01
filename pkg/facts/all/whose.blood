@@ -17,6 +17,8 @@ priv fn Finding.cut_from(finding: Finding) -> Option<Finding> {
         _ => if BY_COUNTRY.find_index({ own => own == finding }) is .Some(_) { .Some(finding) } else { .None }
     }
 }
+/// Whether recordings have it by country as well, in whichever form: then a page about one country may need no more than that, and the whole waits until it has said so.
+pub fn Finding.lies_by_country(finding: Finding) -> bool { finding.has_leaves() || finding.cut_from() is .Some(_) }
 /// Its table of leaves in a recording and their version.
 pub fn leaves_called(finding: Finding) -> Option<(str, u32)> {
     match finding {

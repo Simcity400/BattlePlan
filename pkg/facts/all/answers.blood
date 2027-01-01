@@ -60,7 +60,13 @@ pub fn Answers.part_with_tables(mut answers: Answers) -> TablesLeft {
 /// Tables that nobody asks any more.
 pub struct TablesLeft { priv hours: Vec<facts.kit.Tables>, priv desks: Vec<facts.shared.Desk> }
 /// After the pages were made: whether the game's files had all that was asked for meanwhile. The names that a page of a log was given so stay when more of these files come (`start_anew`).
-pub fn Answers.hear(mut answers: Answers, has_all: bool) { for given in mut answers.pages { given.book.hear(has_all) } }
+pub fn Answers.hear(mut answers: Answers, has_all: bool) {
+    for given in mut answers.pages {
+        given.book.hear(has_all)
+        // One of a country's part is made by whoever asks for it and by nobody beside him, so nobody else says that nothing was lacking.
+        if given.of_part is .Some(_) && given.page.answer.version > 0 && !given.is_waiting { given.is_whole = !given.book.is_short }
+    }
+}
 /// Drops only entries in cached log indices that were named while something of the game's files was lacking; whole names stay.
 pub fn Answers.keep_whole_index(mut answers: Answers) {
     for own in mut answers.index { own.book.keep_whole() }
@@ -118,7 +124,8 @@ pub fn Answers.start_anew(mut answers: Answers, from: i32, stays: (Dataset) -> S
         // Whoever makes the rest of its names brings all of them.
         if given.is_part && answers.searches.awaits_rest && has_more(given.dataset) { continue }
         given.is_part = false
-        let keeps = has_more(given.dataset) && given.of_part.is_none() && !given.by_newest
+        // The names go with the page when it is made of another part (`put_page`).
+        let keeps = has_more(given.dataset) && !given.by_newest
         if keeps { given.book.keep_whole() } else { given.book = facts.kit.NameBook.new() }
         if keeps && given.is_whole { continue }
         given.is_whole = false

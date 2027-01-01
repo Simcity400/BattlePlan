@@ -116,7 +116,7 @@ fn Missing.held_due(missing: Missing, on: record.file.Recording, datasets: [fact
         if missing.is_told_now(dataset) || now.contains(dataset) { continue }
         let findings = dataset.findings()
         // No recording holds temperatures, and one that is on its way is at hand soon.
-        if findings.contains(.Temperatures) || findings.any({ finding => missing.is_read_now(finding) || !missing.is_held(on, finding) || !takes_all && finding.has_leaves() }) { continue }
+        if findings.contains(.Temperatures) || findings.any({ finding => missing.is_read_now(finding) || !missing.is_held(on, finding) || !takes_all && finding.lies_by_country() }) { continue }
         // What was swept lies there and would have to be copied: it is joined where it lies (`Missing.next_here`).
         if !findings.is_empty() && findings.all({ finding => missing.holds(finding) }) { continue }
         now.push(dataset)
@@ -131,7 +131,7 @@ fn Missing.held_due(missing: Missing, on: record.file.Recording, datasets: [fact
     }
     if !has_tenures { dues.push(missing.held_for(on, [.Tenures], [], true)) }
     for finding in alone {
-        if finding == .Temperatures || missing.is_read_now(finding) || dues.any({ due => due.reads_one(finding) }) || !takes_all && finding.has_leaves() { continue }
+        if finding == .Temperatures || missing.is_read_now(finding) || dues.any({ due => due.reads_one(finding) }) || !takes_all && finding.lies_by_country() { continue }
         let due = missing.held_for(on, [finding], [], false)
         if !due.reads.is_empty() { dues.push(move due) }
     }
