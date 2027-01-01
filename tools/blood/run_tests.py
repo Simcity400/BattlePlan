@@ -23,6 +23,7 @@ import time
 FILES = "files.tar"
 SLOW = 1.0
 WAITING = 8
+SAID = "build/said"
 MOST = 60
 
 
@@ -96,6 +97,12 @@ def report_part(done, count, summary):
     return passed, True
 
 
+def notes(folder):
+    """What tests have written down for whoever looks at a failure: an assert tells no values, and one that ends the program tells nothing. Each takes its note away when all is well."""
+    found = sorted(Path(folder or ".", SAID).glob("*.txt"))
+    return [line for note in found for line in (f"== {SAID}/{note.name}", note.read_text(encoding="utf-8", errors="replace").rstrip())]
+
+
 def batches(seconds, waits):
     """The tests that go into a process together, by their places in the list, those that take longest first. A slow test is alone,
     so that no other waits behind it, and so is one that only waits."""
@@ -149,6 +156,8 @@ def run_tests(stage):
             if passed != expected or not complete:
                 differ = [("Not passed", expected - passed), ("Unexpected", passed - expected)]
                 wrong += [(label, *case) for label, cases in differ for case in cases.items()] or [("Incomplete", own[0], len(own))]
+        if wrong:
+            summary += [(sys.stderr, line) for line in notes(folder)]
     sys.stdout.flush()
     for stream, line in summary:
         print(line, file=stream, flush=True)
