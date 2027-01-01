@@ -66,9 +66,7 @@ fn Plane.note(mut plane: Plane, hour: i32, upto: i32) {
 }
 
 /// Whether it tells the cells of this hour: of one in which they are as here, or of one up to which it knows what comes.
-pub fn Plane.answers(plane: Plane, hour: i32) -> bool { plane.since <= hour && hour < plane.known_until() }
-/// The first hour of which it says nothing any more.
-pub fn Plane.known_until(plane: Plane) -> i32 { std.num.max(plane.until, plane.known) }
+pub fn Plane.answers(plane: Plane, hour: i32) -> bool { plane.since <= hour && hour < std.num.max(plane.until, plane.known) }
 /// The cells of an hour for which it `answers`. What comes behind that stays here.
 pub fn Plane.gone_on(plane: Plane, hour: i32) -> Plane fails { Refused } {
     let out = Plane { kind: plane.kind, states: plane.states.clone(), numbers: plane.numbers.clone(), heap: plane.heap.clone(), dead: plane.dead, base: plane.base, since: plane.since, until: plane.until }
