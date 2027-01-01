@@ -179,8 +179,9 @@ priv fn App.follow_maps(mut app: App, mut effects: Vec<AppEffect>) {
     let is_open = app.open_shown().is_some() || app.start.is_some()
     if !is_open && !app.popout.is_closed() && (try app.popout.step(.Close)) is .Ok(found) && found is .Some(effect) { effects.push(.PopOut(effect)) }
     if app.chosen.get_cloned(app.pages.shown()) is .Some(id) && !app.is_map_tile(id) { let _ = app.chosen.remove(app.pages.shown()) }
-    let document = app.pages.document().to_owned()
-    app.beside.retain({ own => document.has_widget(own.0) || app.pages.has(own.0.widget) })
+    // This is asked in every turn: the pages are looked at where they lie, for a copy of all of them costs more than the rest of the turn's rules together.
+    let pages: view settings.pages.Pages = app.pages
+    app.beside.retain({ own => pages.document().has_widget(own.0) || pages.has(own.0.widget) })
     let left = app.map_key()
     let next = app.wanted_place()
     if app.place.is_some() && next.is_some() && app.place != next && app.map.is_ready() { effects.push(.Map(left, .PointerGone)) }
