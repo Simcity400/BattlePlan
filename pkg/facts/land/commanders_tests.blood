@@ -273,6 +273,28 @@ test "point 107: LeaderTraitDates gathered earlier in run survives incomplete ho
     assert handed.date_of(OLD_HAND, "brave", .Some((1011, game.model.leader_career.GAIN_FIRST_OBSERVED))) == .Some((1000, game.model.leader_career.GAIN_GAINED))
 }
 
+test "the battles of commanders alone are those of their careers, over a load and where they were not counted too" {
+    for stand in [facts.kit.Stand.Complete, .Unavailable] {
+        let held = custom_commander_tables(1010, true, stand, 5, 3, .Complete)
+        let past = facts.sweep.Past.starting(held.clone())
+        let sweep = CommanderSweep.new()
+        past.becomes(1010, 1010, held.clone())
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        let found = CommanderSweep.found(move sweep)
+        let tables = facts.kit.Tables { hour: 1010, held }
+        let at = record.file.RunHour { run: 0, hour: 1010 }
+        let desk = facts.shared.Desk.of(tables, LEADER_DESK, at)
+        for entry in [CommanderEntry.first(), CommanderEntry.first().handed_on(tables, leaving(1010, true), found, true)] {
+            for which in [facts.kit.Which.All, facts.kit.Which.countries([0, 1, 2, 3, 4, 5, 6]), facts.kit.Which.Keys([leader_row(OLD_HAND)])] {
+                let (whole, own) = provide { facts.kit.Plain(.Ok(12)) } { (career(tables, desk, at, found, entry, which), leader_battles(tables, desk, at, found, entry, which)) }
+                let rows: Vec<u64> = [row for row in 0..whole.keys.len() if whole.keys[row].high >> 32 == CAREER_OWN]
+                assert !rows.is_empty() && own.keys == [whole.keys[row] for row in rows]
+                for at_row in 0..rows.len() { for column in 0..3u64 { assert own.figure(column, at_row) == whole.figure(CAREER_FOUGHT + column, rows[at_row]) } }
+            }
+        }
+    }
+}
+
 priv fn command_tables(hour: i32, leader: u64, first_hour: i32) -> Vec<facts.kit.TableAt> {
     let spans = facts.kit.made_table([SPAN_LEADER, SPAN_FIRST, SPAN_KIND, SPAN_NAME], .Complete, [
         (facts.kit.key(0, 50), [cell_of_number(leader.to_i64()), cell_of_number(first_hour.to_i64()), cell_of_number(1), .Missing])

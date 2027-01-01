@@ -75,7 +75,7 @@ priv fn listed_parts(name: str) -> Option<Vec<facts.kit.ContentPart>> {
             | "air.theatres" | "diplomacy.autonomy" | "diplomacy.autonomy-levels" | "diplomacy.civil-wars" | "diplomacy.pact-kinds" | "diplomacy.pacts"
             | "diplomacy.relations" | "diplomacy.volunteers" | "economy.fuel" | "economy.fuel-branches" | "economy.fuel-day" | "economy.lend-lease-balance"
             | "economy.market-requests" | "economy.resource-names" | "economy.resource-series" | "economy.resources" | "intelligence.agency-upgrades" | "intelligence.coverage"
-            | "intelligence.operative-pairs" | "intelligence.raids" | "land.battle-links" | "land.experience" | "land.leader-choices"
+            | "intelligence.operative-pairs" | "intelligence.raids" | "land.battle-links" | "land.experience" | "land.leader-battles" | "land.leader-choices"
             | "land.leader-command-names" | "land.leader-commands" | "land.supply" | "land.template-equipment" | "naval.battle-links"
             | "naval.losses" | "naval.mines" | "naval.navy-size" | "players.apm" | "players.clock" | "players.clock-changes" | "players.player-apm" | "politics.advisor-modifiers"
             | "politics.command-power" | "politics.country-leaders" | "politics.elections" | "politics.exiles" | "politics.government-changes" | "politics.ideas"

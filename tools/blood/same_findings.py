@@ -266,12 +266,18 @@ def steps_digest(drawn):
 def plainly(body): return re.sub(r"@derive\(\) ?", "", re.sub(r"@record\.rows\.Cell\([^)]*\) ?|(?<=[(, ])(?:record\.rows\.(?:Value|Cell)|std\.arena\.Ordinal)(?:, |(?=\)))|, (?:record\.rows\.(?:Value|Cell)|std\.arena\.Ordinal)(?=[,)])", "", body))
 
 
+def drawing(body):
+    """`Dataset.over_time` without the datasets that draw no line: one more of them is none of a chart's steps. One that loses or gets a line still shows, by the line."""
+    return re.sub(r"(?:\| )?\.\w+(?: \{ \.\. \}|\(_\))?(?: \| \.\w+(?: \{ \.\. \}|\(_\))?)* => \.Never\b,?", "", body)
+
+
 def others(before, after):
     """What changed between two lists of declarations, in the order of its places. A type that can be written into a file now and could not before is the same one: nobody asked it for its bytes."""
     was_mute = lambda key: (own := before.get((key[0], key[1].split(" as ")[0]))) and "record.rows.Value" not in own[1].split("{")[0] and (key[0], key[1].split(" as ")[0] + " as Value") not in before
     def is_same(key):
         one, other = before.get(key, ["", None])[1], after.get(key, ["", None])[1]
         if one == other: return True
+        if one and other and key[1] == "Dataset.over_time" and drawing(one) == drawing(other): return True
         if one is None: return key[1].endswith(" as Value") and bool(was_mute(key))
         return other is not None and (only_longer(one, other) or bool(was_mute(key)) and plainly(one) == plainly(other))
     return sorted((key for key in {*before, *after} if not is_same(key)), key=lambda key: ((after.get(key) or before[key])[0], key[1]))

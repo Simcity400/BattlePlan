@@ -570,6 +570,11 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
             if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view(), ask.which) }
         }
+        .LeaderBattles => {
+            let .Commanders(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.land.leader_battles(tables, desk, ask.at, own, entry.view(), ask.which)
+        }
         .LeaderCommandNames => {
             let .CommandNames(names) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = commands_of(found, ask.at.run) else { return not_ready(ask) }
@@ -814,6 +819,7 @@ priv fn named(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found],
         .MenLostMonthTotals { split } => facts.land.men_lost_names(answer, unnamed, split)
         .LeaderChoices => facts.land.leader_choices_names(answer, unnamed)
         .LeaderCareer => facts.land.career_names(tables, desk, answer, unnamed)
+        .LeaderBattles => facts.kit.Names.of(0, 0)
         .LeaderTraitValues => facts.land.trait_values_names(tables, desk, answer, unnamed)
         .LeaderSkillValues => facts.land.skill_values_names(tables, desk, answer, unnamed)
         .LeaderCommandNames => facts.land.command_names_names(answer, unnamed)
@@ -923,7 +929,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
         .EquipmentLossesMonths { .. } | .MenLostMonthTotals { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
         .Leaders { .. } => [facts.land.leaders_key(answer, row.to_u64()) for row in rows]
         .DecoratedDivisions => [facts.land.decorated_key(answer, row.to_u64()) for row in rows]
-        .Templates { .. } | .LeaderChoices | .DivisionChoices => ["${answer.keys[row.to_u64()].low}" for row in rows]
+        .Templates { .. } | .LeaderChoices | .LeaderBattles | .DivisionChoices => ["${answer.keys[row.to_u64()].low}" for row in rows]
         .DivisionEquipment => [facts.land.division_equipment_key(answer, row.to_u64()) for row in rows]
         .TemplateEquipment => [facts.land.template_equipment_key(answer, row.to_u64()) for row in rows]
         .TrainingQueue => [facts.land.training_key(answer, row.to_u64()) for row in rows]

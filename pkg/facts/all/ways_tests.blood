@@ -43,7 +43,7 @@ test "every dataset of the app has its way, and it is the one that its form and 
         if way_of(cells[0]) is .None || meant(cells) != way_of(cells[0]) || shown(cells[8]) != untold_of(cells[0]) { wrong.push(cells[0].clone()) }
     }
     assert std.text.join(wrong, " ") == ""
-    assert count == 183 && count == WAYS.len() + ALONE.len()
+    assert count == 184 && count == WAYS.len() + ALONE.len()
     assert way_of("production.no-such-dataset") is .None && untold_of("production.no-such-dataset") is .None
     // Two that gather names: one gives its reason, one says nothing. And one that nothing passes into keeps its rows all the same.
     assert untold_of("land.leader-command-names") == .Some(Untold.Reason) && untold_of("production.type-names") == .Some(Untold.Rows) && untold_of("research.project-names") == .Some(Untold.RowsAndReason)

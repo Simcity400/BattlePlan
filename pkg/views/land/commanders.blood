@@ -22,7 +22,7 @@ fn ask_commanders(options: views.shared.Options, on: views.shared.Known, mut ask
         own.push(SKILL_PICTURES)
         let _ = asks.rows_of(.Leaders { force }, facts.kit.Which.countries(own))
     } else { let _ = asks.rows(.Leaders { force }) }
-    let _ = asks.rows_of(.LeaderCareer, which)
+    let _ = asks.rows_of(.LeaderBattles, which)
 }
 
 /// The columns of `land.leaders` by their places among its figures and its texts.
@@ -36,10 +36,10 @@ const LEADER_TRAITS: u64 = 4
 priv const SKILL_KEYS: [str; 5] = ["skill", "attack", "defense", "third", "fourth"]
 priv const LAND_SKILLS: [str; 5] = ["Skill", "Attack", "Defense", "Planning", "Logistics"]
 priv const SEA_SKILLS: [str; 5] = ["Skill", "Attack", "Defense", "Maneuvering", "Coordination"]
-/// The columns of `land.leader-career` with the battles.
-const CAREER_FOUGHT: u64 = 9
-const CAREER_WON: u64 = 10
-const CAREER_LOST: u64 = 11
+/// The columns of `land.leader-battles`.
+priv const BATTLES_FOUGHT: u64 = 0
+priv const BATTLES_WON: u64 = 1
+priv const BATTLES_LOST: u64 = 2
 priv const NOT_OF_COMMANDER: str = "Not recorded for this commander at this hour"
 
 fn commanders(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
@@ -134,7 +134,7 @@ priv struct ShownCommander { slot: u32, low: u64, from: u64, to: u64, named: u64
 /// What a commander's row says of his battles.
 priv fn careers_of(career: facts.kit.Answer, stamps: views.shared.RowStamps, leader: u64, mut into: draw.marks.Digest) {
     let .Some(row) = own_row(career, leader) else { into.u8(0); return }
-    for column in [CAREER_FOUGHT, CAREER_WON, CAREER_LOST] { stamps.figure(career, column, row, mut into) }
+    for column in [BATTLES_FOUGHT, BATTLES_WON, BATTLES_LOST] { stamps.figure(career, column, row, mut into) }
 }
 /// What many rows of one table say alike, made for the first of them: the flag of a country by its slot, and when a trait came by its hour
 /// and how that is known.
@@ -211,14 +211,14 @@ fn trait_held(date: Option<i64>, how: Option<i64>) -> str {
     }
     if game.number.fit_i32(hour) is .Some(own) { "$words ${value.date.format_date_time(own)}" } else { unknown }
 }
-/// The battles that a commander fought, won and lost, out of his row of `land.leader-career`.
+/// The battles that a commander fought, won and lost, out of his row of `land.leader-battles`.
 priv fn battles_of(work: views.shared.Work, leader: u64) -> [value.Value<value.number.Fixed>; 3] {
     match work.answer_or_why(1) {
         .Err(missing) => { let own = no_figure(missing.why); [own.clone(), own.clone(), own] }
         .Ok(career) => {
             let row = own_row(career, leader) ?? career.keys.len()
             if row == career.keys.len() { let own = no_figure("This commander's battle counts were not recorded at this hour"); return [own.clone(), own.clone(), own] }
-            [views.shared.figure_at(career, CAREER_FOUGHT, row, NOT_OF_COMMANDER), views.shared.figure_at(career, CAREER_WON, row, NOT_OF_COMMANDER), views.shared.figure_at(career, CAREER_LOST, row, NOT_OF_COMMANDER)]
+            [views.shared.figure_at(career, BATTLES_FOUGHT, row, NOT_OF_COMMANDER), views.shared.figure_at(career, BATTLES_WON, row, NOT_OF_COMMANDER), views.shared.figure_at(career, BATTLES_LOST, row, NOT_OF_COMMANDER)]
         }
     }
 }
