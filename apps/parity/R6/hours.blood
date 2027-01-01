@@ -56,6 +56,8 @@ priv fn next_segment(mut journal: record.journal.JournalWriter) needs { std.sys.
     if move ended is .Some(file) { std.sys.Fs.close_quiet(move file) }
 }
 
+priv fn end(mut spool: record.spool.SpoolWriter) needs { std.sys.Fs } { if spool.end() is .Some(file) { std.sys.Fs.close_quiet(move file) } }
+
 priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter, mut spool: record.spool.SpoolWriter, mut first: Spent, mut later: Spent) -> u64 needs { std.sys.Fs, std.sys.Clock, codec.zstd.Library, sys.process.Native } fails { Differs } {
     let session = decoded(given.field())?
     let session_id: u64 = if session is .SessionStart(held) { held.id } else { fail differs("the session comes first") }
@@ -94,7 +96,7 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
     let last = given.field()
     let ending = sealed(decoded(last)?)?
     spool.append(ending, 0) catch { why => fail Differs { why: why.text() } }
-    spool.finish(0) catch { why => fail Differs { why: why.text() } }
+    end(mut spool)
     journal.controls([last]) catch { why => fail Differs { why: why.text() } }
     if given.at != given.bytes.len() { fail differs("the hours are not read whole") }
     hours
@@ -144,7 +146,7 @@ priv fn write_hour(mut run: record.journal.RunWriter, mut frames: record.frame.F
     records.push(record.spool.Sealed.frame(mut made) catch { record.Invalid { why } => fail Differs { why } })
     watch.stop(mut spent)
     if rotates {
-        spool.finish(0) catch { why => fail Differs { why: why.text() } }
+        end(mut spool)
         spool.start(records, true, 0) catch { why => fail Differs { why: "hour ${next.hour}: ${why.text()}" } }
     } else { for one in records { spool.append(one, 0) catch { why => fail Differs { why: "hour ${next.hour}: ${why.text()}" } } } }
     watch = Watch.start()

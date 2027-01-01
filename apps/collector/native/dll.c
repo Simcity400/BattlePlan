@@ -188,6 +188,7 @@ static void finish(HMODULE module) {
     core_phase = P_TEARDOWN;
     core_side_ends();
     core_step("detach_requested", NULL, -1);
+    core_flushes_stop();
     core_step("hourly_restored", NULL, take_out(THE_HOUR));
     for (u64 until = 0; core_unread() && !atomic_load(&core_stopped) && !core_is_called_off(); Sleep(1)) {
         if (!until || core_telling()) until = GetTickCount64() + 1000;
@@ -203,6 +204,7 @@ static void finish(HMODULE module) {
     core_exceptions_leave();
     core_step(all && !*stays ? "restored" : "restoration_refused", NULL, -1);
     if (!core_spool_finish(still_writing)) { is_quiet = 0; stay("the thread that writes doesn't end"); }
+    if (!core_flushes_end()) { is_quiet = 0; stay("the thread that brings the recording to the disk doesn't end"); }
     if (!core_crew_stop(CREW_WRITERS)) { is_quiet = 0; stay("a thread that helps to write doesn't end"); }
     core_account(&account);
     if (account.lost) core_step("unread_hours_lost", NULL, (i64)account.lost);

@@ -392,9 +392,13 @@ priv fn Campaign.reached(campaign: Campaign) -> Option<Safe> {
     .Some(Safe { campaign: name, segment: mark.segment, bytes: mark.bytes })
 }
 
-/// What can wait until the hour is written: the disk, and what only the status asks for. Answers how the writing goes.
-fn Writer.turn(mut writer: Writer) -> Progress needs { record.file.Reading, std.sys.Clock } {
-    for at in 0..writer.campaigns.len() { if (try writer.campaigns[at].sync()) is .Err(trouble) { writer.progress.failed(trouble) } }
+/// What can wait until the hour is written: the disk, and what only the status asks for. Answers how the writing goes. `flush` has a file brought to the disk and doesn't wait for it, and `is_refused` says that the disk has refused one since the last turn: that counts as an error also when nothing is open any more, for the recorder calls the journals whole only without one.
+fn Writer.turn(mut writer: Writer, is_refused: bool, flush: (std.os.Fd) -> bool) -> Progress needs { record.file.Reading, std.sys.Clock } {
+    if is_refused { writer.progress.failed(.Disk) }
+    for at in 0..writer.campaigns.len() {
+        if is_refused { writer.campaigns[at].was_refused() }
+        writer.campaigns[at].flush(flush)
+    }
     let now = std.sys.Clock.now()
     if writer.is_view_old && is_time(writer.viewed_at, now) {
         writer.is_view_old = false

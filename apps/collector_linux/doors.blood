@@ -4,7 +4,7 @@
 /// # Why the C in `native/` is as it is
 ///
 /// What stands at the head of `apps/collector/doors.blood` and of `pkg/collector/core/native.blood` holds here too, because most of the C is the same:
-/// `shells.c`, `gate.c`, `ledger.c`, `marks.c`, `notes.c`, `times.c`, `crews.c` and `progress.c` take the DLL's file of that name in and only add what follows.
+/// `shells.c`, `gate.c`, `ledger.c`, `marks.c`, `notes.c`, `times.c`, `crews.c`, `flush.c` and `progress.c` take the DLL's file of that name in and only add what follows.
 ///
 /// **system.c: the words of Windows that those files say, answered by Linux.** An event is a futex, a lock and a signal are those of pthreads, a handle says in its two
 /// lowest bits whether it is a thread, a file or an event. `FlushProcessWriteBuffers` is `membarrier`; a Linux without it gets no hooks. It keeps

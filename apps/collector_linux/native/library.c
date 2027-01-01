@@ -135,6 +135,7 @@ static void finish(void) {
     Account account;
     core_phase = P_TEARDOWN;
     core_step("detach_requested", NULL, -1);
+    core_flushes_stop();
     core_hours_close();
     for (u64 until = 0; core_unread() && !atomic_load(&core_stopped) && !core_is_called_off(); Sleep(1)) {
         if (!until || core_telling()) until = GetTickCount64() + LAST_HOUR;
@@ -147,6 +148,7 @@ static void finish(void) {
     core_answers_end();
     core_step("acquisitions_quiet", NULL, -1);
     all_end &= core_spool_finish(still_writing);
+    all_end &= core_flushes_end();
     all_end &= core_crew_stop(CREW_WRITERS);
     core_account(&account);
     if (account.lost) core_step("unread_hours_lost", NULL, (i64)account.lost);
@@ -185,6 +187,7 @@ static void make_ready(void) {
     core_moments_anew();
     atomic_store(&core_was_refused, 0);
     core_files_anew();
+    core_flushes_anew();
     atomic_store(&called_off, 0);
     session = is_opened = 0;
 }

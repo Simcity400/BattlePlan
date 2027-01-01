@@ -35,7 +35,7 @@ priv fn write_here(mut writer: Writer, move taken: Taken) -> bool needs { Alone 
     let given: Option<Taken> = .Some(move taken)
     let placed = writer.place(mut given)
     let is_written = placed.goes_on && writer.write_placed().is_written
-    let _ = writer.turn()
+    let _ = writer.turn(false, { _ => true })
     is_written
 }
 /// The tables that were refused since the last time.

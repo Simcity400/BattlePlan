@@ -264,7 +264,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     let asks = order.saves_by_itself.is_some()
     // From here on what only the spool has stands in a journal, and whatever is decided about its campaign holds for it.
     let brought = publish.session.Brought { told: [], owed: [] }
-    if terminal.recovery_allowed { match move (try live.bring_spools(places)) {
+    if terminal.is_journal_whole && terminal.witness.is_none() { live.lacks_nothing() } else if terminal.recovery_allowed { match move (try live.bring_spools(places)) {
         .Ok(own) => brought = move own
         .Err(refused) => terminal.issues.push("hours that only the spool has were not looked for: ${refused.why}")
     } }

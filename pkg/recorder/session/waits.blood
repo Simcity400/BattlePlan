@@ -58,7 +58,7 @@ fn last_step(text: str) -> Option<str> {
     let last = steps.len() - 1
     .Some("${steps[last].1} at ${tenths(steps[last].0)} s")
 }
-/// What the time went into from the last step called `from` to the next one called `to`.
+/// What the time went into from the last step called `from` to the next one called `to`, and what the collector says of the files that it brought to the disk (flush.c).
 fn steps_between(text: str, from_: str, to: str) -> Option<str> {
     let steps = steps_of(text)
     let first: Option<u64> = .None
@@ -73,8 +73,10 @@ fn steps_between(text: str, from_: str, to: str) -> Option<str> {
     durations.sort_by { a, b => b.0.cmp(a.0) }
     let slowest: Vec<str> = []
     for (millis, at) in durations { if slowest.len() < 5 { slowest.push("${steps[at].1} ${tenths(millis)} s") } }
-    .Some("took ${tenths(steps[last].0.saturating_sub(steps[first].0))} s; slowest steps: ${std.text.join(slowest, ", ")}")
+    let flushed = if steps[first + 1..last + 1].find_index({ step => step.1.starts_with(FLUSHES) }) is .Some(at) { "; ${steps[first + 1 + at].1}" } else { "" }
+    .Some("took ${tenths(steps[last].0.saturating_sub(steps[first].0))} s; slowest steps: ${std.text.join(slowest, ", ")}$flushed")
 }
+priv const FLUSHES: str = "flushes "
 fn step_summary(session: str, from_: str, to: str) -> Option<str> needs { std.sys.Fs } {
     let .Some(text) = text_in(path_in(session, COLLECTOR_PROGRESS)) else { return .None }
     steps_between(text, from_, to)

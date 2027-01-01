@@ -120,6 +120,8 @@ pub fn read_again(file: std.os.Fd) -> Option<std.os.Fd> needs { Native, std.sys.
     .None
 }
 
+/// The system's own number of an open file, for C that looks after it or opens it once more. 0 when it has none.
+pub fn number_of(file: std.os.Fd) -> u64 { with_file(file, 0, { number => number }) }
 /// Hands on the system's own number of an open file, with the caller's failure value for a missing handle.
 fn with_file(file: std.os.Fd, missing: u64, use: u64 -> u64) -> u64 {
     if std.os.target() is .Windows { std.os.with_win32_handle(file.borrow()) { handle => use(handle) } ?? missing } else { use(file.borrow().raw_fd().to_u64()) }

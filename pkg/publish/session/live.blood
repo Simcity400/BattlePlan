@@ -61,6 +61,9 @@ pub fn Live.bring_spools(mut live: Live, places: Places) -> Brought needs { publ
     bring_all_spools(places)?
 }
 
+/// The collector has said at its end that the journals have every hour of its spool: nobody looks for more. A Stop waits for each file that is opened, and on a busy disk that took over a second.
+pub fn Live.lacks_nothing(mut live: Live) { live.has_brought = true }
+
 /// Lets go of all recordings. What was not committed is still in the journals.
 pub fn Live.close(move live: Live) needs { publish.Outside } {
     let Live { campaigns, .. } = move live

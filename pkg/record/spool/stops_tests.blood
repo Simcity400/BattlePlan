@@ -19,7 +19,7 @@ priv fn write_segments() -> Vec<u64> needs { std.sys.Fs, codec.zstd.Library } fa
         let records = records_of(mut frames, FIRST + segment.to_i32() * 2)?
         if (try writer.start(records[..2], true, 0)).is_ok() { taken[segment.to_u64()] = 2 }
         for sealed in records[2..] { if (try writer.append(sealed, 0)).is_ok() { taken[segment.to_u64()] += 1 } }
-        let _ = try writer.finish(0)
+        end(mut writer)
     }
     taken
 }

@@ -2,7 +2,7 @@
 /// recording is made.
 ///
 /// The reader fills an `Hour` with what the units tell and hands it over (hour.blood). It is moved, never copied: the core's frame holds only its
-/// number. The spool's thread takes it from there and alone touches the disk.
+/// number. The spool's thread takes it from there and alone writes. It never waits until something is on the disk: another thread brings it there (`collector.core.flush_later`).
 ///
 /// Nobody waits for the disk but that thread. The hours that wait (queue.blood), what the writer has to say (status.blood), and what it writes with (writer.blood) are three
 /// values of the DLL, and only the last one is held while a file is written; no other thread asks for that one. So `hand_over`, `heard`, `ask` and `status_fields` never take longer than a list or a text.
@@ -171,7 +171,7 @@ priv fn pass_on(mut writer: Writer) -> bool needs { collector.core.Core, collect
 
 /// What can wait until the hour is written, and the status.
 priv fn take_turn(mut writer: Writer) needs { Writing } {
-    let progress = writer.turn()
+    let progress = writer.turn(collector.core.has_refused_flush(), { file => collector.core.flush_later(file) })
     let _ = SAID.with { mut said => said.progress = progress.clone() }
 }
 
@@ -210,7 +210,7 @@ priv fn between_with(mut writer: Writer, move taken: collector.workers.commands.
     is_kept && is_told
 }
 
-/// `collector.capture.finish`: the last commands, the hours that nobody read, and the end of every campaign, all of it on the disk. The spool's
+/// `collector.capture.finish`: the last commands, the hours that nobody read, and the end of every campaign. The system brings it to the disk. The spool's
 /// thread is over by then, and every file is closed afterwards. The core may ask twice; what the first call has written isn't written again.
 ///
 /// `stopped` says nothing that the file has to know: the hours behind a stop are missing like all others, and are told so. `last`: the highest numbers that were given, for the session behind this one; nothing when nobody knows them.
@@ -254,7 +254,7 @@ pub fn close() needs { collector.slots.Native, std.sys.Fs } {
 /// What the recorder may ask while we record.
 @derive(Copy, Eq)
 pub enum Asked {
-    /// The campaign was left: end its segment, with all of it on the disk. Refused when it was loaded again since `load_signal`.
+    /// The campaign was left: end its segment. Refused when it was loaded again since `load_signal`.
     Close { load_signal: Option<i64> }
     /// Let go of its recording's file for a moment.
     Lend

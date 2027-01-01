@@ -146,11 +146,27 @@ test "steps say where the time went" {
     assert last_step(text) == .Some("done at 9.0 s") && last_step("nothing here") == .None
     assert steps_between(text, "attach_started", "ready") == .Some("took 4.0 s; slowest steps: ready 2.4 s, sites located 1.5 s, hooks placed 0.1 s")
     assert steps_between(text, "ready", "attach_started") == .None
+    let ended = "10 detach_requested\n20 flushes count=3 longest_ms=41 under_way_ms=7 waited_ms=5 put_off=0 left=0\n50 done\n"
+    assert steps_between(ended, "detach_requested", "done") == .Some("took 0.0 s; slowest steps: done 0.0 s, flushes count=3 longest_ms=41 under_way_ms=7 waited_ms=5 put_off=0 left=0 0.0 s; flushes count=3 longest_ms=41 under_way_ms=7 waited_ms=5 put_off=0 left=0")
 }
 
 test "a clean end has nothing to say" {
     let terminal = classify_terminal(7, true, false, .Some(json_of("{\"session\":7,\"state\":\"detached\",\"drain_complete\":true,\"hours\":3}")), .None)
     assert terminal.issues.is_empty() && terminal.warnings.is_empty() && terminal.drain_complete == .Some(true) && terminal.recovery_allowed
+}
+
+priv fn ended(book: str, open: str, state: str, drained: str) -> std.json.Value { json_of("{\"session\":7,\"state\":\"$state\",\"drain_complete\":$drained,\"write_errors\":0,\"spool_work\":{\"columnar\":[$open],\"columnar_finished\":[$book]}}") }
+priv fn says_whole(status: std.json.Value) -> bool { classify_terminal(7, true, false, .Some(status.clone()), .None).is_journal_whole }
+test "only a collector that ended as it should can say that the journal has all that the spool has" {
+    let whole = "{\"hours\":73,\"finished\":true,\"stopped\":null,\"failures\":0,\"lost_hours\":0}"
+    assert says_whole(ended(whole, "", "detached", "true")) && says_whole(ended("$whole,$whole", "", "detached", "true"))
+    let broken = "{\"hours\":73,\"finished\":true,\"stopped\":\"the disk\",\"failures\":1,\"lost_hours\":0}"
+    let lacking = "{\"hours\":73,\"finished\":true,\"stopped\":null,\"failures\":0,\"lost_hours\":2}"
+    for other in [ended("", "", "detached", "true"), ended("$whole,$broken", "", "detached", "true"), ended(lacking, "", "detached", "true"), ended(whole, whole, "detached", "true"), ended(whole, "", "pinned", "true"), ended(whole, "", "detached", "false"), ended("{\"hours\":73}", "", "detached", "true")] { assert !says_whole(other) }
+    let refused = ended(whole, "", "detached", "true")
+    let _ = game.json.put(mut refused, "write_errors", game.json.of_u64(1))
+    assert !says_whole(refused)
+    assert !classify_terminal(8, true, false, .Some(ended(whole, "", "detached", "true")), .None).is_journal_whole && !classify_terminal(7, true, true, .None, .None).is_journal_whole
 }
 
 test "an end without a drain is partial, and so is another session's" {

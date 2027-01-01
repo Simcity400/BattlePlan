@@ -479,6 +479,8 @@ pub shareable extern service Core {
     priv fn walk_stack(thread: u64) -> u32 = "core_walk_stack"
     priv fn spool_start() -> u32 = "core_spool_start"
     priv fn wake_spool() = "core_wake_spool"
+    priv fn flush_later(file: u64) -> u32 = "core_flush_later"
+    priv fn flushes_refused() -> u32 = "core_flushes_refused"
     priv fn captures(mut out: Captures) = "core_captures"
     /// Opens the gate of the capture that is under way on this thread, and no other. A second time it only answers again. 0: the game has gone on in the middle of it.
     priv fn reading_is_over() -> u32 = "core_reading_is_over"

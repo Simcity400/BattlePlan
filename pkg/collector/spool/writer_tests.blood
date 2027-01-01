@@ -101,7 +101,7 @@ test "hours that follow each other are one segment of the spool and one run of t
         for i in 0..3i32 { assert hand_clock(mut writer, a_head(FIRST + i, 1))? }
         let news = writer.take_news()
         assert !news.begins_anew && news.tables.is_empty() && news.refused.is_none() && news.lines.is_empty()
-        let progress = writer.turn()
+        let progress = writer.turn(false, { _ => true })
         assert progress.campaign == .Some(CAMPAIGN) && progress.first_hour == .Some(FIRST) && progress.last_hour == .Some(FIRST + 2) && progress.interval_hours == 2 && progress.interval_qpc == 20
         assert progress.spool_bytes > 0 && progress.books.len() == 1 && progress.books[0].hours == 3 && progress.errors == 0
         assert writer.finish([], [], [], 0, 1)
@@ -183,13 +183,73 @@ test "the hours that wait for the recorder are on the disk within five seconds, 
         defer writer.close()
         for i in 0..3i32 { assert hand_clock(mut writer, a_head(FIRST + i, 1))? }
         let lengths = std.sync.Channel.unbounded<u64>()
-        provide { Synced(lengths), Later(record.spool.SYNC_EVERY_NS) } { let _ = writer.turn() }
-        let synced: Vec<u64> = []
-        while lengths.try_recv() is .Ok(length) { synced.push(length) }
-        lengths.release()
+        defer lengths.release()
+        let brought: Vec<u64> = []
+        // The first frame of a segment, without which nothing behind it can be read, goes at once, and so does the segment in which the capture began. The writer itself never waits for the disk.
+        provide { Synced(lengths) } { let _ = writer.turn(false, { file =>
+            brought.push((try std.sys.Fs.size(file)).ok() ?? 0)
+            true
+        }) }
         let folder = std.path.join(ROOT, CAMPAIGN)
-        let whole = [std.sys.Fs.stat(std.path.join(folder, name))?.len for name in ["columnar.0.1.h4j", record.spool.segment_name(0)]]
-        assert synced == whole
+        let whole = [std.sys.Fs.stat(std.path.join(folder, name))?.len for name in ["columnar.0.0.h4j", "columnar.0.1.h4j", record.spool.segment_name(0)]]
+        assert brought == whole
+        brought.clear()
+        assert hand_clock(mut writer, a_head(FIRST + 3, 1))?
+        provide { Synced(lengths) } { let _ = writer.turn(false, { file =>
+            brought.push((try std.sys.Fs.size(file)).ok() ?? 0)
+            true
+        }) }
+        assert brought.is_empty()
+        provide { Synced(lengths), Later(record.spool.SYNC_EVERY_NS) } { let _ = writer.turn(false, { file =>
+            brought.push((try std.sys.Fs.size(file)).ok() ?? 0)
+            true
+        }) }
+        assert brought == [std.sys.Fs.stat(std.path.join(folder, name))?.len for name in ["columnar.0.1.h4j", record.spool.segment_name(0)]]
+        assert !(lengths.try_recv() is .Ok(_))
+        // Nobody could take them: they come again, and only once somebody has. Where one is taken at a time each has its turn, and none goes twice.
+        assert hand_clock(mut writer, a_head(FIRST + 4, 1))?
+        brought.clear()
+        provide { Later(record.spool.SYNC_EVERY_NS * 2) } {
+            let _ = writer.turn(false, { _ => false })
+            for _ in 0..3u8 {
+                let is_first = true
+                let _ = writer.turn(false, { file =>
+                    let is_taken = is_first
+                    is_first = false
+                    if is_taken { brought.push((try std.sys.Fs.size(file)).ok() ?? 0) }
+                    is_taken
+                })
+            }
+        }
+        assert brought == [std.sys.Fs.stat(std.path.join(folder, name))?.len for name in ["columnar.0.1.h4j", record.spool.segment_name(0)]]
+        // The disk refused one of them: the next hour gets a segment of its own.
+        assert writer.turn(true, { _ => true }).errors == 1 && writer.turn(false, { _ => true }).errors == 1
+        assert hand_clock(mut writer, a_head(FIRST + 5, 1))? && std.sys.Fs.exists(std.path.join(folder, record.spool.segment_name(1)))?
+    }
+}
+
+test "the last hours of a campaign that was left reach the disk, for no later one takes them along" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+        let writer = a_writer()?
+        defer writer.close()
+        assert hand_clock(mut writer, a_head(FIRST, 1))?
+        let _ = writer.turn(false, { _ => true })
+        assert hand_clock(mut writer, a_head(FIRST + 1, 1))? && writer.answer(CAMPAIGN, .Close { load_signal: .Some(5) }) == .Done
+        // The disk takes one file a turn. The spool that ended goes first, then the journal, and then nothing more.
+        let brought: Vec<u64> = []
+        for _ in 0..4u8 {
+            let is_first = true
+            let _ = writer.turn(false, { file =>
+                let is_taken = is_first
+                is_first = false
+                if is_taken { brought.push((try std.sys.Fs.size(file)).ok() ?? 0) }
+                is_taken
+            })
+        }
+        let folder = std.path.join(ROOT, CAMPAIGN)
+        assert brought == [std.sys.Fs.stat(std.path.join(folder, name))?.len for name in [record.spool.segment_name(0), "columnar.0.1.h4j"]]
+        // What the disk refused last counts as well, though nothing is open any more.
+        assert writer.finish([], [], [], 0, 1) && writer.turn(true, { _ => true }).errors == 1
     }
 }
 
