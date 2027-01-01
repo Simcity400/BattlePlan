@@ -1,0 +1,298 @@
+/// The installed layer already has a digest for each file. Keep its bytes once, even across mods, and write only a directory for
+/// each state and language. A file can be left behind by an interrupted copy. Only a published directory makes it visible.
+namespace content.layers
+
+/// Script readers beyond those that contribute to the name index. Map file names come from default.map and may be chosen by a mod.
+priv const OTHER_SCRIPTS: [str; 14] = [
+    "common/acclimatation.txt", "common/aces", "common/bookmarks", "common/countries", "common/country_tag_aliases", "common/country_tags",
+    "common/graphicalculturetype.txt", "common/modifier_definitions", "common/scorers/country", "common/strategic_locations",
+    "common/synchronized_dynamic_tokens", "history/countries", "history/units", "events"
+]
+priv fn reads_mod_file(lower: [u8], language: str) -> bool {
+    if is_art(lower) { return false }
+    if below(lower, "localisation") { return lower == b"localisation/languages.yml" || !language.is_empty() && content.texts.localisation.is_read(lower, language) }
+    if below(lower, "interface") { return std.bytes.ends_with(lower, ".gfx") || std.bytes.ends_with(lower, ".gui") }
+    if below(lower, "gfx") { return std.bytes.ends_with(lower, ".gfx") || std.bytes.ends_with(lower, ".asset") }
+    if below(lower, "map") { return true }
+    if below(lower, "common/defines") { return std.bytes.ends_with(lower, ".lua") }
+    std.bytes.ends_with(lower, ".txt") && (OTHER_SCRIPTS.any({ folder => below(lower, folder) }) || NAMING.any({ folder => std.bytes.starts_with(lower, folder) }))
+}
+priv fn digest_name(digest: [u8; 32]) -> str {
+    let name = ""
+    for byte in digest { content.push_hex_byte(mut name, byte) }
+    name
+}
+priv fn list_path(folder: str, hash: [u8; 32], language: str) -> str {
+    let key = std.hash.blake3(std.text.ascii_lower_str(language))
+    joined(joined(folder, "kept-mods"), "${digest_name(hash)}-${content.kept.tag(key)}.bpfiles")
+}
+
+/// Only the layers that actually supplied the stack. A changed layer cannot stand in for the recorded one.
+fn Layer.to_keep(layer: Layer, at: u64, folder: str, language: str) -> Option<KeptMod> {
+    if layer.role != .Mod || layer.is_kept || layer.art_unmounted is .Some(_) { return .None }
+    let hash = layer.name_hash()?
+    if layer.recorded is .Some(then) && then.hash != hash { return .None }
+    let own: view Inventory = layer.inventory
+    let files: Vec<(Vec<u8>, [u8; 32], u64)> = []
+    let folded = std.text.ascii_lower_str(language)
+    for turn in 0..own.count() {
+        let file = own.place(turn)
+        if !own.is_covered(file) || own.member(file).beaten || !reads_mod_file(own.lower(file), folded) { continue }
+        files.push((own.path(file).to_vec(), own.digest(file), own.member(file).size))
+    }
+    let path = list_path(folder, hash, language)
+    .Some(KeptMod { path, layer: at, hash, files })
+}
+
+/// Each .bpdata holds the new files of one copy: a count, then (digest, end) for each slot, then independent zstd frames.
+/// A slot keeps its number even when collection closes a gap in front of it. An empty slot has the same end as its predecessor.
+priv const TABLE: u64 = content.kept.HEAD + 8
+priv const SLOT: u64 = 40
+@derive(Copy, Eq)
+struct SavedFile { pack: [u8; 32], slot: u64 }
+
+priv fn data_name(pack: [u8; 32]) -> str { "${digest_name(pack)}.bpdata" }
+priv fn slot_start(bytes: [u8], slot: u64) -> u64 {
+    if slot == 0 { TABLE + SLOT * std.bytes.load_u64_le(bytes, content.kept.HEAD) } else { std.bytes.load_u64_le(bytes, TABLE + SLOT * slot - 8) }
+}
+priv fn pack_key(bytes: [u8]) -> [u8; 32] {
+    let key = std.hash.Blake3.new()
+    for slot in 0..std.bytes.load_u64_le(bytes, content.kept.HEAD) {
+        let at = TABLE + slot * SLOT
+        key.update(bytes[at..at + 32])
+    }
+    key.finish()
+}
+priv fn sound_data(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let bytes = content.kept.read(path, std.hash.blake3(last_name(path)))?
+    if bytes.len() < TABLE { return .None }
+    let count = std.bytes.load_u64_le(bytes, content.kept.HEAD)
+    if count > (bytes.len() - TABLE) / SLOT { return .None }
+    for slot in 0..count {
+        if slot_start(bytes, slot + 1) < slot_start(bytes, slot) { return .None }
+    }
+    if slot_start(bytes, count) != bytes.len() { return .None }
+    .Some(bytes)
+}
+priv fn saved_files(folder: str, wanted: Set<Vec<u8>>) -> Map<Vec<u8>, SavedFile> needs { std.sys.Fs } {
+    let saved: Map<Vec<u8>, SavedFile> = Map.new()
+    let .Ok(entries) = try std.sys.Fs.list(folder) else { return saved }
+    for entry in entries {
+        if !entry.name.ends_with(".bpdata") { continue }
+        let path = joined(folder, entry.name)
+        let .Ok(table) = try file_table(path) else { continue }
+        let matches = false
+        for slot in 0..table.len() / SLOT {
+            if wanted.contains(digest_in(table, slot * SLOT).to_vec()) {
+                matches = true
+                break
+            }
+        }
+        if !matches { continue }
+        let .Some(bytes) = sound_data(path) else { continue }
+        let pack = pack_key(bytes)
+        if data_name(pack) != entry.name { continue }
+        for slot in 0..std.bytes.load_u64_le(bytes, content.kept.HEAD) {
+            if slot_start(bytes, slot) == slot_start(bytes, slot + 1) { continue }
+            let digest = digest_in(bytes, TABLE + slot * SLOT).to_vec()
+            if wanted.contains(digest) { saved.insert(digest, SavedFile { pack, slot }) }
+        }
+    }
+    saved
+}
+
+fn KeptMod.copy_files(mut kept: KeptMod, layers: Layers, stop: Stop) -> bool needs { content.Reading } fails { content.Failure } {
+    if kept.count == 0 {
+        for cache in layers.mount.name_caches {
+            if cache.is_empty() { continue }
+            if whole_list(joined(joined(cache, "kept-mods"), last_name(kept.path))) || (try sound_copy(kept_mod_path(cache, kept.hash), kept.hash)) is .Ok(.Some(_)) { return false }
+        }
+        let wanted: Set<Vec<u8>> = Set.new()
+        for (_, digest, _) in kept.files { let _ = wanted.insert(digest.to_vec()) }
+        let saved = saved_files(folder_of(kept.path), wanted)
+        saved.for_each { key, _ => let _ = kept.handled.insert(key.clone()) }
+        kept.wanted = .Some(wanted)
+    }
+    let packer = codec.zstd.Packer.new(.Packet)
+    let read: u64 = 0
+    let end = std.num.min(kept.count + FILES_AT_ONCE, kept.files.len())
+    while kept.count < end && read < NAMES_AT_ONCE {
+        going_on(.Some(stop))?
+        let (path, digest, size) = kept.files[kept.count]
+        kept.count += 1
+        if !kept.handled.insert(digest.to_vec()) { continue }
+        let bytes = layers.look_into(kept.layer, path)?
+        if bytes.len() != size || std.crypto.sha256(bytes) != digest { fail changed(path) }
+        read += bytes.len()
+        let out: Vec<u8> = []
+        if (try packer.pack(bytes, mut out)) is .Err(_) { fail content.Failure.content("cannot keep ${display(path)}") }
+        kept.frames.push((digest.to_vec(), out))
+    }
+    kept.count < kept.files.len()
+}
+
+/// Publication and collection exclude one another across processes. Nobody waits on this lock. A later opening can finish a missed copy.
+priv fn changing_files(folder: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    let .Ok(fd) = try std.sys.Fs.open(joined(folder, "files.lock"), .ReadWriteCreate) else { return .None }
+    if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(_) {
+        std.sys.Fs.close_quiet(move fd)
+        return .None
+    }
+    .Some(move fd)
+}
+/// Another mod may have published some of our files in the meantime. Choose the slots again under the lock.
+fn KeptMod.publish_list(kept: KeptMod) needs { std.sys.Fs } {
+    let .Some(wanted) = kept.wanted else { return }
+    let folder = folder_of(kept.path)
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { return }
+    let .Some(lock) = changing_files(folder) else { return }
+    defer std.sys.Fs.close_quiet(move lock)
+    let saved = saved_files(folder, wanted)
+    let slots: Vec<u64> = []
+    let size: u64 = 0
+    for index in 0..kept.frames.len() {
+        let (key, frame) = kept.frames[index]
+        if saved.contains(key) { continue }
+        slots.push(index)
+        size += frame.len()
+    }
+    if !slots.is_empty() {
+        let end = TABLE + SLOT * slots.len()
+        let data = content.kept.begin(end + size)
+        push_word(mut data, slots.len())
+        for index in slots {
+            let (key, frame) = kept.frames[index]
+            data.push_bytes(key)
+            end += frame.len()
+            push_word(mut data, end)
+        }
+        let pack = pack_key(data)
+        for slot in 0..slots.len() {
+            let (key, frame) = kept.frames[slots[slot]]
+            data.push_bytes(frame)
+            saved.insert(key.clone(), SavedFile { pack, slot })
+        }
+        let name = data_name(pack)
+        if (try content.kept.write(joined(folder, name), std.hash.blake3(name), move data)) is .Err(_) { return }
+    }
+    let out = content.kept.begin(4096)
+    push_word(mut out, kept.files.len())
+    for (path, digest, length) in kept.files {
+        let .Some(place) = saved.get_cloned(digest.to_vec()) else { return }
+        push_counted(mut out, path)
+        push_word(mut out, length)
+        out.push_bytes(digest)
+        out.push_bytes(place.pack)
+        push_word(mut out, place.slot)
+    }
+    let _ = try content.kept.write(kept.path, std.hash.blake3(last_name(kept.path)), move out)
+}
+/// A list is bound to the full state and language in its name.
+priv fn visit_files(bytes: [u8], visit: ([u8], u64, u64, [u8; 32], SavedFile) -> bool) -> bool fails { std.Malformed } {
+    let at = content.kept.HEAD
+    let count = take_count(bytes, mut at, 88)?
+    for _ in 0..count {
+        let name = take_bytes(bytes, mut at)?
+        let size = take_word(bytes, mut at)?
+        let offset = at
+        let digest = take_digest(bytes, mut at)?
+        let place = SavedFile { pack: take_digest(bytes, mut at)?, slot: take_word(bytes, mut at)? }
+        if !visit(name, size, offset, digest, place) { return false }
+    }
+    at == bytes.len()
+}
+priv fn listed_files(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } { content.kept.read(path, std.hash.blake3(last_name(path))) }
+/// Check each pack once before the map can take even its first file.
+priv fn whole_list(path: str) -> bool needs { std.sys.Fs } {
+    let .Some(bytes) = listed_files(path) else { return false }
+    let folder = folder_of(path)
+    let seen: Map<Vec<u8>, u64> = Map.new()
+    let tables: Vec<Vec<u8>> = []
+    let valid = try visit_files(bytes) { _, _, _, digest, place =>
+        let key = place.pack.to_vec()
+        let index = if seen.get_cloned(key) is .Some(at) { at } else {
+            let .Some(data) = sound_data(joined(folder, data_name(place.pack))) else { return false }
+            let at = tables.len()
+            seen.insert(key, at)
+            tables.push(data[..slot_start(data, 0)].to_vec())
+            at
+        }
+        // Two packs can hold the same digest if one was temporarily unavailable. Check the exact slot the list names.
+        let table = tables[index].view_of()
+        let slot = place.slot
+        slot < (table.len() - TABLE) / SLOT && slot_start(table, slot) < slot_start(table, slot + 1) && digest_in(table, TABLE + slot * SLOT) == digest
+    }
+    valid == .Ok(true)
+}
+
+/// Lists are mounted as archives. A record points to the digest in the list, so even a cached inventory needs no new representation.
+priv fn list_contents(path: str) -> Contents needs { std.sys.Fs } fails { content.Failure } {
+    let .Some(bytes) = listed_files(path) else { fail changed(path) }
+    let records: Vec<Record> = []
+    let tree: Map<Vec<u8>, EntryKind> = Map.new()
+    tree.insert([], .Parent)
+    let valid = try visit_files(bytes) { name, size, offset, _, _ =>
+        if (try normalize_path(name)) is .Err(_) || (try grow(mut tree, name, false)) != .Ok(false) { return false }
+        records.push(Record { name: name.to_vec(), directory: false, symlink: false, size, local: offset, time: 0, version_needed: 0, flags: 0, method: 0, crc: 0, compressed: 0, opens: true })
+        true
+    }
+    if valid != .Ok(true) { fail changed(path) }
+    let at: Map<Vec<u8>, Option<u64>> = Map.new()
+    tree.for_each { name, _ => at.insert(name.clone(), .None) }
+    for index in 0..records.len() { at.insert(records[index].name.clone(), .Some(index)) }
+    Contents { records, at, crypto: false }
+}
+
+/// Reclaim unreferenced frames without changing any surviving slot numbers. A cut-short replacement leaves the old pack intact.
+priv fn trim_data(path: str, live: Set<u64>) needs { std.sys.Fs } {
+    let .Ok(table) = try file_table(path) else { return }
+    let count = table.len() / SLOT
+    let start = TABLE + table.len()
+    let shrink = false
+    for slot in 0..count {
+        let end = std.bytes.load_u64_le(table, SLOT * slot + 32)
+        if end != start && !live.contains(slot) { shrink = true }
+        start = end
+    }
+    if !shrink { return }
+    let .Some(data) = sound_data(path) else { return }
+    if count != std.bytes.load_u64_le(data, content.kept.HEAD) { return }
+    let out = data[..slot_start(data, 0)].to_vec()
+    for slot in 0..count {
+        if live.contains(slot) { out.push_bytes(data[slot_start(data, slot)..slot_start(data, slot + 1)]) }
+        let end = out.len()
+        std.bytes.store_u64_le_slice(mut out, TABLE + SLOT * slot + 32, end)
+    }
+    let _ = try content.kept.write(path, std.hash.blake3(last_name(path)), move out)
+}
+/// An unreadable list might be the last copy of a mod. Leave the whole store alone until it can be read.
+priv fn collect_files(folder: str, forget: bool) needs { std.sys.Fs } {
+    let .Some(lock) = changing_files(folder) else { return }
+    defer std.sys.Fs.close_quiet(move lock)
+    let .Ok(entries) = try std.sys.Fs.list(folder) else { return }
+    let live: Vec<Set<u64>> = []
+    let packs: Map<str, u64> = Map.new()
+    for entry in entries {
+        if !entry.name.ends_with(".bpfiles") { continue }
+        let path = joined(folder, entry.name)
+        if forget && (try std.sys.Fs.remove(path)).is_ok() { continue }
+        let .Some(bytes) = listed_files(path) else { return }
+        let marked = try visit_files(bytes) { _, _, _, _, place =>
+            let name = data_name(place.pack)
+            let index = if packs.get_cloned(name) is .Some(at) { at } else {
+                let at = live.len()
+                packs.insert(name, at)
+                live.push(Set.new())
+                at
+            }
+            let _ = live[index].insert(place.slot)
+            true
+        }
+        if marked != .Ok(true) { return }
+    }
+    for entry in entries {
+        if !entry.name.ends_with(".bpdata") { continue }
+        let path = joined(folder, entry.name)
+        if packs.get_cloned(entry.name) is .Some(index) { trim_data(path, live[index]) } else { let _ = try std.sys.Fs.remove(path) }
+    }
+}

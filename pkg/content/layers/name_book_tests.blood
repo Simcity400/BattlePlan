@@ -143,6 +143,7 @@ test "an index from before the weather was in it says of an updated and of a gon
                 NameBook.write(older, key, rows)?
             }
             if is_gone {
+                forget_copies(root)
                 std.sys.Fs.remove("$root/player/mod/mine.mod")?
                 std.sys.Fs.remove_tree("$root/steamapps/workshop/content/394360/111")?
             } else { std.sys.Fs.remove("$root/steamapps/workshop/content/394360/111/$WEATHER")? }

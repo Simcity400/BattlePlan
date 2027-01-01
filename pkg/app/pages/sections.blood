@@ -3,7 +3,7 @@ namespace app.pages
 
 const DETECT_FOLDERS: str = "Detect Folders"
 const KEPT_MODS: str = "Kept Mods"
-priv const KEPT_MODS_NOTE: str = "Files of mods with their own provinces and the game's own map, so older campaigns keep their map after an update or without the mod."
+priv const KEPT_MODS_NOTE: str = "Files from the mods used by your campaigns and map, and the game's own map. Older campaigns can use these copies after an update or without the mod."
 const TRANSPARENCY: str = "Transparency"
 const SMOOTH_NUMBERS: str = "Smooth Number Transitions"
 const FONT_SIZE: str = "Font Size"

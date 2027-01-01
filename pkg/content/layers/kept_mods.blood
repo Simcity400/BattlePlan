@@ -1,18 +1,29 @@
-/// The facts of mods with provinces of their own, kept while such a mod is there. A recording names a mod by its digest and holds none of its files, and without
-/// them nobody can say where a province lies: over the game's own the map would paint owners where they never were. Of such a mod everything is kept that says something,
-/// without its pictures, packed, once for each state of it that a recording was made with, and a campaign whose mod is gone is read from there. It is somebody else's
-/// work: it goes into no recording and nowhere else.
+/// A recording names each mod by digest. Keep the files the app reads locally while the mod is there, so that a campaign can still find
+/// them after an update or removal. Each state and language has a list of shared files (mod_files). Older copies are sealed zip archives.
 ///
 /// The game's own map is kept with them, for a patch may move provinces as well: all files that lie on provinces, without artwork, once for each content. A small file for each state of the game says which content it had.
 namespace content.layers
 
 /// A copy that is still to be made: where it will lie, the layer, the files that are left, and what is packed of the others with their names behind it.
-struct KeptMod { path: str, layer: u64, hash: [u8; 32], left: Vec<Vec<u8>>, count: u64 = 0, packed: std.bytes.Bytes, names: std.bytes.Bytes, of_game: Option<[u8; 32]> = .None }
+struct KeptMod {
+    path: str
+    layer: u64
+    hash: [u8; 32]
+    count: u64 = 0
+    /// File names, digests and sizes as in the name index. Each digest is handled once per copy.
+    files: Vec<(Vec<u8>, [u8; 32], u64)> = []
+    wanted: Option<Set<Vec<u8>>> = .None
+    handled: Set<Vec<u8>> = Set.new()
+    frames: Vec<(Vec<u8>, Vec<u8>)> = []
+    /// The game's map is still kept as one zip, shared across game versions.
+    of_game: Option<[u8; 32]> = .None
+    left: Vec<Vec<u8>> = []
+    packed: std.bytes.Bytes = std.bytes.Bytes.new()
+    names: std.bytes.Bytes = std.bytes.Bytes.new()
+}
 
 priv fn kept_mod_path(folder: str, hash: [u8; 32]) -> str {
-    let name = ""
-    for byte in hash { content.push_hex_byte(mut name, byte) }
-    joined(joined(folder, "kept-mods"), "$name.zip")
+    joined(joined(folder, "kept-mods"), "${digest_name(hash)}.zip")
 }
 /// What was packed for a mod in one state: the digest of the whole file. It lies beside the file, bound to the mod's own digest, so that no other state's copy, none that was cut short and
 /// none that a drive has bent passes for it.
@@ -26,14 +37,33 @@ priv fn seal_of(path: str, hash: [u8; 32]) -> Option<[u8; 32]> needs { std.sys.F
 struct SoundCopy { path: str, stamp: FileStamp }
 /// The copy of a mod in the state that a recording names. It is read as a whole before anybody reads from it, for the map doesn't wait until the files are compared. One that isn't what was
 /// packed is as none. Nothing is thrown away here: a drive may be silent for a moment, and without the mod nobody can pack it again. Fails if there is one and it can't be read just now.
-fn kept_mod_of(name_caches: [str], hash: [u8; 32]) -> Option<SoundCopy> needs { std.sys.Fs } fails { content.Refused } {
+fn kept_mod_of(name_caches: [str], hash: [u8; 32], language: str) -> Option<SoundCopy> needs { std.sys.Fs } fails { content.Refused } {
     let silent = false
     for folder in name_caches {
         if folder.is_empty() { continue }
+        let path = list_path(folder, hash, language)
+        if is_file(path) {
+            if (try stamp_of(path)) is .Ok(stamp) && whole_list(path) && (try stamp_of(path)) == .Ok(stamp) { return .Some(SoundCopy { path, stamp }) }
+            silent = true
+        }
         match (try sound_copy(kept_mod_path(folder, hash), hash)) {
             .Ok(.Some(copy)) => return .Some(copy)
             .Ok(.None) => {}
             .Err(_) => silent = true
+        }
+    }
+    // A recording may have no language. Its map and scripts are the same in every language of that exact state.
+    let prefix = "${digest_name(hash)}-"
+    for folder in name_caches {
+        if folder.is_empty() { continue }
+        let store = joined(folder, "kept-mods")
+        let .Ok(entries) = try std.sys.Fs.list(store) else { continue }
+        for entry in entries {
+            if !entry.name.starts_with(prefix) || !entry.name.ends_with(".bpfiles") { continue }
+            let path = joined(store, entry.name)
+            if path == list_path(folder, hash, language) { continue }
+            if (try stamp_of(path)) is .Ok(stamp) && whole_list(path) && (try stamp_of(path)) == .Ok(stamp) { return .Some(SoundCopy { path, stamp }) }
+            silent = true
         }
     }
     if silent { fail content.Refused { why: "its kept copy can't be read just now" } }
@@ -53,15 +83,11 @@ priv fn sound_copy(path: str, hash: [u8; 32]) -> Option<SoundCopy> needs { std.s
 /// The layer that holds the game's map of then, above the game and beneath everything else (`game_map_layer`).
 const GAME_MAP: str = "the game's own map before its update"
 priv fn game_map_path(folder: str, sum: [u8; 32]) -> str {
-    let name = ""
-    for byte in sum { content.push_hex_byte(mut name, byte) }
-    joined(joined(folder, "kept-mods"), "game-$name.zip")
+    joined(joined(folder, "kept-mods"), "game-${digest_name(sum)}.zip")
 }
 /// Beside it, for a state of the game: which map it had.
 priv fn game_state_path(folder: str, hash: [u8; 32]) -> str {
-    let name = ""
-    for byte in hash { content.push_hex_byte(mut name, byte) }
-    joined(joined(folder, "kept-mods"), "$name.game")
+    joined(joined(folder, "kept-mods"), "${digest_name(hash)}.game")
 }
 /// The map that the game had in the state that a recording names, and the digest of its files.
 fn kept_game_map(name_caches: [str], hash: [u8; 32]) -> Option<(SoundCopy, [u8; 32])> needs { std.sys.Fs } {
@@ -102,7 +128,7 @@ fn Mount.game_map_to_keep(mount: Mount, layer: Layer, at: u64, folder: str) -> O
     let path = game_map_path(folder, sum)
     // The same map as in another state of the game lies there once.
     let left: Vec<Vec<u8>> = match (try sound_copy(path, sum)) { .Ok(.Some(_)) => [], .Ok(.None) => files, .Err(_) => return .None }
-    .Some(KeptMod { path, layer: at, hash: sum, left, packed: std.bytes.Bytes.new(), names: std.bytes.Bytes.new(), of_game: .Some(hash) })
+    .Some(KeptMod { path, layer: at, hash: sum, left, of_game: .Some(hash) })
 }
 /// That map as a layer of its own, with its digests. Fails if it can't be read just now: then the campaign opens over today's map, which says so, and the next opening asks again.
 fn game_map_layer(name_caches: [str], hash: [u8; 32], stop: Option<view Stop>) -> Layer needs { content.Reading } fails { content.Failure } {
@@ -260,7 +286,7 @@ fn Mount.to_take_from_copies(mount: Mount) -> Vec<str> needs { content.Reading }
             if (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) } else { game = .Some(at) }
             continue
         }
-        if (try kept_mod_of(mount.name_caches, own.hash)) is .Ok(.Some(copy)) && (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) } else { unkept.push(at) }
+        if (try kept_mod_of(mount.name_caches, own.hash, mount.layers().recorded_language() ?? "")) is .Ok(.Some(copy)) && (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) } else { unkept.push(at) }
     }
     if others.is_empty() { return [] }
     let layers = mount.layers().recorded_only()
@@ -330,25 +356,9 @@ fn Mount.names_of_places(mount: Mount) -> Vec<Vec<u8>> needs { content.Reading }
     let .Ok(own) = try names_of(mount.layers().recorded_only(), [], false) else { return [] }
     [content.parser.lower(std.bytes.of_str(own.table)), content.parser.lower(std.bytes.of_str(own.picture))]
 }
-/// What is still to be kept of a layer: nothing of one that leaves the provinces as they are, nor of one that is another one than the recording's.
-/// `named`: what the index of the map calls the files that say where they lie (`Mount.names_of_places`).
-fn Layer.to_keep(layer: Layer, at: u64, folder: str, name_caches: [str], named: [Vec<u8>]) -> Option<KeptMod> needs { std.sys.Fs } {
-    if layer.role != .Mod || layer.is_kept || layer.differs() { return .None }
-    let hash = layer.name_hash()?
-    let own: view Inventory = layer.inventory
-    let (files, draws): (Vec<Vec<u8>>, bool) = ([], false)
-    for file in 0..own.count() {
-        if !own.is_covered(file) || own.member(file).beaten { continue }
-        let lower = own.lower(file)
-        draws = draws || is_graph(lower) || named.any({ name => name == lower })
-        if !is_art(lower) { files.push(own.path(file).to_vec()) }
-    }
-    // The directory of such an archive counts them with sixteen bits.
-    if !draws || files.len() >= 0xffff || !((try kept_mod_of(name_caches, hash)) is .Ok(.None)) { return .None }
-    .Some(KeptMod { path: kept_mod_path(folder, hash), layer: at, hash, left: files, packed: std.bytes.Bytes.new(), names: std.bytes.Bytes.new() })
-}
 /// Packs the next files. False once all are there. Fails if one can't be read: a copy with a gap would say that the mod had no such file.
 fn KeptMod.go_on(mut kept: KeptMod, layers: Layers, stop: Stop) -> bool needs { content.Reading } fails { content.Failure } {
+    if kept.of_game is .None { return kept.copy_files(layers, stop)? }
     let read: u64 = 0
     while read < NAMES_AT_ONCE {
         going_on(.Some(stop))?
@@ -386,6 +396,10 @@ priv fn KeptMod.add(mut kept: KeptMod, path: [u8], bytes: [u8]) {
 priv const DEFLATED: u16 = 8
 /// The files were the same until the last one was packed: now it is written, in one go.
 fn KeptMod.finish(move kept: KeptMod) needs { std.sys.Fs } {
+    if kept.of_game is .None {
+        kept.publish_list()
+        return
+    }
     let KeptMod { path, hash, count, packed, names, of_game, .. } = move kept
     if count > 0 && !write_copy(path, hash, count, move packed, move names) { return }
     // Last, so that it names nothing that isn't there.
@@ -417,9 +431,10 @@ priv fn write_copy(path: str, hash: [u8; 32], count: u64, move packed: std.bytes
 pub struct KeptMods { pub count: u64 = 0, pub bytes: u64 = 0, pub game_maps: u64 = 0 }
 pub fn kept_mods(places: ResolveOptions) -> KeptMods needs { std.sys.Fs } {
     let (names, out): (std.BTreeSet<str>, KeptMods) = (std.BTreeSet.new(), KeptMods {})
-    for path in kept_files(places) {
+    for path in files_kept(places, [".zip", ".bpfiles", ".bpdata", ".game", ".zip.seal"]) {
         let .Ok(about) = try std.sys.Fs.stat(path) else { continue }
         out.bytes += about.len
+        if !path.ends_with(".zip") && !path.ends_with(".bpfiles") { continue }
         let name = last_name(path)
         if names.insert(name.clone()) { if name.starts_with("game-") { out.game_maps += 1 } else { out.count += 1 } }
     }
@@ -427,21 +442,21 @@ pub fn kept_mods(places: ResolveOptions) -> KeptMods needs { std.sys.Fs } {
 }
 /// Lets go of all of them. Without its mod the map of a campaign that needs one doesn't open any more. What is left is told.
 pub fn forget_kept_mods(places: ResolveOptions) -> KeptMods needs { std.sys.Fs } {
-    for path in kept_files(places) {
+    for path in files_kept(places, [".zip"]) {
         let _ = try std.sys.Fs.remove(path)
         let _ = try std.sys.Fs.remove(seal_path(path))
     }
-    for path in files_kept(places, ".game") { let _ = try std.sys.Fs.remove(path) }
+    for path in files_kept(places, [".game", ".zip.seal"]) { let _ = try std.sys.Fs.remove(path) }
+    for folder in [places.cache_dir.clone(), places.recorder_dir.clone()] { if !folder.is_empty() { collect_files(joined(folder, "kept-mods"), true) } }
     kept_mods(places)
 }
-priv fn kept_files(places: ResolveOptions) -> Vec<str> needs { std.sys.Fs } { files_kept(places, ".zip") }
-priv fn files_kept(places: ResolveOptions, ending: str) -> Vec<str> needs { std.sys.Fs } {
+priv fn files_kept(places: ResolveOptions, endings: [str]) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     for folder in [places.cache_dir.clone(), places.recorder_dir.clone()] {
         if folder.is_empty() { continue }
         let own = joined(folder, "kept-mods")
         let .Ok(entries) = try std.sys.Fs.list(own) else { continue }
-        for entry in entries { if entry.name.ends_with(ending) { out.push(joined(own, entry.name)) } }
+        for entry in entries { if endings.any({ ending => entry.name.ends_with(ending) }) { out.push(joined(own, entry.name)) } }
     }
     out
 }

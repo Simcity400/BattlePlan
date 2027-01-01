@@ -238,6 +238,7 @@ struct Remembering {
     mods: Vec<KeptMod> = []
     /// How many of those are copied.
     copied: u64 = 0
+    collected: bool = false
     is_sound: bool = false
 }
 
@@ -269,12 +270,11 @@ fn Mount.forgotten_names_of(mount: Mount, hashed: [Layer], language: str) -> Rem
     if out.folder.is_empty() { return out }
     out.rules_key = missing_defines_of(mount.name_caches, hashed)
     out.targets = mount.extra_targets_of(hashed)
-    let named = mount.names_of_places()
     for at in 0..hashed.len() {
         let layer: view Layer = hashed[at]
         if layer.facts == .Carried || layer.role is .UserDirectory | .Visual || layer.withheld is .Some(_) || !layer.hashed || layer.id == GAME_MAP { continue }
         let .Some(hash) = layer.name_hash() else { continue }
-        if layer.to_keep(at, out.folder, mount.name_caches, named) is .Some(kept) { out.mods.push(kept) }
+        if mount.recorded.at.contains(at) && layer.to_keep(at, out.folder, language) is .Some(kept) { out.mods.push(kept) }
         if mount.game_map_to_keep(layer, at, out.folder) is .Some(kept) { out.mods.push(kept) }
         for kind in [NameKind.Texts, NameKind.Scripts, NameKind.Folders] {
             if kind == .Folders && (layer.role != .Mod || layer.is_kept) { continue }
@@ -324,10 +324,18 @@ priv fn Remembering.go_on(mut own: Remembering, mount: Mount, stop: Stop) -> boo
             .Ok(is_more) => if !is_more { own.copied += 1 }
             .Err(failure) => {
                 if failure.cause is .Stopped { fail failure }
-                own.mods.truncate(own.copied)
+                let _ = own.mods.try_remove(own.copied)
             }
         }
         return true
+    }
+    if own.mods.is_empty() && !own.collected && !own.folder.is_empty() {
+        own.collected = true
+        let folder = joined(own.folder, "kept-mods")
+        if is_folder(folder) {
+            collect_files(folder, false)
+            return true
+        }
     }
     if own.made.is_empty() && own.rules_key is .None && own.targets is .None && own.mods.is_empty() { return false }
     if !own.is_sound {

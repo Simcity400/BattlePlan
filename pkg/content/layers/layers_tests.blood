@@ -442,6 +442,7 @@ test "a mod that is gone takes only what is known to have been its own, and ever
             put("$game/history/countries/GER.txt", "capital = 1")?
             put("$mod_folder/common/defines/mod.lua", "NDefines.NGame.OTHER = 3\nNDefines.NGame.NEW = 4")?
             let (identity, bytes) = if known is .Names | .OldNames { remembered_in(root)? } else { recorded_in(root)? }
+            forget_copies(root)
             std.sys.Fs.remove("$root/player/mod/mine.mod")?
             std.sys.Fs.remove_tree(mod_folder)?
             let pack = Pack.open(.Held(bytes.clone()), bytes.len())?

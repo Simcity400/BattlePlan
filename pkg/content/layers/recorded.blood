@@ -306,11 +306,12 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     let places: Vec<Result<(LayerSource, Option<str>), content.Refused>> = []
     // Of those, the mods that are gone and read from our own copy.
     let from_kept: Vec<(u64, FileStamp)> = []
+    let language = if kept is .Some(own) { own.language_name() } else if beside is .Some(own) { own.language_name() } else { "" }
     for at in 0..wanted.len() {
         let one: view Wanted = wanted[at]
         let is_absent = identity.loaded.absent.names(new_layer(one.role, one.id.clone(), .Folder(nowhere.clone())))
         // Before the folder that somebody has chosen for it: the copies count together or not at all.
-        let chosen_copy: Option<SoundCopy> = if one.role == .Mod && install_backed && memory.from_copies.contains(one.id) { (try kept_mod_of([options.cache_dir.clone(), options.recorder_dir.clone()], one.recorded.hash)).ok() ?? .None } else { .None }
+        let chosen_copy: Option<SoundCopy> = if one.role == .Mod && install_backed && memory.from_copies.contains(one.id) { (try kept_mod_of([options.cache_dir.clone(), options.recorder_dir.clone()], one.recorded.hash, language)).ok() ?? .None } else { .None }
         if is_absent {
             places.push(.Err(content.Refused { why: "" }))
         } else if chosen_copy is .Some(copy) {
@@ -335,7 +336,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
         } else {
             let found = try installed_source(one, game_dir, descriptors, mods, claimed, mut seen, mut shelf, stop)
             if one.role == .Mod && install_backed && found is .Err(_) {
-                match (try kept_mod_of([options.cache_dir.clone(), options.recorder_dir.clone()], one.recorded.hash)) {
+                match (try kept_mod_of([options.cache_dir.clone(), options.recorder_dir.clone()], one.recorded.hash, language)) {
                     .Ok(.Some(copy)) => {
                         found = .Ok((.Archive(copy.path), .None))
                         from_kept.push((places.len(), copy.stamp))
@@ -470,7 +471,7 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
     // a name stays its key with that reason.
     let has_game = layers.len() > 0 && layers[0].art_unmounted is .None
     let (names_withheld, names_of_today): (Option<str>, Option<str>) = if install_backed && compares && has_game {
-        unmatched_names(mut layers, changed, [options.cache_dir.clone(), options.recorder_dir.clone()], if kept is .Some(own) { own.language_name() } else if beside is .Some(own) { own.language_name() } else { "" })
+        unmatched_names(mut layers, changed, [options.cache_dir.clone(), options.recorder_dir.clone()], language)
     } else { (.None, .None) }
     follow(mut layers, identity.loaded, mut lines)?
     // The files of today's game stay where they are: only its map is that of then, for everything above it.
