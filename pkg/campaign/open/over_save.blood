@@ -165,6 +165,49 @@ priv fn opened_before(before: Earlier, later: record.file.Recording, mut unpacke
     own
 }
 
+/// What the list says of two files of one campaign, for whoever goes from the one into the other along the line of time. `shown`: the one he comes from. `is_later`: that one ends this part of the line. `before`: the files that lead to
+/// its end, the latest first, down to its beginning.
+pub struct Seam { pub shown: Known, pub is_later: bool, pub before: Vec<Earlier> = [] }
+priv const OTHER_FILE: str = "Another recording has taken its place."
+/// Why time doesn't lead from the shown one into `target`, which has been opened for it: another campaign's recording can have taken the place of one that the list has read, or another player's. What can't be read can't be confirmed either.
+pub fn Seam.refusal(seam: Seam, target: record.file.Recording, stop: record.write.Stop) -> Option<str> needs { record.file.Reading, std.tasks.Tasks } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let hand = Hand.open(seam.shown, stop) catch { why => return .Some(why.text()) }
+    defer hand.close()
+    // Those between the two. Their ends are open already.
+    let between: Vec<record.file.Recording> = Vec.new_linear()
+    let refused: Option<str> = .None
+    for at in 0..seam.before.len().saturating_sub(1) {
+        match move (try record.file.Recording.open(seam.before[at].path, mut unpacker)) {
+            .Ok(own) => between.push_linear(move own)
+            .Err(why) => { refused = .Some(why.text()); break }
+        }
+    }
+    let end = between.len()
+    if refused is .None {
+        for at in 0..seam.before.len() {
+            let fits = if at == 0 && at == end {
+                seam.before[at].fits(if seam.is_later { target } else { hand.recording }, if seam.is_later { hand.recording } else { target }, mut unpacker)
+            } else if at == 0 {
+                seam.before[at].fits(between[0], if seam.is_later { hand.recording } else { target }, mut unpacker)
+            } else if at == end {
+                seam.before[at].fits(if seam.is_later { target } else { hand.recording }, between[at - 1], mut unpacker)
+            } else { seam.before[at].fits(between[at], between[at - 1], mut unpacker) }
+            if fits is .Some(why) { refused = .Some(why); break }
+        }
+    }
+    for own in move between { own.close() }
+    refused
+}
+/// Why this open recording isn't the one that the list has before `later`, or nothing where it is.
+priv fn Earlier.fits(before: Earlier, on: record.file.Recording, later: record.file.Recording, mut unpacker: record.file.Unpacker) -> Option<str> needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(begun) = first_run(later) else { return .Some(OTHER_FILE.clone()) }
+    let (own, other) = (named_in(on, mut unpacker) catch { why => return .Some(why.text()) }, named_in(later, mut unpacker) catch { why => return .Some(why.text()) })
+    if own != other || !before.campaign.is_empty() && own != before.campaign { return .Some(OTHER_FILE.clone()) }
+    let taken = on.hour_taken(before.run, later, later.runs[begun], before.hour, mut unpacker) catch { why => return .Some(why.text()) }
+    if taken is .None { .Some(OTHER_FILE.clone()) } else { .None }
+}
 /// The earlier recordings, opened for lines that begin before this one (`facts.all.DrawnBefore`), the latest first. As many as can be read: behind one that can't nobody knows how the countries of those before it stand here. `is_unsure`: that may be another time.
 struct LinesBefore { campaigns: Vec<Campaign>, through: Vec<i32>, slots: Vec<Map<u32, u32>>, countries: Vec<Map<u32, u32>>, is_unsure: bool = false }
 fn LinesBefore.nothing() -> LinesBefore { LinesBefore { campaigns: [], through: [], slots: [], countries: [] } }
@@ -288,8 +331,8 @@ priv fn record.file.Recording.hour_taken(on: record.file.Recording, run: u32, la
     let first = begun.directory.first
     if before < parent.directory.first || before > parent.directory.through { return .None }
     // At the hour that the list names, and by its own rule, for the files may be others by now than those that it has read.
-    let .Some(now) = record.hour.Counters.of_run(later.container, begun, first, mut unpacker)? else { return .None }
-    let .Some(then) = record.hour.Counters.of_run(on.container, parent, before, mut unpacker)? else { return .None }
+    let .Some(now) = record.hour.Counters.undamaged(later.container, begun, first, mut unpacker)? else { return .None }
+    let .Some(then) = record.hour.Counters.undamaged(on.container, parent, before, mut unpacker)? else { return .None }
     if !record.hour.follows(then, now) { return .None }
     if !has_same_player(on, record.file.RunHour { run, hour: before }, later, record.file.RunHour { run: begun.directory.run, hour: first }, mut unpacker)? { return .None }
     if first != before + 1 || parent.directory.through < first { return .Some(before) }

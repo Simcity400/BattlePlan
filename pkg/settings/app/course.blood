@@ -8,6 +8,15 @@ pub struct Course { path: settings.paths.Path, branch: u64, extent: game.time.Ex
 
 /// That of the shown campaign. None for a campaign in one file, and while campaigns are compared.
 pub fn App.course(app: App) -> Option<view Course> from { app } { if app.course is .Some(course) && !course.alone && course.links.len() > 1 && app.compared_roles().is_empty() { .Some(course) } else { .None } }
+/// The ends of the part of the line between the shown file and one that is being opened because time leads there, the later first, and whether that is the shown one. None for a file that somebody has asked for himself.
+pub fn App.seam_to(app: App, role: settings.campaigns.Role) -> Option<(settings.paths.Path, settings.paths.Path, bool)> {
+    let course = app.course()?
+    if app.campaigns.shown_role() == .Some(role) || app.launch is .Some(own) && own.role == role { return .None }
+    let slot = app.campaigns.slot(role)?
+    let at = course.links.find_index({ link => slot.is_at(link.path) })?
+    if at == course.own { return .None }
+    .Some((course.links[std.num.max(at, course.own)].path.clone(), course.links[std.num.min(at, course.own)].path.clone(), course.own > at))
+}
 /// All hours of the line, over the files as well.
 pub fn App.course_extent(app: App) -> Option<game.time.Extent> {
     let course = app.course()?
@@ -16,6 +25,10 @@ pub fn App.course_extent(app: App) -> Option<game.time.Extent> {
 /// Where the finger is that has drawn the time beyond the shown file.
 pub fn App.reach(app: App) -> Option<f64> { app.reach }
 fn App.follow_course(mut app: App, mut effects: Vec<AppEffect>) {
+    if !app.joined.is_empty() {
+        let open: Vec<Joined> = [own.clone() for own in app.joined if app.stands_at(own.one) && app.stands_at(own.other)]
+        app.joined = open
+    }
     let toward = std.mem.replace(mut app.toward, .None)
     let .Some(shown) = app.campaigns.shown() else {
         app.course = .None
@@ -54,7 +67,7 @@ priv fn App.close_far(mut app: App, mut effects: Vec<AppEffect>) {
     for role in app.other_files() {
         let is_near = if app.course is .Some(course) && app.campaigns.slot(role) is .Some(slot) { near(course, slot) } else { true }
         if is_near || app.crossed is .Some(way) && way.to == role { continue }
-        if (try app.campaigns.step(role, .Close)) is .Ok(found) { take(mut effects, campaign_effects(role, found)) }
+        app.let_go(role, mut effects)
     }
 }
 priv fn near(course: Course, slot: settings.campaigns.Slot) -> bool {
@@ -82,7 +95,7 @@ fn App.go_over(mut app: App, mut effects: Vec<AppEffect>) {
     app.reach = .None
     if !is_on_way { return }
     if failed is .Some(why) {
-        if (try app.campaigns.step(way.to, .Close)) is .Ok(found) { take(mut effects, campaign_effects(way.to, found)) }
+        app.let_go(way.to, mut effects)
         let _ = app.notices.raise(settings.machine.Notice.fact("course", "The campaign goes on in another recording, which can\u{2019}t be opened: $why"))
         return
     }
@@ -95,6 +108,33 @@ fn App.go_over(mut app: App, mut effects: Vec<AppEffect>) {
     if gone.is_ok() { app.brings = move brings }
     if gone.is_ok() && way.plays { app.plays_on = .Some(way.to) }
     add(mut effects, move gone)
+}
+/// Closes a file of the line. Another one can get its place and its path right after, and what was found of this one says nothing of that.
+priv fn App.let_go(mut app: App, role: settings.campaigns.Role, mut effects: Vec<AppEffect>) {
+    app.joined.retain { held => held.one.role != role && held.other.role != role }
+    // Nor is it what somebody had asked for before (`seam_to`).
+    if app.launch is .Some(own) && own.role == role { app.launch = .None }
+    if (try app.campaigns.step(role, .Close)) is .Ok(found) { take(mut effects, campaign_effects(role, found)) }
+}
+/// A file in its place.
+@derive(Eq)
+struct Standing { role: settings.campaigns.Role, path: settings.paths.Path }
+/// Two files of which one was opened because time leads there from the other. Whoever opened it has found that it does, or it isn't open.
+@derive(Eq)
+struct Joined { one: Standing, other: Standing }
+priv fn App.stands_at(app: App, own: Standing) -> bool { app.campaigns.slot(own.role) is .Some(slot) && slot.is_at(own.path) && !(slot.state() is .Failed { .. }) }
+priv fn App.standing(app: App, role: settings.campaigns.Role) -> Option<Standing> {
+    if app.campaigns.slot(role) is .Some(slot) && slot.path() is .Some(path) { .Some(Standing { role, path: path.to_owned() }) } else { .None }
+}
+/// The shown file and the one that is being opened because time leads there.
+priv fn App.join_up(mut app: App, role: settings.campaigns.Role) {
+    if app.campaigns.shown_role() is .Some(from) && app.standing(from) is .Some(one) && app.standing(role) is .Some(other) && !app.is_joined(role) { app.joined.push(Joined { one, other }) }
+}
+/// Whether somebody has looked that time leads from the shown file into this one. That it leads there from a third one says nothing of it.
+priv fn App.is_joined(app: App, role: settings.campaigns.Role) -> bool {
+    let .Some(from) = app.campaigns.shown_role() else { return false }
+    let (.Some(own), .Some(into)) = (app.standing(from), app.standing(role)) else { return false }
+    app.joined.any({ held => held.one == own && held.other == into || held.one == into && held.other == own })
 }
 /// Goes on playing in the file that has been come into. One that has a single hour can't be played: it stands for as long as an hour takes, and then the next one comes.
 fn App.play_on(mut app: App) {
@@ -138,6 +178,7 @@ fn App.open_ahead(mut app: App) -> Vec<AppEffect> {
     let .Some(path) = app.next_ahead() else { return [] }
     if !app.has_room || app.campaigns.holding(path) is .Some(_) || (try app.may_open(path)).is_err() { return [] }
     let (role, loaded) = app.campaigns.load(path)
+    app.join_up(role)
     if loaded is .Ok(found) { campaign_effects(role, found) } else { [] }
 }
 
@@ -228,12 +269,15 @@ fn App.cross(mut app: App, to: Crossing) -> Vec<AppEffect> fails { settings.mach
     if last is .Some(hour) { let _ = try app.playback.step(.Seek(hour)) }
     app.may_open(own.recording)?
     let effects: Vec<AppEffect> = []
-    // One that couldn't be opened before is tried once more, for he has come back to it.
-    if app.campaigns.holding(own.recording) is .Some(role) && app.campaigns.slot(role) is .Some(slot) && slot.state() is .Failed { .. } { if (try app.campaigns.step(role, .Close)) is .Ok(found) { take(mut effects, campaign_effects(role, found)) } }
+    // One that couldn't be opened before is tried once more, for he has come back to it. One that somebody has opened for himself, or is still opening, is opened anew, for nobody has looked whether time leads there.
+    if app.campaigns.holding(own.recording) is .Some(role) && app.campaigns.slot(role) is .Some(slot) && (slot.state() is .Failed { .. } || !app.is_joined(role)) {
+        app.let_go(role, mut effects)
+    }
     let role = app.campaigns.holding(own.recording)
     if role is .None {
         let (opened, loaded) = app.campaigns.load(own.recording)
         role = .Some(opened)
+        app.join_up(opened)
         take(mut effects, campaign_effects(opened, loaded?))
     }
     let .Some(into) = role else { return effects }

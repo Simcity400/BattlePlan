@@ -329,6 +329,26 @@ test "the earlier recording is asked once for each total, whoever wants to know 
     }
 }
 
+test "time leads into another file only while the files are those that the list has read, and what can't be read is no proof of it" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let files = [Counted { first: 0, last: 10, made: 100 }, Counted { first: 11, last: 20, made: 1000, shift: 1 }, Counted { first: 21, last: 30, made: 1000, shift: 2 }]
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        // The file in the middle is harmed, and the two ends are open: from the last one back to the first and the other way round.
+        for harm in [Harm.Nothing, .Broken, .Gone, .AnothersNow, .NamelessNow, .WithoutTheRun, .OtherPlayers] {
+            let before = harmed(written(files, .None)?, files, harm)
+            for (shown, target, is_later) in [("/2.battleplan", "/0.battleplan", true), ("/0.battleplan", "/2.battleplan", false)] {
+                let here = Campaign.of(record.file.Recording.open(shown, mut unpacker)?, mut unpacker)?
+                defer here.close()
+                let there = record.file.Recording.open(target, mut unpacker)?
+                defer there.close()
+                let refused = Seam { shown: here.known(), is_later, before: before.files.clone() }.refusal(there, record.write.Stop.new())
+                assert refused is .None == (harm == .Nothing)
+            }
+        }
+    }
+}
+
 /// What Germany's line of political power holds at some hours in the last of these files, by the slot that it has there: `12:1010`, `-` where it has nothing.
 /// `zooms`: what the chart shows one after the other, or nothing for all. `way`: who draws it, and whether the recording was written on meanwhile.
 @derive(Copy, Eq)

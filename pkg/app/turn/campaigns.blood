@@ -75,7 +75,8 @@ priv fn App.begin_opening(mut a: App, role: settings.campaigns.Role, token: sett
     let has_map = a.has_map_to_show()
     let needs_compare = !shown.is_empty() || !has_map
     let before = a.years_before(opening.path)
-    Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, before, follows, first: a.state.first_history(role), shown, has_map, needs_compare, places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
+    let seam: Option<campaign.open.Seam> = if follows.is_none() { a.seam_to(role) } else { .None }
+    Errands.send(.Campaign(Box.new(OpeningAsk { role, token, opening, before, follows, seam, first: a.state.first_history(role), shown, has_map, needs_compare, places: a.resolving_later(), shows_hidden: a.state.settings().value().show_hidden, replacing, level: .Some(sys.process.standing()) })))
 }
 /// What the widgets of the page on the screen, the open windows and the export that is being set up rest on, and nothing else.
 priv fn App.datasets(mut a: App, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> {
@@ -955,6 +956,16 @@ fn App.years_before(a: App, path: str) -> Option<campaign.open.YearsBefore> {
     let campaign: str = if a.state.library().shelf().entry_of(place) is .Some(entry) { entry.id.text.clone() } else { "" }
     let files: Vec<campaign.open.Earlier> = [campaign.open.Earlier { path: own.path.text.clone(), branch: own.branch, run: own.run, hour: own.hour, campaign: campaign.clone(), first: .Some(own.first) } for own in years.files]
     .Some(campaign.open.YearsBefore { files, is_unclear: years.is_unclear, is_guess: years.is_guess })
+}
+/// The files from the one that is shown to the one that time leads into, as the list has them. None where somebody has asked for the file himself, and while the list doesn't know it.
+priv fn App.seam_to(a: App, role: settings.campaigns.Role) -> Option<campaign.open.Seam> {
+    let (later, earlier, is_later) = a.state.seam_to(role)?
+    let from = a.state.campaigns().shown_role()?
+    let at = a.place_of(from)?
+    let years = a.years_before(later.text)?
+    let end = years.files.find_index({ own => settings.paths.Path.of(own.path) == earlier })?
+    let shown = a.own.held[at].campaign.known()
+    .Some(campaign.open.Seam { is_later, shown, before: years.files.view_of()[..end + 1].to_vec() })
 }
 /// Visibility affects the answers and the regions included in weather charts, even those still being drawn.
 priv fn App.follow_hidden(mut a: App, at: u64) {
