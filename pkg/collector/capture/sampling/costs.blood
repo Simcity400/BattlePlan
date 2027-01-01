@@ -88,6 +88,25 @@ pub fn Unit.of(family: collector.timing.Family) -> Unit {
     }
 }
 
+/// What the thread that reads does in an hour, one after the other. The clock says how long each of them took; on a full computer most of that is waiting for a processor, so what was worked is counted here.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Stage {
+    /// From the beginning to the pass: what the writer has to say, the events, the hooks' looks.
+    Looking
+    /// The pass over all kept pictures.
+    Comparing
+    /// Everything else while the gate is shut. What the crew reads isn't in it.
+    Reading
+    /// The gate opens, and the writer is told what the game runs with.
+    Opening
+    Telling
+    /// The hour goes to the writer.
+    Handing
+    /// What was found is what the next hour goes by. The upkeep of the list is in it, and stands by itself too (`ListCost`).
+    Settling
+}
+priv const STAGES: [str; 7] = ["looking", "comparing", "reading", "opening", "telling", "handing", "settling"]
+
 /// The hour in which the game does the work of the day.
 fn is_midnight(hour: i32) -> bool { game.number.rem_euclid_i32(hour, 24) == 0 }
 
@@ -127,10 +146,13 @@ pub struct Costs {
     priv doubts: std.BTreeMap<str, u64>
     /// The same by the place in the game's object.
     priv doubted_at: std.BTreeMap<str, DoubtStatus>
+    /// What was worked in each `Stage` over all hours, in the processor's cycles, and what the thread had worked when the last one ended.
+    priv worked: [u64; 7]
+    priv mark: u64
 }
 priv struct Slowest { hour: i32, held_ns: u64, pass_ns: u64, units: Vec<UnitCost> }
 pub fn Costs.new() -> Costs {
-    Costs { gate: collector.timing.TableTimes.new(), beside: collector.timing.TableTimes.new(), units: Vec.filled(UNITS.len(), NO_COST), pass_ns: 0, dealt_ns: 0, list: ListCost {}, sums: [Sums.nothing(), Sums.nothing(), Sums.nothing()], last_ns: 0, slowest: Slowest { hour: 0, held_ns: 0, pass_ns: 0, units: [] }, rest: Rested { divisions_read: 0, divisions: 0, woken: [0; 20], pieces: [0; 8], wrong: [], since: .None, parts: [0; 5] }, doubts: std.BTreeMap.new(), doubted_at: std.BTreeMap.new() }
+    Costs { gate: collector.timing.TableTimes.new(), beside: collector.timing.TableTimes.new(), units: Vec.filled(UNITS.len(), NO_COST), pass_ns: 0, dealt_ns: 0, list: ListCost {}, sums: [Sums.nothing(), Sums.nothing(), Sums.nothing()], last_ns: 0, slowest: Slowest { hour: 0, held_ns: 0, pass_ns: 0, units: [] }, rest: Rested { divisions_read: 0, divisions: 0, woken: [0; 20], pieces: [0; 8], wrong: [], since: .None, parts: [0; 5] }, doubts: std.BTreeMap.new(), doubted_at: std.BTreeMap.new(), worked: [0; 7], mark: 0 }
 }
 
 /// Runs what a unit reads behind the gate, and counts its time.
@@ -142,6 +164,14 @@ pub fn Costs.reading<T>(mut costs: Costs, unit: Unit, read: (mut collector.timin
     let clock = std.time.Timer.start()
     defer costs.note_reading(unit, clock.elapsed_ns())
     read(mut costs.gate)?
+}
+/// An hour begins, and its first stage with it.
+pub fn Costs.begins(mut costs: Costs) needs { collector.slots.Native } { costs.mark = collector.slots.Native.thread_cycles() }
+/// This stage is over, and the next one begins. All of them on one thread.
+pub fn Costs.ends(mut costs: Costs, stage: Stage) needs { collector.slots.Native } {
+    let now = collector.slots.Native.thread_cycles()
+    costs.worked[std.arena.Ordinal.index(stage)] += now.saturating_sub(costs.mark)
+    costs.mark = now
 }
 fn Costs.note_reading(mut costs: Costs, unit: Unit, took: u64) { costs.units[std.arena.Ordinal.index(unit)].gate_ns += took }
 /// What a job of the round has taken: by table, and by unit, where one may stand twice.
@@ -169,8 +199,8 @@ fn Costs.note_wrong(mut costs: Costs, what: str, hour: i32) {
 /// In how many hours so far each part has rested as a whole.
 fn Costs.note_parts(mut costs: Costs, rested: [u64; 5]) { costs.rest.parts = rested }
 /// Before the pass of an hour: what it took to bring the list up to date behind the hour before, and what stood in it then.
-fn Costs.note_list(mut costs: Costs, upkeep_ns: u64, facts: collector.raw.ListFacts) {
-    costs.list = ListCost { upkeep_ns, compared: facts.compared, differed: facts.differed, gone: facts.gone, entries: facts.entries, chunks_made: facts.chunks_made, doubted: facts.doubted, bytes: facts.bytes }
+fn Costs.note_list(mut costs: Costs, upkeep_ns: u64, upkeep_cycles: u64, facts: collector.raw.ListFacts) {
+    costs.list = ListCost { upkeep_ns, upkeep_cycles, compared: facts.compared, differed: facts.differed, gone: facts.gone, entries: facts.entries, chunks_made: facts.chunks_made, doubted: facts.doubted, bytes: facts.bytes }
 }
 fn Costs.note_picture(mut costs: Costs, unit: Unit, cost: collector.raw.PictureCost) {
     let at = std.arena.Ordinal.index(unit)
@@ -301,6 +331,7 @@ pub struct UnitCost {
 @derive(Copy, Eq, std.Json)
 pub struct ListCost {
     pub upkeep_ns: u64 = 0
+    pub upkeep_cycles: u64 = 0
     /// Lines of 64 bytes, each counted once, those of them that differed, and those whose memory the game had given back.
     pub compared: u64 = 0
     pub differed: u64 = 0
@@ -313,6 +344,7 @@ pub struct ListCost {
 }
 priv fn ListCost.add(mut all: ListCost, one: ListCost) {
     all.upkeep_ns += one.upkeep_ns
+    all.upkeep_cycles += one.upkeep_cycles
     all.compared += one.compared
     all.differed += one.differed
     all.gone += one.gone
@@ -337,6 +369,8 @@ pub struct ReadingStatus {
     pub midnight: HoursCost
     /// The first hour, those behind a gap or a load, and those that somebody asked for.
     pub whole: HoursCost
+    /// What the thread that reads has worked over all of these hours, by `Stage`, in the cycles of `collector_thread_cpu`.
+    pub worked: sys.json.Sorted<str, u64>
     /// The hooked calls of each unit since the hooks stand, by `Unit.name`.
     pub notes: sys.json.Sorted<str, u64>
     pub events_unheard: UnheardStatus
@@ -374,7 +408,7 @@ pub struct UnheardStatus { pub count: u64, pub hooks: Vec<str> }
 /// All but the notes, which only the core knows: for a comparison, and for the word that a capture leaves for `status_fields`.
 pub fn Costs.status(costs: Costs, unheard: UnheardStatus) -> ReadingStatus {
     ReadingStatus {
-        ordinary: costs.sums[ORDINARY].shown(), midnight: costs.sums[MIDNIGHT].shown(), whole: costs.sums[WHOLE].shown(), notes: notes_of([])
+        ordinary: costs.sums[ORDINARY].shown(), midnight: costs.sums[MIDNIGHT].shown(), whole: costs.sums[WHOLE].shown(), worked: named(STAGES, costs.worked), notes: notes_of([])
         events_unheard: UnheardStatus { count: unheard.count, hooks: unheard.hooks.clone() }
         rest: RestStatus { divisions_read: costs.rest.divisions_read, divisions: costs.rest.divisions, woken: named(collector.divisions.panels.WAKINGS, costs.rest.woken), pieces: named(collector.divisions.panels.PIECE_NAMES, costs.rest.pieces), wrong: costs.rest.wrong.clone(), since: costs.rest.since, parts: named(sleeper_names(), costs.rest.parts) }
         doubted: sys.json.Sorted { map: costs.doubts.clone() }

@@ -31,8 +31,9 @@ fn Parts.compare(mut parts: Parts, at: collector.projection.At, closing: u32, mu
     parts.world.states.asks_heard(at.look)
     collector.production.asks_heard(mut parts.production, at.look)
     let pass = std.mem.replace(mut parts.pass, collector.raw.Pass.new())
-    costs.note_list(parts.upkeep_ns, pass.facts())
+    costs.note_list(parts.upkeep_ns, parts.upkeep_cycles, pass.facts())
     parts.upkeep_ns = 0
+    parts.upkeep_cycles = 0
     pass.begins(closing)
     parts.each_picture() { _, mut picture => pass.shows(mut picture) }
     pass.runs_shared({ jobs => assert collector.workers.Crew.Readers.run(collector.workers.Crews.pass_part(), jobs) })
@@ -47,12 +48,13 @@ fn pass_part(job: u64) -> u32 {
     1
 }
 /// The hour is told: what it has found is what the next pass compares with. With the gate open, on the reader's thread.
-fn Parts.settle_pictures(mut parts: Parts) needs { collector.raw.Comparing, std.sys.Clock } {
-    let clock = std.time.Timer.start()
+fn Parts.settle_pictures(mut parts: Parts) needs { collector.raw.Comparing, collector.slots.Native, std.sys.Clock } {
+    let (clock, worked) = (std.time.Timer.start(), collector.slots.Native.thread_cycles())
     let pass = std.mem.replace(mut parts.pass, collector.raw.Pass.new())
     parts.each_picture() { _, mut picture => pass.keeps(mut picture) }
     pass.joins()
     parts.upkeep_ns = clock.elapsed_ns()
+    parts.upkeep_cycles = collector.slots.Native.thread_cycles().saturating_sub(worked)
     parts.each_picture() { _, mut picture => picture.settled() }
     parts.pass = move pass
 }
