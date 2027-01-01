@@ -39,7 +39,7 @@ fn share_cap(helpers: u64) -> u64 { helpers + 1 }
 /// Behind the closed gate, in the hours in which it `is_due`. Every state's building, resource and population modifiers are walked, and those of its owner and its controller once for each share.
 pub fn BuildingInputs.read(mut inputs: BuildingInputs, at: collector.projection.At, known: engine.intel.CountryMemory, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews } {
     inputs.hour = at.hour
-    times.timed(INPUTS) { mut _inner =>
+    times.working(INPUTS) { mut _inner =>
         let keys = std.mem.replace(mut inputs.keys, engine.world.StateBuildingInputsKeys.new())
         let helpers = collector.workers.Crew.Readers.report().threads
         let together = if helpers > 0 { TOGETHER } else { std.u64.MAX }
@@ -92,7 +92,7 @@ priv fn bring(share: engine.world.StateBuildingInputsShare) -> Brought needs { e
 /// The table of the hour that was read last. Once for each `read`.
 pub fn BuildingInputs.tell(mut inputs: BuildingInputs, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow> needs { collector.core.Afterwards } {
     if inputs.found is .None { return .NotRead }
-    times.timed(INPUTS) { mut _inner => inputs.tell_found(stretch.at(INPUTS, inputs.hour)) }
+    times.working(INPUTS) { mut _inner => inputs.tell_found(stretch.at(INPUTS, inputs.hour)) }
 }
 /// Only the states whose row is another one than on the day before, as long as the states are the same ones and the recording has that day.
 priv fn BuildingInputs.tell_found(mut inputs: BuildingInputs, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.economy.StateBuildingInputRow> {
