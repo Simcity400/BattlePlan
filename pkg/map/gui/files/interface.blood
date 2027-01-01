@@ -64,27 +64,6 @@ pub fn gui_viewport(size: [u32; 2], ui_scale: f32) -> [i32; 2] {
 
 pub fn Interface.read(given: map.world.BasisGiven) -> Interface needs { content.Reading } fails { content.Failure } { Interface.read_for_map(given.layers, given.ask.opening.viewport, { stack, own => try map.gui.sprites.check_fonts(stack, own, given.ask.language, given.decode) })? }
 
-/// Keep the mapped sprite table for a window-only edit. Read the new
-/// windows with the same cache keys as at startup and propagate errors.
-pub fn Interface.relayout(own: Interface, given: map.world.BasisGiven) -> Interface needs { content.Reading } fails { content.Failure } {
-    let layers = given.layers.presentation()
-    let windows = Windows.for_map(layers, gui_viewport(given.ask.opening.viewport, 1.0))?
-    let next = Interface { windows, registry: own.registry.twin(), recorded: .None, sees: layers.sees, warnings: refused_lines(own.registry) }
-    map.gui.sprites.check_fonts(layers, next, given.ask.language, given.decode)?
-    next.note_shortcuts()
-    next
-}
-
-pub fn Interface.map_assets(own: Interface, texts: content.texts.localisation.Localisation) -> Assets {
-    let assets = Assets.new()
-    for name in MAP_WINDOWS { let _ = assets.add_window(own, texts, name) }
-    // Counters read their own windows, which aren't among those.
-    let counters = map.gui.sprites.Wanted.nothing()
-    map.counters.land.want_sprites(own, mut counters)
-    counters.sprites.for_each { name => let _ = assets.sprites.insert(name.clone()) }
-    if map.counters.land.counter_font(own) is .Some(font) { let _ = assets.fonts.insert(std.bytes.of_str(font)) }
-    assets
-}
 /// The map's interface, for a picture of a size. Visual mods show in it. If their files give none, or one that `check` refuses, the recorded
 /// ones do, windows and sprites together, and `layers.notes` say so.
 pub fn Interface.read_for_map(layers: content.layers.Layers, size: [u32; 2], check: (content.layers.Layers, Interface) -> Result<(), content.Failure>) -> Interface needs { content.Reading } fails { content.Failure } {

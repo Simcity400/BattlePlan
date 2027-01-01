@@ -255,7 +255,6 @@ fn hour_until_then(line: record.hour.Line, is_same_line: bool, shown: Option<i32
 /// What a load has read. `base`: one, or none where that of the map before serves.
 linear struct StillFresh {
     base: Vec<StillBase>
-    interface: Vec<InterfaceEdit> = Vec.new_linear()
     hours: StillHours
     start: Option<settings.app.StartFiles> = .None
     flags: Map<str, campaign.art.Image> = Map.new()
@@ -269,9 +268,8 @@ fn StillRead.discard(move read: StillRead, shaders: shade.Store) needs { std.sys
     match move read {
         .Not { .. } | .TakenOver => {}
         .Of(fresh) => {
-            let StillFresh { base, hours, interface, whole, .. } = move fresh
+            let StillFresh { base, hours, whole, .. } = move fresh
             for own in move whole { own.discard() }
-            for edit in move interface { edit.close() }
             for one in move base { one.close(shaders) }
             hours.close()
         }
@@ -309,10 +307,9 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
             .Not { why: failure.why.clone(), is_stopped: failure.cause is .Stopped || stops.files.requested(), is_passing: failure.is_passing() }
         }
         .Ok(edition) => {
-            let Edition { base: fresh, interface, is_in } = move edition
+            let Edition { base: fresh, is_in } = move edition
             if is_in {
                 hand.close()
-                for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
                 return .TakenOver
             }
@@ -325,7 +322,6 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
             let basis = basis_of(fresh, had) ?? {
                 assert false
                 hand.close()
-                for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
                 return .Not { why: "", is_stopped: true, is_passing: false }
             }
@@ -335,7 +331,6 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
             if fault is .Some(why) {
                 discard_parts(move parts)
                 hand.close()
-                for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
                 return .Not { why, is_stopped: stops.files.requested(), is_passing: false }
             }
@@ -349,11 +344,10 @@ fn read_still(ask: StillAsk, had: Option<StillHad>, shaders: shade.Store, stops:
             if (try hours.hand.recording.container.answered(since)) is .Err(why) {
                 hours.close()
                 for own in move whole { own.discard() }
-                for edit in move interface { edit.close() }
                 for one in move fresh { one.close(shaders) }
                 return .Not { why: why.text(), is_stopped: false, is_passing: true }
             }
-            .Of(StillFresh { base: move fresh, interface: move interface, hours: move hours, whole: move whole })
+            .Of(StillFresh { base: move fresh, hours: move hours, whole: move whole })
         }
     }
 }
@@ -388,14 +382,13 @@ priv fn let_files_settle(stop: content.layers.Stop, tries: u32) needs { std.task
         let _ = try std.tasks.sleep(std.time.millis(10))
     }
 }
-/// Whether all that was saved are pictures that the map which is there has taken in. A broken one is refused as anywhere.
+/// Whether all that was saved are pictures that the map which is there has taken in, or files that it has no need of. A broken one is refused as anywhere.
 priv fn take_in_place(basis: map.world.Basis, mount: content.layers.Mount, stage: Stage) -> bool needs { content.Reading } fails { content.Failure } {
     basis.check_saved(mount)?
     let read = basis.saved_pictures(mount)?
     let .Some(saved) = read else { return false }
-    if !stage.door.put(saved, stage.inbox) { return false }
-    let paths: Vec<str> = [own.path.clone() for own in saved]
-    basis.mount.take_over(mount, paths)
+    if !saved.is_empty() && !stage.door.put(saved, stage.inbox) { return false }
+    basis.mount.take_over(mount, mount.edits_since(basis.mount)? ?? [])
     true
 }
 /// Mounts the chosen folders as complete mods. Both the terrain and the one hour come from the same mount and bookmark.
@@ -446,25 +439,6 @@ priv fn start_of(request: StillAsk, had: Option<StillHad>, shaders: shade.Store,
     let mounted = std.perf.now_ns()
     if marks is .Some(own) { own.tell(begun, mounted, 0, { => "starting map: mount and bookmarks" }) }
     let key = still_key(ask, found.vanilla_hash, .None)
-    if previous.is_some() && had is .Some(old) && old.base.key.same_request(key) && old.base.ask.start == load.start && old.base.basis.language == load.language {
-        let revised = start_revision(old.base.basis, mount, ask, load, words, stop, marks) catch { failure => {
-            let changed = map.world.changed_under(mount, failure)
-            let _ = mount.close()
-            if changed is .Some(why) { fail map.world.Changed { why } }
-            fail failure
-        } }
-        if move revised is .Some((files, first, choices)) {
-            if marks is .Some(own) { own.tell(mounted, std.perf.now_ns(), 0, { => "starting map: revised hour" }) }
-            let edits = Vec.new_linear<InterfaceEdit>()
-            edits.push_linear(InterfaceEdit { mount: move mount, files, ask: load, key })
-            let fresh = StillFresh { base: Vec.new_linear(), interface: move edits, hours: move first }
-            if move choices is .Some(StartChoices { countries, flags }) {
-                fresh.flags = move flags
-                fresh.start = .Some(settings.app.StartFiles { hours, hour: ask.hour, countries })
-            }
-            return move fresh
-        }
-    }
     let basis = match move read_basis(move mount, load, shaders, ahead, stop, if had is .Some(old) && previous.is_some() { .Some(old.base.basis) } else { .None }) {
         .Basis(own) => move own
         .Failed(failure) => fail failure
@@ -538,31 +512,6 @@ priv fn start_choices(layers: content.layers.Layers, rules: content.defines_valu
     StartChoices { countries, flags }
 }
 
-/// Changes to the hour or interface keep the landscape. Keep its card
-/// resources and only publish a complete hour.
-priv fn start_revision(basis: map.world.Basis, mount: content.layers.Mount, ask: StillAsk, load: map.world.LoadAsk, words: StillWords, stop: content.layers.Stop, marks: Option<view sys.marks.Marks>) -> Option<(map.world.InterfaceRevision, StillHours, Option<StartChoices>)> needs { StillReading } fails { content.Failure } {
-    basis.check_saved(mount)?
-    let changed = mount.edits_since(basis.mount)?
-    let .Some(paths) = changed else { return .None }
-    let files = map.world.InterfaceRevision {}
-    if paths.all({ path => basis.mount.used_file("starting-colours", path) || basis.mount.used_file("starting-rails", path) || basis.mount.used_file("starting-nodes", path) }) {
-        for name in ["windows", "sprites", "map-icons"] { mount.retain_queries(basis.mount, name) }
-        mount.retain_queries(basis.mount, content.texts.localisation.piece_name(load.language))
-        mount.retain_game_stamps(basis.mount)
-    } else {
-        let revision = basis.revised_interface(mount, load, stop)?
-        let .Some(own) = move revision else { return .None }
-        files = own
-    }
-    for name in ["rules", "names", "ways", "regions", "states", "land", "land-rules", "provinces"] { mount.retain_queries(basis.mount, name) }
-    let texts: Option<view content.texts.localisation.Localisation> = if files.texts is .Some(now) { .Some(now) } else { .None }
-    let (recording, offered) = map.start.open(basis, ask.hour, words.rules, .Some(mount), texts, marks)?
-    let hand = campaign.open.Hand { recording: move recording }
-    let first = first_hours(ask, move hand, basis, [])
-    // Reading a country's flag again is worth it only where a name or a flag changed.
-    let choices: Option<StartChoices> = if files.texts.is_some() || paths.any({ path => path.starts_with("gfx/flags/") }) { .Some(start_choices(mount.layers(), basis.rules, offered)) } else { .None }
-    .Some((files, move first, move choices))
-}
 /// The first hour as it was read beside the basis, and for which height and rules.
 struct EarlyHour { sight: map.world.EarlySight, height: f32, held: map.view.Held, first: map.view.FirstHour }
 /// One or none. Where the file did not answer it counts for nothing, and the hour is read behind the basis, which says why.
@@ -601,7 +550,6 @@ priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
 /// Empty where the still map that is there was made of the same. `is_in`: it has taken in what was saved, and stays.
 priv linear struct Edition {
     base: Vec<StillBase> = Vec.new_linear()
-    interface: Vec<InterfaceEdit> = Vec.new_linear()
     is_in: bool = false
 }
 priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.file.Recording, had: Option<StillHad>, shaders: shade.Store, ahead: Option<view map.world.Ahead>, marks: Option<view sys.marks.Marks>, walks: Option<view content.layers.Walks>, stop: content.layers.Stop) -> Edition needs { StillReading } fails { content.Failure } {
@@ -655,18 +603,6 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
                 return Edition { is_in: true }
             }
         }
-        let change: Result<Option<map.world.InterfaceRevision>, content.Failure> = if had is .Some(own) && own.editing && own.base.key.same_request(key) {
-            try recorded_revision(own.base.basis, mount, load, stop)
-        } else { .Ok(.None) }
-        if change is .Err(failure) {
-            let _ = mount.close()
-            fail failure.clone()
-        }
-        if move change is .Ok(.Some(files)) {
-            let edits = Vec.new_linear<InterfaceEdit>()
-            edits.push_linear(InterfaceEdit { mount: move mount, files, ask: load, key })
-            return Edition { interface: move edits }
-        }
         memory.learn(mount)
         let is_passing = mount.may_answer_later()
         match move read_basis(move mount, load, shaders, ahead, stop, if had is .Some(old) && old.editing && old.base.key.same_request(key) { .Some(old.base.basis) } else { .None }) {
@@ -680,10 +616,6 @@ priv fn base_for(ask: StillAsk, identity: record.identity.Identity, on: record.f
             .Changed(why) => if attempt >= TRIES { fail content.Failure.invalid(why) }
         }
     }
-}
-priv fn recorded_revision(basis: map.world.Basis, mount: content.layers.Mount, load: map.world.LoadAsk, stop: content.layers.Stop) -> Option<map.world.InterfaceRevision> needs { content.Reading } fails { content.Failure } {
-    basis.check_saved(mount)?
-    basis.revised_interface(mount, load, stop)?
 }
 priv fn one_pack(move held: Vec<content.layers.Pack>) -> Option<content.layers.Pack> {
     if held.is_empty() { return no_pack(move held) }

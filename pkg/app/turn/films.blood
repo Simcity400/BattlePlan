@@ -72,9 +72,8 @@ fn StillRead.put(move read: StillRead, mut base: Vec<StillBase>, mut hours: Vec<
         // Only a map that is followed takes anything over.
         .TakenOver => .None
         .Of(own) => {
-            let StillFresh { base: fresh, hours: own_hours, interface, whole, .. } = move own
+            let StillFresh { base: fresh, hours: own_hours, whole, .. } = move own
             for one in move whole { one.discard() }
-            for edit in move interface { edit.close() }
             for one in move fresh { base.push_linear(move one) }
             hours.push_linear(move own_hours)
             .None

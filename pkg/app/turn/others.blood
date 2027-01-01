@@ -154,8 +154,7 @@ priv fn read_with_own(due: OtherAsk, with_: RoundGiven, signs: MapSigns, stops: 
         // Only where a map of before was handed in.
         .TakenOver => .Not { key: due.key.clone(), why: "", revision: .None }
         .Of(fresh) => {
-            let StillFresh { base, hours, interface, whole, .. } = move fresh
-            for edit in move interface { edit.close() }
+            let StillFresh { base, hours, whole, .. } = move fresh
             for own in move whole { own.discard() }
             let still = Vec.new_linear<OwnStill>()
             for one in move base { still.push_linear(OwnStill.new(move one)) }

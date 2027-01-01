@@ -82,26 +82,6 @@ priv fn same_start_paths(layers: Vec<Layer>, before: Mount) -> bool {
     true
 }
 
-/// The reader's trail includes absent files: installing an override can
-/// change a previous answer just as writing an existing file can.
-pub fn Mount.used_file(mount: Mount, piece: str, path: str) -> bool {
-    let lower = content.parser.lower(path)
-    mount.pieces.held.with { mut held =>
-        let .Some(rows) = held.rests.get_view(piece) else { return false }
-        rows.any { row =>
-            match row.asked.question {
-                .File(name) | .From(name) | .Copy { path: name, .. } => content.parser.same_word(name, path)
-                .Listed { start, ending } => std.bytes.starts_with(lower, start) && std.bytes.ends_with(lower, ending)
-                .Folder { folder, endings } => {
-                    let inside = if std.bytes.ends_with(folder, b"/") { std.bytes.starts_with(lower, folder) } else { below(lower, folder) }
-                    inside && (endings.is_empty() || ends_so(lower, endings))
-                }
-                _ => false
-            }
-        }
-    }
-}
-
 /// A piece retained across an edit still needs its original file queries
 /// for the next edit. Keep the witnesses of the new mount itself.
 pub fn Mount.retain_queries(mount: Mount, before: Mount, piece: str) {
@@ -111,22 +91,6 @@ pub fn Mount.retain_queries(mount: Mount, before: Mount, piece: str) {
             held.rests.insert(piece.clone(), answers.clone())
             // These are the answers of the mount before.
             let _ = held.answered.remove(piece)
-        }
-    }
-}
-
-/// With the same game and DLC inventories, their member and folder numbers
-/// still address the same rows. Mod rows are always checked on the new mount.
-pub fn Mount.retain_game_stamps(mount: Mount, before: Mount) {
-    if mount.layers.len() != before.layers.len() { return }
-    let stamps: Map<(u64, u64), Option<FileStamp>> = before.pieces.held.with { mut held => held.live_stamps.clone() }
-    let folders: Map<(u64, u64), bool> = before.pieces.held.with { mut held => held.folder_same.clone() }
-    mount.pieces.held.with { mut held =>
-        stamps.for_each { key, stamp =>
-            if !(mount.layers[key.0].role is .Mod | .Visual) { held.live_stamps.insert(key, stamp) }
-        }
-        folders.for_each { key, same =>
-            if !(mount.layers[key.0].role is .Mod | .Visual) { held.folder_same.insert(key, same) }
         }
     }
 }
@@ -194,13 +158,6 @@ pub fn Mount.rests_on(mount: Mount, path: str) -> bool {
 /// Whether nothing that was made of this mount hangs on what this file says: nobody has read it, now or in an earlier opening, and it lies in `now` where it lay.
 pub fn Mount.has_not_read(mount: Mount, now: Mount, path: str) -> bool {
     mount.times_read(path) == 0 && !mount.rests_on(path) && mount.holds_as(now, path)
-}
-/// What was made of the mount before stands, and hangs on the files that it hung on. Behind whatever was compared or checked of this one.
-pub fn Mount.go_on_from(mount: Mount, before: Mount) {
-    let rests: Map<str, Vec<Answered>> = before.pieces.held.with { mut held => held.rests.clone() }
-    mount.pieces.held.with { mut held => rests.for_each { piece, rows => if !held.rests.contains(piece) { held.rests.insert(piece.clone(), rows.clone()) } } }
-    let read: Map<str, u32> = before.standing.held.with { mut held => held.mods_read.clone() }
-    mount.standing.held.with { mut held => held.mods_read = read }
 }
 /// Where the mods have a file of this name, whichever way it is written, with its date.
 priv fn Mount.held_places(mount: Mount, path: str) -> Vec<(str, FileStamp)> {

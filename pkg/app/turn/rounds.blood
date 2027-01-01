@@ -373,13 +373,7 @@ priv fn App.show_read(mut a: App, around: Around, shades: Shades, mut still: Sti
             }
             .TakenOver => {}
             .Of(fresh) => {
-                let StillFresh { base, interface, hours, start, flags, whole } = move fresh
-                for edit in move interface {
-                    if still.base.is_empty() { edit.close() } else {
-                        let card: Option<view wgpu.Card> = if a.own.screen.is_empty() { .None } else { .Some(a.own.screen[0].card) }
-                        still.base[0].install(move edit, mut still.parts, card)
-                    }
-                }
+                let StillFresh { base, hours, start, flags, whole } = move fresh
                 let from = around.inbox.marks.begin()
                 if !base.is_empty() {
                     // Parts of other files, and the map that was drawn from them.

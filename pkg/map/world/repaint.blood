@@ -29,16 +29,19 @@ pub fn repaint(saved: [SavedPicture], card: wgpu.Card, find: (str, mut Vec<map.b
     }
     match (try uploads.close()) { .Ok(_) => .None, .Err(fault) => .Some(fault.told()) }
 }
-/// The saved pictures as `repaint` wants them. None: something else than a picture changed, or one is new, gone or rested on, so that the map has to be read anew.
+/// Whether the starting map stays as it is, whatever this file says now. Beside a recording the map has to hear whether it still is the recorded one.
+priv fn Basis.has_no_need_of(basis: Basis, mount: content.layers.Mount, path: str) -> bool { mount.is_for_start() && basis.mount.has_not_read(mount, path) }
+/// The saved pictures as `repaint` wants them, without what the map has no need of. None: something else than a picture changed, or one is new, gone or rested on, so that the map has to be read anew.
 pub fn Basis.saved_pictures(basis: Basis, mount: content.layers.Mount) -> Option<Vec<SavedPicture>> needs { content.Reading } fails { content.Failure } {
     let edited = mount.edits_since(basis.mount)?
     let .Some(paths) = edited else { return .None }
     let layers = mount.layers().for_load()
     // With visual mods over a recording a file has two answers.
-    if layers.without_overlays().is_some() || !paths.all({ path => content.layers.is_picture(std.bytes.of_str(path)) && basis.mount.holds_as(mount, path) && !basis.mount.rests_on(path) }) { return .None }
+    if layers.without_overlays().is_some() || !paths.all({ path => basis.has_no_need_of(mount, path) || content.layers.is_picture(std.bytes.of_str(path)) && basis.mount.holds_as(mount, path) && !basis.mount.rests_on(path) }) { return .None }
     let art = layers.presentation()
     let out: Vec<SavedPicture> = []
     for path in paths {
+        if basis.has_no_need_of(mount, path) { continue }
         let picture = content.layers.textures.texture(art, std.bytes.of_str(path), basis.decode, .None)?
         match picture {
             .Ok(own) => out.push(SavedPicture { path: path.clone(), image: own.image.clone(), times: basis.mount.times_read(path) })

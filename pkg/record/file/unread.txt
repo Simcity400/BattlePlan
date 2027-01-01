@@ -445,7 +445,7 @@ pkg/app/turn/played.blood App.end_lacking App.hears_answer App.plays_once_more A
 pkg/app/turn/reload.blood follow_map_files: files of a mod and no recording
 pkg/app/turn/reload.blood read_beside: read_still says why in StillRead.Not; the map that stands stays then, and behind the comparison it is read alone
 pkg/app/turn/rounds.blood App.keep_beside: the map's cache and no recording
-pkg/app/turn/still.blood Stage.finish Stage.read read_start start_choices start_of start_once start_revision: files of the game for the starting map and no recording
+pkg/app/turn/still.blood Stage.finish Stage.read read_start start_choices start_of start_once: files of the game for the starting map and no recording
 pkg/app/turn/work.blood Beside.may_tell: it asks whether the game runs
 
 # What they do says it by itself.

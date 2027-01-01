@@ -800,15 +800,6 @@ test "the first counter report names undeclared sheets and respects the mod's sp
     assert notes.any({ line => line.starts_with("GFX_bar is not drawn on map icons: ") })
 }
 
-test "a save of the counters' font or sprite alone asks for new pictures" {
-    let texts = content.texts.localisation.Localisation.from_pairs("english", [])?
-    let before = map.gui.files.sample_interface(WINDOWS)
-    assert before.map_assets(texts) == map.gui.files.sample_interface(WINDOWS.replace("x = 5 y = 6", "x = 9 y = 6")).map_assets(texts)
-    for (old, new) in [("font = small", "font = large"), ("GFX_plate", "GFX_other_plate")] {
-        assert before.map_assets(texts) != map.gui.files.sample_interface(WINDOWS.replace(old, new)).map_assets(texts)
-    }
-}
-
 test "the number of an element leads back to it" {
     let interface = map.gui.files.sample_interface(WINDOWS)
     let .Some(root) = interface.guis().template(LAND_WINDOW) else { assert false }

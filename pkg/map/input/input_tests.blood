@@ -1890,12 +1890,11 @@ test "map limitations keep a late texture warning once until its sprites are rep
             assert arrived.is_some()
         }
         let lines = parts.bare().told()
-        parts.forget_interface(true, false)
+        parts.release()
         card.close()
         assert refused.is_empty()
         assert lines.len() == map.world.ALWAYS_TOLD.len() + 1
         assert lines[0] == "Map window art: late.dds is outside the content coverage policy and is not hash-verified."
-        assert parts.bare().told().len() == map.world.ALWAYS_TOLD.len()
     }
 }
 

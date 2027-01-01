@@ -241,9 +241,7 @@ test "a saved file that nothing was made of is known for that, and one that a pi
         defer { let _ = now.close() }
         let unread = [mount.has_not_read(now, name) for name in names]
         let is_new_unread = mount.has_not_read(now, "events/new.txt")
-        now.go_on_from(mount)
         assert is_refused && unread == [true, false, false, false, false] && !is_new_unread
-        assert now.times_read("events/seen.txt") == 1 && now.rests_on("common/units/horse.txt") && now.rests_on("common/units/foot.txt")
     }
 }
 

@@ -6,39 +6,6 @@ namespace app.turn
 priv const SETTLE_NS: u64 = 60_000_000
 priv const RETRY_NS: u64 = 3_000_000_000
 
-/// A new interface on the same map. Swap only after all readers of the
-/// old files have left their round, including the readers of popup art.
-linear struct InterfaceEdit {
-    mount: content.layers.Mount
-    files: map.world.InterfaceRevision
-    ask: map.world.LoadAsk
-    key: StillKey
-}
-fn InterfaceEdit.close(move edit: InterfaceEdit) {
-    let InterfaceEdit { mount, .. } = move edit
-    let _ = mount.close()
-}
-fn StillBase.install(mut base: StillBase, move edit: InterfaceEdit, mut parts: map.world.Parts, card: Option<view wgpu.Card>) needs { wgpu.Gpu } {
-    let InterfaceEdit { mount, files, ask, key } = move edit
-    mount.go_on_from(base.basis.mount)
-    let _ = std.mem.replace(mut base.basis.mount, move mount).close()
-    let map.world.InterfaceRevision { files: next, texts, textures, rebuild_sprites } = move files
-    if move texts is .Some(now) { base.basis.texts = move now }
-    let rebuild = rebuild_sprites
-    if !rebuild && !textures.is_empty() {
-        rebuild = !(card is .Some(hand) && !parts.sprites.is_empty() && parts.sprites[0].art.repaint(hand, textures))
-    }
-    if move next is .Some(interface) {
-        let abilities = map.counters.land.uses_abilities(base.basis.interface) != map.counters.land.uses_abilities(interface)
-        base.basis.interface = move interface
-        parts.forget_interface(rebuild, abilities)
-    } else if rebuild {
-        parts.forget_interface(true, false)
-    }
-    base.ask = ask
-    base.key = key
-}
-
 /// The running map when its files have changed, with the parts that it lacks, the flags that it shows, how its live map is opened and which windows stand open in it. `is_seen`: it is on the screen.
 struct RevisionAsk { ask: StillAsk, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow>, is_seen: bool }
 
