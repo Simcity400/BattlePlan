@@ -2141,3 +2141,10 @@ test "a detail window that still loads counts as lacking in marks, app wait and 
         making.close_drain { move left => left.discard() }
     }
 }
+
+priv fn shown(hour: i32, is_stale: bool) -> Option<map.input.MapShown> { .Some(map.input.MapShown { branch: 7, hour, is_stale }) }
+test "behind a jump the memories change places once the hour at the hand is on the screen, and not while the one before is" {
+    assert is_at(shown(200, false), 7, 200)
+    // With a window the map stays at the hour before until the sought one has come.
+    assert !is_at(shown(100, false), 7, 200) && !is_at(shown(200, true), 7, 200) && !is_at(shown(200, false), 8, 200) && !is_at(.None, 7, 200)
+}
