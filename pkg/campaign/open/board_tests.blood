@@ -309,6 +309,38 @@ test "a widget counts how often its questions had to be worked out, and a turn w
     }
 }
 
+test "a page that shows no row of its log is looked for once beside the frames, and says how many there are" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        for run in mut opened.recording.runs { run.directory.finished = true }
+        let log: facts.all.Dataset = .EventChoices
+        opened.want([log], [])
+        make_all(mut opened)?
+        let totals: Vec<u64> = []
+        for limit in [std.u32.MAX, 0] {
+            let (board, searcher, now) = (Board.nothing(), Searcher.nothing(), PageHour { hour: 5_000 })
+            board.search_beside()
+            let asked = searching_for(log, "")
+            asked.questions.pages[0].ask.limit = limit
+            board.ask([asked])
+            assert opened.turn(0, now, mut board) == .Answered && board.waiting() == [7u64]
+            if move board.search_job(opened, true) is .Some(job) {
+                let found = searcher.search(opened.recording, move job, record.write.Stop.new(), { => true })?
+                assert !found.is_ahead() && board.take_search(opened, move found)
+            } else { assert false }
+            assert opened.turn(0, now, mut board) == .Answered && board.waiting().is_empty() && board.given.searches.due.is_empty()
+            assert limit > 0 || board.given.pages[0].page.rows.is_empty()
+            totals.push(board.given.pages[0].page.total)
+        }
+        assert totals[0] == totals[1]
+    }
+}
+
 test "a search is looked for beside the frames, and the widget keeps its picture until it is there" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {

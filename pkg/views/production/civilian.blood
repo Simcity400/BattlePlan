@@ -21,7 +21,7 @@ fn ask_civilian(options: views.shared.Options, on: views.shared.Known, mut asks:
     let _ = asks.rows_of_country(.ConstructionSpending, options, on)
     let slots: Vec<u32> = if own_rows(options, on) is .Of(own) { own } else { [] }
     let projects = projects_of(if slots.len() == 1 { .Some(slots[0]) } else { .None })
-    if options.drill.kept.opened.is_empty() { projects.limit = 0 }
+    if options.drill.kept.opened.is_empty() { projects.limit = 0; projects.is_unnamed = true }
     let _ = asks.page(.ConstructionLog, projects)
 }
 fn civilian_spending(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, mut work: views.shared.Work) -> widget.breakdown.Breakdown needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {

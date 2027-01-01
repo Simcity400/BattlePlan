@@ -10,13 +10,13 @@ namespace facts.all
 /// The names of all rows of a log that were asked for.
 struct LogIndex { dataset: Dataset, book: facts.kit.NameBook }
 
-/// A page to be looked for beside the frames: at an hour of a line, by the line's id. `way`: that of the answers when it was asked (`Searches.way`).
+/// A page to be looked for beside the frames: at an hour of a line, by the line's id. `way`: that of the answers when it was asked (`Searches.way`). `names_only`: it only names rows (`SearchDue.ahead`), and nobody waits for a page of it. A page that shows no row is one like any other: whoever asks for it wants to know whether there are some.
 @derive(Eq)
-pub struct SearchDue { pub question: PageQuestion, pub hour: i32, pub line: u64, pub from: u64 = 0, pub way: u64 = 0 }
+pub struct SearchDue { pub question: PageQuestion, pub hour: i32, pub line: u64, pub from: u64 = 0, pub way: u64 = 0, priv names_only: bool = false }
 /// A search that names rows and shows none: so the index is there when somebody begins to type. A long log takes seconds, and pages that somebody waits for come
 /// between, so it stops when somebody waits for something else and goes on behind place `from` later (`SearchedPage.goes_on`).
-pub fn SearchDue.ahead(dataset: Dataset, hour: i32, line: u64, from: u64) -> SearchDue { SearchDue { question: PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 0, sift: facts.kit.Sift { search: " " }, moments: if dataset is .FeedMoments { .Some(0) } else { .None } } }, hour, line, from } }
-pub fn SearchDue.is_ahead(due: SearchDue) -> bool { due.question.ask.limit == 0 }
+pub fn SearchDue.ahead(dataset: Dataset, hour: i32, line: u64, from: u64) -> SearchDue { SearchDue { question: PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 0, sift: facts.kit.Sift { search: " " }, moments: if dataset is .FeedMoments { .Some(0) } else { .None } } }, hour, line, from, names_only: true } }
+pub fn SearchDue.is_ahead(due: SearchDue) -> bool { due.names_only }
 /// The page that was found, with the names of its rows. `next`: of names that are made ahead, the place at which they go on, if some are left. `is_part`: texts of rows that nobody sees yet still wait, and the same page with all of them follows. `is_told`: none of its names waited for the world of an hour.
 pub struct SearchedPage { due: SearchDue, page: facts.kit.Page, book: facts.kit.NameBook, moments: Option<facts.politics.FeedMoments> = .None, next: Option<u64> = .None, is_whole: bool = false, is_part: bool = false, is_told: bool = false }
 
