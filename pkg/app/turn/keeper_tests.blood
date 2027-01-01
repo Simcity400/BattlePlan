@@ -425,6 +425,8 @@ test "a keeper who gives way to a map tells what the comparison beside him has f
             let (store, artwork) = (shade.Store.open(.None), shade.Artwork.open(Option<wgpu.Card>.None))
             let shared_telling = campaign.content.Telling.new()
             let given = LaneGiven { since: Since {}, ask, on: hand.recording, files, telling: shared_telling, lists, orders, stops, shades: Shades { store, artwork }, host, inbox }
+            // As while a campaign plays faster than the computer can show it: the map is never whole, and nobody waits for that.
+            inbox.order.puts_map_first(true)
             keep_behind_map(given, records[0], works)
             findings(inbox, mut found)
             shared_telling.close()
