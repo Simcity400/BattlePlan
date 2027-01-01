@@ -307,7 +307,10 @@ priv fn plan_near(on: record.file.Recording, kept: Kept, wish: Wish, at: record.
             sources.push(.Undeclared)
             continue
         }
-        if kept.in_state(on, at, record.file.Column { table: wish.table, field }) is .Some(place) {
+        // Whoever still has its cells from before goes on with these, and nobody copies any.
+        let hint = next
+        let is_brought = !stands.is_empty() && stands[0].was_brought(record.file.Column { table: wish.table, field }, mut hint)
+        if !is_brought && kept.in_state(on, at, record.file.Column { table: wish.table, field }) is .Some(place) {
             sources.push(.State(place))
             continue
         }
@@ -420,7 +423,7 @@ priv fn read_needs(on: record.file.Recording, kept: Kept, wishes: [Wish], plans:
             // What can't be told so is read whole, which says why.
             if places[number] == UNTOLD { continue }
             let at = asks[number].need
-            let made = try rows_asked(plans[needs_of[at].plan], stands[0].plane_of(places[number]))
+            let made: Result<record.file.Plane, record.file.Refused> = if plans[needs_of[at].plan].listed is .Some(rows) { try picked_rows(stands[0].plane_of(places[number]), rows, 0) } else { .Ok(stands[0].give_plane(places[number])) }
             is_told[at] = made.is_ok()
             out[at] = move made
         }
@@ -478,10 +481,6 @@ priv fn Plan.field_of(planned: Plan, wish: Wish, source: u64) -> record.file.Fie
     if source == 0 { return .Alive }
     if !planned.marks_reads { return wish.fields[source - 1] }
     if source == 1 { .Read } else { wish.fields[source - 2] }
-}
-/// Of a plane with all rows those that the plan asks for.
-priv fn rows_asked(planned: Plan, whole: record.file.Plane) -> record.file.Plane fails { record.file.Refused } {
-    if planned.listed is .Some(rows) { picked_rows(whole, rows, 0)? } else { whole.clone() }
 }
 
 /// The needs that nobody has told yet by the section that they begin in, by their places in the list, those with the most to do first.

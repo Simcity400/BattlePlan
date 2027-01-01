@@ -1,0 +1,89 @@
+/// What changes in an era, by the hour, for whoever goes on through it: an hour later costs what has changed since, however much came before it.
+namespace record.held
+
+/// Each hour in which something changes, ascending, and where its changes begin (`RowSteps.from`): in the era's own moves, or, for one that is held row by row, in `steps`, which has for each the rows that lie between it and the one before, and its new
+/// code. An open era is gone through once for it.
+pub fn Era.by_hour(era: Era) -> RowSteps {
+    if era.is_by_row() { return era.rows_by_hour() }
+    let made = RowSteps { from: [], steps: [], hours: [] }
+    let none: Vec<u32> = []
+    for at in 0..era.blocks.len() {
+        let (word, end) = (era.blocks[at].from.to_u64(), if at + 1 < era.blocks.len() { era.blocks[at + 1].from.to_u64() } else { era.moves.len() })
+        while word < end {
+            made.hours.push(era.blocks[at].first + era.moves[word].to_i32())
+            made.from.push(word.to_u32())
+            word = era.group_rows(word, false, mut none)
+        }
+    }
+    made.from.push(era.moves.len().to_u32())
+    made
+}
+priv fn Era.rows_by_hour(era: Era) -> RowSteps {
+    let bytes = era.by_row.steps.view_of()
+    // The hour and the row in one number, and the code.
+    let all: Vec<(u64, u32)> = []
+    for row in 0..era.rows.to_u64() {
+        let (at, end) = (era.by_row.from[row].to_u64(), era.by_row.from[row + 1].to_u64())
+        let _begin = varint_at(bytes, mut at)
+        let now: u64 = 0
+        while at < end {
+            now += varint_at(bytes, mut at).to_u64()
+            all.push((now << 32 | row, varint_at(bytes, mut at)))
+        }
+    }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let made = RowSteps { from: [], steps: [], hours: [] }
+    let next: u32 = 0
+    for (place, code) in all {
+        let (hour, row) = (era.first + (place >> 32).to_i32(), (place & 0xffff_ffff).to_u32())
+        if made.hours.is_empty() || made.hours[made.hours.len() - 1] != hour {
+            made.hours.push(hour)
+            made.from.push(made.steps.len().to_u32())
+            next = 0
+        }
+        push_varint(mut made.steps, row - next)
+        push_varint(mut made.steps, code)
+        next = row
+    }
+    made.from.push(made.steps.len().to_u32())
+    made
+}
+pub fn RowSteps.memory(own: RowSteps) -> u64 { 4 * (own.hours.len() + own.from.len()) + own.steps.len() }
+
+/// Takes a plane with a cell for each row to an hour that the era holds: one that is right at an earlier hour of it by the cells that changed in between, any other, and one behind which more has changed than it has rows, as a whole.
+pub fn Era.take_on_by(era: Era, by_hour: RowSteps, hour: i32, mut plane: record.file.Plane) fails { record.file.Refused } {
+    let from = std.num.max(plane.since, era.first)
+    if from <= hour && from < plane.until && plane.len() == era.rows.to_u64() {
+        let (low, high) = (std.slice.partition_point(by_hour.hours, { one => one <= from }), std.slice.partition_point(by_hour.hours, { one => one <= hour }))
+        if (by_hour.from[high] - by_hour.from[low]).to_u64() <= era.rows.to_u64() / 2 + LEAST_STEPPED {
+            let (rows, codes): (Vec<u32>, Vec<u32>) = ([], [])
+            for group in low..high {
+                let at = by_hour.from[group].to_u64()
+                if !era.is_by_row() {
+                    let _ = era.group_cells(at, true, mut rows, mut codes)
+                    continue
+                }
+                let row: u32 = 0
+                while at < by_hour.from[group + 1].to_u64() {
+                    row += varint_at(by_hour.steps, mut at)
+                    rows.push(row)
+                    codes.push(varint_at(by_hour.steps, mut at))
+                }
+            }
+            let text: Vec<u8> = []
+            for at in 0..rows.len() {
+                let code = codes[at].to_u64()
+                let state = era.book.state(code)
+                let value: [u8] = if plane.kind == .Bytes && state == .Value { era.book.bytes(code, mut text) } else { [] }
+                plane.set(rows[at].to_u64(), state, era.book.number(code), value)?
+            }
+            plane.since = if high == 0 { era.first } else { by_hour.hours[high - 1] }
+            plane.until = if high == by_hour.hours.len() { era.last.saturating_add(1) } else { by_hour.hours[high] }
+            return
+        }
+    }
+    let every: Vec<u16> = []
+    plane = era.plane(plane.kind, hour, .None, mut every)?
+}
+/// So many words of changes, or bytes, are gone through however few rows there are.
+priv const LEAST_STEPPED: u64 = 64

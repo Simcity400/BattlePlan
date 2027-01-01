@@ -116,6 +116,8 @@ struct ColumnHour {
     run_codes: Vec<u16>
     picked: Option<u64>
     plane: record.file.Plane
+    /// Of which run in which state of the file the plane has all rows, as they are in the hours that it names: then the next hour there needs only what has changed since (`record.hour.Walk.bring`). None for any other.
+    plane_of: Option<(u32, record.file.RevisionPlace)> = .None
     /// No cell of it changed after this hour and up to the shown one.
     since: i32
 }
@@ -432,6 +434,24 @@ pub fn HourColumns.begin(mut columns: HourColumns, moment: Moment) {
     columns.shown = .At(moment)
     columns.forget()
 }
+/// The same where the next hour comes from the file: what this room has read for its last one and what stands at the new one as well stays read.
+fn HourColumns.begin_on(mut columns: HourColumns, moment: Moment, history: History, chosen: Chosen) {
+    let .At(before) = columns.shown else { return columns.begin(moment) }
+    if before == moment { return }
+    let is_same = before.at.run == moment.at.run && columns.is_of(history) && history.chapter_at(before.at) == history.chapter_at(moment.at)
+    let (tables, own): (Vec<u64>, Vec<u64>) = ([], [])
+    if is_same {
+        for table in chosen.tables {
+            if !columns.table_stands(table, moment.at.hour) { continue }
+            tables.push(table)
+            let from = columns.tables[table].from
+            for at in from..columns.tables[table].to { if (at < from + 2 || chosen.has[at]) && columns.columns[at].stands(moment.at.hour) { own.push(at) } }
+        }
+    }
+    columns.begin(moment)
+    for table in tables { columns.tables[table].is_read = true }
+    for at in own { columns.columns[at].is_read = true }
+}
 /// Whether the table says the same of its rows at that hour of the run, which it has been read for at another one.
 priv fn HourColumns.table_stands(columns: HourColumns, at: u64, hour: i32) -> bool {
     let table: view TableHour = columns.tables[at]
@@ -447,9 +467,11 @@ priv fn ColumnHour.stands(column: ColumnHour, hour: i32) -> bool {
     }
 }
 /// Takes over of the hour beside it, which came from the file, what stands at the begun one as well, so that nobody reads it twice. Only within one chapter of one history: in another one the rows have other numbers.
-fn HourColumns.take_standing(mut out: HourColumns, other: HourColumns, history: History, chosen: Chosen) {
+/// Nor what this room has the cells of from an earlier hour, where the epoch lies open: they are taken on by what has changed, which is less than a copy.
+fn HourColumns.take_standing(mut out: HourColumns, other: HourColumns, on: record.file.Recording, history: History, chosen: Chosen) {
     let (.At(moment), .At(beside)) = (out.shown, other.shown) else { return }
     if beside.at.run != moment.at.run || !out.is_of(history) || history.chapter_at(beside.at) != history.chapter_at(moment.at) || other.made_for != out.made_for || other.tables.len() != out.tables.len() || other.columns.len() != out.columns.len() { return }
+    let (here, next): ((u32, record.file.RevisionPlace), u64) = ((moment.at.run, on.container.revision()), 0)
     for table in chosen.tables {
         if !other.table_stands(table, moment.at.hour) { continue }
         if !out.tables[table].is_read {
@@ -472,7 +494,12 @@ fn HourColumns.take_standing(mut out: HourColumns, other: HourColumns, history: 
         let from = out.tables[table].from
         for at in from..out.tables[table].to {
             if out.columns[at].is_read || (at >= from + 2 && !chosen.has[at]) || !other.columns[at].stands(moment.at.hour) { continue }
-            if other.columns[at].form is .Undeclared { out.columns[at].take(.None) } else { out.columns[at].take(.Some(other.columns[at].plane.clone())) }
+            if out.columns[at].plane_of == .Some(here) && out.lately is .Some(own) && own.walk.open_at(out.columns[at].column, moment.at.hour, mut next) is .Some(_) { continue }
+            let plane_of = other.columns[at].plane_of
+            if other.columns[at].form is .Undeclared { out.columns[at].take(.None) } else {
+                out.columns[at].take(.Some(other.columns[at].plane.clone()))
+                out.columns[at].plane_of = plane_of
+            }
         }
     }
 }

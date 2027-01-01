@@ -137,12 +137,13 @@ test "the last change and the next one are told" {
 /// Takes one plane through these hours, one after the other, and holds it against each hour read as a whole: its cells, and that nothing changes for as long as it says.
 priv fn check_way(era: Era, kind: record.file.ColumnKind, hours: [i32]) needs { std.test.Asserts } {
     let (codes, room): (Vec<u16>, StepRoom) = ([], StepRoom {})
-    let plane = record.file.Plane.with_capacity(kind, 0)
+    let (plane, by_hour, steps) = (record.file.Plane.with_capacity(kind, 0), record.file.Plane.with_capacity(kind, 0), era.by_hour())
     for hour in hours {
-        assert (try era.take_on(hour, mut plane, mut room)) is .Ok(_)
+        assert (try era.take_on(hour, mut plane, mut room)) is .Ok(_) && (try era.take_on_by(steps, hour, mut by_hour)) is .Ok(_)
         let .Ok(whole) = (try era.plane(kind, hour, .None, mut codes)) else { assert false; return }
         assert plane.len() == whole.len() && (plane.since, plane.until) == (whole.since, whole.until)
-        for row in 0..whole.len() { assert plane.same_cell(row, whole, row) }
+        assert by_hour.len() == whole.len() && (by_hour.since, by_hour.until) == (whole.since, whole.until)
+        for row in 0..whole.len() { assert plane.same_cell(row, whole, row) && by_hour.same_cell(row, whole, row) }
     }
 }
 test "a plane goes from any hour of an era to any other" {
