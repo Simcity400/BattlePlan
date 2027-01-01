@@ -2,6 +2,7 @@
 ///
 ///     hour_steps RECORDING compare [RUN [PART]]     forwards, backwards and far, by two makers side by side: every cell against the file
 ///     hour_steps RECORDING by-state [RUN [PART]]    the same where the one state of each maker goes on from hour to hour, and the two change places now and then
+///     hour_steps RECORDING moves HOUR COUNT STEP      for each layer of the map from afar and near, and each column that it names: LAYER HEIGHT TABLE FIELD ROWS STEPS CHANGED, in how many of COUNT steps any row of it is another, and how many rows in all
 ///     hour_steps RECORDING sizes                     every stretch of every column of states: TABLE FIELD OFFSET STORED RAW CHANGES ROWS, and 1 at the end where the map asks for the column; several may lie in one section
 ///     hour_steps RECORDING epochs                   by session and hour how many of the map's columns begin another epoch there, and what those weigh (`PIECE` in map/view/next_hour: 400,000 are some 80 million cycles)
 ///     hour_steps RECORDING walk HOUR COUNT STEP     the same hours by one maker that keeps its epochs open and steps through them
@@ -25,7 +26,7 @@ priv fn read(args: Vec<str>) -> bool needs { record.file.Reading, std.tasks.Task
     match move (try record.file.Recording.open_runs(args[0], .Today, mut unpacker)) {
         .Err(_) => false
         .Ok(on) => {
-            let is_right = if args[1] == "epochs" { epochs(on) } else if args[1] == "sizes" { sizes(on) } else if args[1] == "time" { time(on, numbers_of(args)) } else if args[1] == "play" { play(on, numbers_of(args)) } else if args[1] == "walk" { walk(on, numbers_of(args)) } else { compare(on, numbers_of(args), args[1] == "by-state") }
+            let is_right = if args[1] == "epochs" { epochs(on) } else if args[1] == "moves" { moves(on, numbers_of(args)) } else if args[1] == "sizes" { sizes(on) } else if args[1] == "time" { time(on, numbers_of(args)) } else if args[1] == "play" { play(on, numbers_of(args)) } else if args[1] == "walk" { walk(on, numbers_of(args)) } else { compare(on, numbers_of(args), args[1] == "by-state") }
             on.close()
             is_right
         }
@@ -89,6 +90,65 @@ priv fn sizes(on: record.file.Recording) -> bool needs { record.file.Reading, st
                         if number == 0 { rows = place.entry.keys }
                         std.sys.Stdio.eprintln("$name $field ${extent.offset} ${extent.stored} ${extent.raw} $changes $rows $is_asked")
                     }
+                }
+            }
+        }
+    }
+    true
+}
+priv fn moves(on: record.file.Recording, given: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+    let (from, count, step) = (given[0].to_i64().to_i32(), given[1], given[2].to_i64().to_i32())
+    let found = on.runs.find_index({ own => own.directory.first <= from && from <= own.directory.through })
+    let Option.Some(at) = found else { return false }
+    let run = on.runs[at].directory.run
+    for height in [1200i32, 150] {
+        let options = options()
+        let set = map.layers.run.LayerSet.of(options, map.layers.run.Heights { height: height.to_f32(), target: .None }, LIMITS)
+        let columns: Vec<record.file.Column> = []
+        for wanted in set.reads {
+            for table in wanted.tables {
+                let own: Vec<record.file.Column> = [record.file.Column { table: table.table, field: .Alive }]
+                for field in table.fields { own.push(record.file.Column { table: table.table, field }) }
+                for column in own { if columns.find_index({ one => one == column }) is .None { columns.push(column) } }
+            }
+        }
+        let world = record.world.World.of(run, columns, [])
+        world.go_to(on, from)
+        let (steps, rows): (Vec<u64>, Vec<u64>) = (Vec.filled(columns.len(), 0), Vec.filled(columns.len(), 0))
+        let hour = from
+        for _ in 0..count {
+            let before = world.step()
+            hour += step
+            world.go_to(on, hour)
+            for place in 0..columns.len() {
+                let others: Vec<u32> = []
+                let Option.Some(held) = world.place_of(columns[place]) else { continue }
+                if !world.differs_since(held, before, mut others) || others.is_empty() { continue }
+                steps[place] += 1
+                rows[place] += others.len()
+            }
+        }
+        for number in 0..set.layers.len() {
+            let name = set.layers[number].name()
+            for table in set.reads[number].tables {
+                let table_name = match table.table {
+                    .Recorded(id) => if record.tables.Table.of(id) is .Some(known) { known.name() } else { "$id" }
+                    .Form(id) => "form$id"
+                    .Carry(id) => "carry$id"
+                }
+                let own: Vec<record.file.Column> = [record.file.Column { table: table.table, field: .Alive }]
+                for field in table.fields { own.push(record.file.Column { table: table.table, field }) }
+                for column in own {
+                    let Option.Some(place) = columns.find_index({ one => one == column }) else { continue }
+                    if steps[place] == 0 { continue }
+                    let field_name = match column.field {
+                        .Alive => "alive"
+                        .Read => "read"
+                        .Slot => "slot"
+                        .Value(of) => "$of"
+                    }
+                    let held: u64 = if world.place_of(column) is .Some(where) { world.rows(where) } else { 0 }
+                    std.sys.Stdio.eprintln("M|$name|$height|$table_name|$field_name|$held|${steps[place]}|${rows[place]}")
                 }
             }
         }
