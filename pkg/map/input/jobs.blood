@@ -455,7 +455,7 @@ priv fn JobWhat.is_counter(what: JobWhat) -> bool {
     match what {
         .Click { ask, .. } => ask.what is .Counter(_)
         .Card { ask, .. } => match ask {
-            .Of(own) => own is .Land(_) && own.has_own_rows()
+            .Of(own) => (own is .Land(_) | .Force(_) | .Port(_)) && own.has_own_rows()
             .Division { .. } => true
             _ => false
         }
