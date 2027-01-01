@@ -289,6 +289,8 @@ pub enum Shape<S> {
     SkipIfOpen
     Body(S)
     DiscardBody(S)
+    /// As what it names, and nothing of it is built.
+    Unkept(Unkept<S>)
     Trigger
     MtthModifier
     Effect
@@ -317,6 +319,10 @@ pub enum Shape<S> {
     TechnologyEquipment
     Unsettled(str)
 }
+
+/// What may be read for its course alone.
+pub enum Unkept<S> { Object(S), Trigger, EffectIn(u32) }
+priv fn Unkept.shape<S>(move own: Unkept<S>) -> Shape<S> { match move own { .Object(s) => .Object(s), .Trigger => .Trigger, .EffectIn(bits) => .EffectIn(bits) } }
 
 /// The shapes that a report may go with.
 @derive(Eq)
@@ -353,6 +359,7 @@ pub fn Shape.map<S, T>(move shape: Shape<S>, node: (S) -> T) -> Shape<T> {
         .SkipIfOpen => .SkipIfOpen
         .Body(s) => .Body(node(s))
         .DiscardBody(s) => .DiscardBody(node(s))
+        .Unkept(own) => .Unkept(match move own { .Object(s) => .Object(node(s)), .Trigger => .Trigger, .EffectIn(bits) => .EffectIn(bits) })
         .Trigger => .Trigger
         .MtthModifier => .MtthModifier
         .Effect => .Effect
@@ -1016,6 +1023,13 @@ priv fn Reader.apply<S: std.Copy>(mut reader: Reader, given: Given, move shape: 
             let before = reader.discard_items
             reader.discard_items = true
             let _ = reader.object(given, node, dispatch)
+            reader.discard_items = before
+            .Block([])
+        }
+        .Unkept(own) => {
+            let before = reader.discard_items
+            reader.discard_items = true
+            let _ = reader.apply(given, own.shape(), key, value, dispatch)
             reader.discard_items = before
             .Block([])
         }

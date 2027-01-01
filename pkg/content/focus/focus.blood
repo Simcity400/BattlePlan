@@ -104,7 +104,7 @@ priv fn button_sprites(icon_present: bool, token: str, tag: Option<str>) -> Vec<
 }
 
 /// What the app needs of a focus while nobody evaluates triggers.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct StaticFocus {
     /// Where it is not the focus's own name.
     priv localisation: Option<str>
@@ -112,7 +112,7 @@ pub struct StaticFocus {
     pub icon_present: bool
     pub icon: StaticIcon
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum StaticIcon {
     Chosen(Option<str>)
     TriggerDependent(content.script.scripted_keys.ScriptedKey)
@@ -121,7 +121,7 @@ pub enum StaticIcon {
 pub fn StaticFocus.localisation(focus: StaticFocus, id: str) -> view str from { focus, id } { if focus.localisation is .Some(own) { own } else { id } }
 pub fn StaticFocus.button_sprite_overrides(focus: StaticFocus, token: str, tag: Option<str>) -> Vec<str> { button_sprites(focus.icon_present, token, tag) }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct StaticFocuses { priv entries: std.BTreeMap<str, StaticFocus>, priv coverage: content.parser.Coverage }
 pub fn StaticFocuses.get(focuses: StaticFocuses, id: str) -> Option<view StaticFocus> from { focuses } fails { content.parser.Gap } {
     if focuses.coverage.unknown(id) is .Some(gap) { fail gap.to_owned() }
@@ -245,13 +245,28 @@ priv fn focus_shape(field: content.script.native.Field, word: str, joint: bool) 
     }
 }
 
+/// The same for whoever wants the names, the picture and the cost of a focus: all else is read, for it says where the next field begins, and not built.
+priv fn without_bodies(move shape: content.script.native.Shape<Node>) -> content.script.native.Shape<Node> {
+    match move shape {
+        .Object(node) => if node is .Tree | .Palette | .Focus | .Joint | .Continuous | .Inlay { .Object(node) } else { .Unkept(.Object(node)) }
+        .Trigger => .Unkept(.Trigger)
+        .EffectIn(bits) => .Unkept(.EffectIn(bits))
+        other => other
+    }
+}
+
 /// The focuses of one file, and what the game reads otherwise than it was written.
-pub fn parse(words: content.script.Vocabulary, input: [u8], database: Database, names: content.script.key_names.KeyNames) -> (std.BTreeMap<str, FocusDefinition>, Vec<content.parser.Diagnostic>) fails { Unread } {
+pub fn parse(words: content.script.Vocabulary, input: [u8], database: Database, names: content.script.key_names.KeyNames) -> (std.BTreeMap<str, FocusDefinition>, Vec<content.parser.Diagnostic>) fails { Unread } { parse_for(words, input, database, names, false)? }
+/// `is_static`: for `to_static_lookup`.
+fn parse_for(words: content.script.Vocabulary, input: [u8], database: Database, names: content.script.key_names.KeyNames, is_static: bool) -> (std.BTreeMap<str, FocusDefinition>, Vec<content.parser.Diagnostic>) fails { Unread } {
     let undecided: Vec<content.script.modifiers.Undecided> = []
     let refused: Vec<str> = []
     let national = database == .National
     let top: Node = if national { .NationalFile } else { .ContinuousFile }
-    let document = content.script.native.read(words, input, if national { .SkipMark } else { .KeepMark }, .Persistent(top), .Some(names), { node, field => shape(node, field, mut undecided, mut refused) })
+    let document = content.script.native.read(words, input, if national { .SkipMark } else { .KeepMark }, .Persistent(top), .Some(names), { node, field =>
+        let own = shape(node, field, mut undecided, mut refused)
+        if is_static { without_bodies(own) } else { own }
+    })
     if document.unsettled is .Some(cause) { fail Unread { kind: cause.kind, why: "focus: ${cause.text()}" } }
     if undecided.len() > 0 { fail Unread { kind: .Unsettled, why: "focus: ${undecided[0].text()}" } }
     if refused.len() > 0 { fail Unread { kind: .Refused, why: refused[0].clone() } }
@@ -347,18 +362,22 @@ pub fn point_days(layers: content.layers.Layers) -> Option<f64> needs { content.
 priv struct FileNotes { layer: u64, path: Vec<u8>, notes: Vec<content.parser.Diagnostic> }
 
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Focuses, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
-    let (national, files) = read_store(layers, .National, names)?
-    let (continuous, more) = read_store(layers, .Continuous, names)?
+    let (national, files) = read_store(layers, .National, names, false)?
+    let (continuous, more) = read_store(layers, .Continuous, names, false)?
     for file in move more { files.push(file) }
     files.sort_by { a, b => by_layer(a.layer, a.path, b.layer, b.path) }
     (Focuses { national, continuous }, all_notes(files))
 }
 pub fn read_national(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Focuses, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
-    let (national, files) = read_store(layers, .National, names)?
+    let (national, files) = read_store(layers, .National, names, false)?
     (Focuses { national, continuous: Store.new() }, all_notes(files))
 }
+/// The same from the app's cache folder where it can be (`content.layers.Layers.kept`). `names`: those that were kept as `names`.
+pub fn kept_static(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> StaticFocuses needs { content.Reading } fails { content.Failure } {
+    layers.kept_after(match database { .National => "focuses", .Continuous => "continuous-focuses" }, "1", ["names"], { stack => try read_static(stack, database, names) })?
+}
 pub fn read_static(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> StaticFocuses needs { content.Reading } fails { content.Failure } {
-    let (store, _) = read_store(layers, database, names)?
+    let (store, _) = read_store(layers, database, names, true)?
     let focuses = if database == .National { Focuses { national: store, continuous: Store.new() } } else { Focuses { national: Store.new(), continuous: store } }
     focuses.to_static_lookup(database)
 }
@@ -382,11 +401,11 @@ priv fn database_paths(layers: content.layers.Layers, database: Database) -> Vec
     paths.sort_by { a, b => by_layer(a.0, a.1, b.0, b.1) }
     paths
 }
-priv fn read_store(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames) -> (Store, Vec<FileNotes>) needs { content.Reading } fails { content.Failure } {
+priv fn read_store(layers: content.layers.Layers, database: Database, names: content.script.key_names.KeyNames, is_static: bool) -> (Store, Vec<FileNotes>) needs { content.Reading } fails { content.Failure } {
     let store = Store.new()
     let files: Vec<FileNotes> = []
     let paths = database_paths(layers, database)?
-    let read = std.tasks.par_map(paths) { path => try read_file(layers, path.1, database, names) }
+    let read = std.tasks.par_map(paths) { path => try read_file(layers, path.1, database, names, is_static) }
     let at: u64 = 0
     for file in move read {
         let (layer, path) = paths[at].clone()
@@ -416,7 +435,7 @@ priv fn read_store(layers: content.layers.Layers, database: Database, names: con
     (store, files)
 }
 /// A file that can't be read ends everything; one that is wrong leaves a gap.
-priv fn read_file(layers: content.layers.Layers, path: [u8], database: Database, names: content.script.key_names.KeyNames) -> Result<(std.BTreeMap<str, FocusDefinition>, Vec<content.parser.Diagnostic>), Unread> needs { content.Reading } fails { content.Failure } {
+priv fn read_file(layers: content.layers.Layers, path: [u8], database: Database, names: content.script.key_names.KeyNames, is_static: bool) -> Result<(std.BTreeMap<str, FocusDefinition>, Vec<content.parser.Diagnostic>), Unread> needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read(path)?
-    try parse(layers.words(), bytes, database, names)
+    try parse_for(layers.words(), bytes, database, names, is_static)
 }

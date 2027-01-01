@@ -1,9 +1,9 @@
 /// A text key that depends on conditions.
 namespace content.script.scripted_keys
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ScriptedKey { pub cases: Vec<Case> }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Case {
     pub key: str
     /// Nothing: always.
