@@ -78,9 +78,31 @@ test "battles keep both sides in the game's order, and only one that differs is 
         combats.ships = [member(0, 7)]
         combats.naval_went.participants = .Rows(1)
         let second = tell_combats(mut combats, 2)
+        let row = battle.clone()
         battle.attacker_classes = [0, 14]
-        assert second.land == .Changed { on: 1, rows: [battle], gone: [], kept: [] } && second.naval == .Same { on: 1 }
+        assert second.land is .ChangedCells { on: 1, cells, gone } && cells.len() == 1 && gone.is_empty() && second.naval == .Same { on: 1 }
+        if second.land is .ChangedCells { cells, .. } {
+            let one = record.rows.Cells.new()
+            cells.put_cells(0, mut one)
+            assert cells.keys()[0] == record.rows.Row.key(row)
+            record.rows.Row.take_cells(mut row, MEMBERS, one)?
+            assert row == battle
+        }
         assert second.participants == .Changed { on: 1, rows: [], gone: [record.rows.Row.key(participant(1, 7))], kept: [] }
+        combats.battles[0].duration = 13
+        combats.battles[0].day = 2
+        let third = tell_combats(mut combats, 3)
+        assert third.land is .ChangedCells { on: 2, cells, gone } && cells.len() == 1 && gone.is_empty()
+        if third.land is .ChangedCells { cells, .. } {
+            let one = record.rows.Cells.new()
+            cells.put_cells(0, mut one)
+            assert [i for i in 0..one.len() if one.states[i] != .Absent] == [1, 2]
+            record.rows.Row.take_cells(mut row, 1u64 << 1 | 1u64 << 2, one)?
+            battle.duration = 13
+            battle.day = 2
+            assert row == battle
+        }
+        assert tell_combats(mut combats, 4).land == .Same { on: 3 }
     }
 }
 

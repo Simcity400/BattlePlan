@@ -14,9 +14,10 @@ pub struct CombatTables {
     pub participants: collector.projection.Told<record.tables.domains.naval.NavalCombatParticipantRow>
 }
 
-/// What the row of a battle is made from besides its members, who are its record.
-@derive(Copy, Eq)
-priv struct BattleNote { province: u32, duration: i32, day: i32 }
+/// The columns of LandCombatRow. The two clocks run while the province and both sides stand.
+priv const CLOCKS: [u64; 2] = [1, 2]
+priv const PROVINCE: u64 = 1 << 0
+priv const MEMBERS: u64 = 0b1111 << 3
 
 /// The battles on land and at sea and who fights in them. What a battle is made of in detail is in `collector.workers.battles` (land) and with K12 (sea).
 pub struct Combats {
@@ -31,7 +32,8 @@ pub struct Combats {
     priv naval: Vec<engine.ship.NavalCombatRow>
     priv ships: Vec<engine.ship.NavalCombatantRow>
     priv naval_went: engine.ship.NavalCombatCapture
-    priv held: collector.projection.Held<BattleNote>
+    /// The province is the note, both lists of handles and classes are its record.
+    priv held: collector.projection.Held<u32>
     priv kept_naval: collector.projection.Rows<record.tables.domains.naval.NavalCombatRow>
     priv kept_ships: collector.projection.Rows<record.tables.domains.naval.NavalCombatParticipantRow>
 }
@@ -127,19 +129,24 @@ priv fn put_handles(mut record: collector.projection.Record, handles: [u64]) {
     for handle in handles { record.number(handle) }
 }
 
-/// The tables of the hour that was read last. Once for each `read`. The members of a battle are a record of its note, so a battle as it was costs a comparison.
+/// The tables of the hour that was read last. Once for each `read`. A battle whose clocks alone have moved costs a comparison and the cells that moved.
 pub fn Combats.tell(mut combats: Combats, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> CombatTables needs { collector.core.Afterwards } {
     let hour = combats.hour
     let (battles, members, classes) = (std.mem.take(mut combats.battles), std.mem.take(mut combats.members), std.mem.take(mut combats.classes))
     let land = times.timed(LAND) { mut _inner =>
         let went: engine.memory.Outcome = if are_single(battles, members) { combats.battles_went.clone() } else { .Unavailable(TWICE) }
-        combats.held.tell_noted(stretch.at(LAND, hour), went, battles, { battle, mut record =>
+        combats.held.tell_running(stretch.at(LAND, hour), went, battles, CLOCKS, { battle, mut running =>
+            running.number(battle.duration.to_i64())
+            running.number(battle.day.to_i64())
+        }, { battle, mut record =>
             put_handles(mut record, attackers_of(battle, members))
             put_handles(mut record, defenders_of(battle, members))
             record.ids(attackers_of(battle, classes))
             record.ids(defenders_of(battle, classes))
-            (uint.U128.from_u64(battle.id), .Some(BattleNote { province: battle.province, duration: battle.duration, day: battle.day }))
-        }, { battle => record.tables.domains.land.LandCombatRow {
+            (uint.U128.from_u64(battle.id), battle.province)
+        }, { before, now, same_members =>
+            (if before == now { PROVINCE } else { 0 }) | (if same_members { MEMBERS } else { 0 })
+        }, { battle, _province, _kept => record.tables.domains.land.LandCombatRow {
             id: battle.id, province: battle.province, duration: battle.duration, day: battle.day
             attackers: attackers_of(battle, members).to_vec(), defenders: defenders_of(battle, members).to_vec()
             attacker_classes: attackers_of(battle, classes).to_vec(), defender_classes: defenders_of(battle, classes).to_vec()
