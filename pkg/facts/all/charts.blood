@@ -498,6 +498,7 @@ priv fn ChartGround.draw_tables(ground: ChartGround, source: ChartSource, hours:
         match told.by {
             .Nobody(why) => { let reason = points.why(why); points.light(.Gap(reason)) }
             .Run(run) => {
+                if drawing is .Lights(own) && own.view().put_listed(ground.on, run, told.first, told.last, mut points)? { continue }
                 let (place, entry) = (place_of_run(ground.found, run) ?? NONE, entry_at(ground.line, source.brought, told.first))
                 if place != NONE && entry != NONE {
                     facts.sweep.draw_run(ground.on, ground.kept, run, told.first, told.last, ground.found[place], ground.entries[entry], mut drawing, mut points, ground.halt)?

@@ -1,0 +1,35 @@
+/// How tables stand through hours of a run, by what the file lists: its directory and where the epochs of each column lie. No value is unpacked, so what is damaged in one is not met.
+namespace facts.sweep
+
+/// From which hour on a table stands how, from `first` to `last`, as for whoever goes through its changes. Fails where a list can't be read.
+fn listed_stands(on: record.file.Recording, run: record.file.RunDirectory, wanted: facts.kit.Wanted, first: i32, last: i32, mut unpacker: record.file.Unpacker) -> Vec<(i32, facts.kit.Stand)> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(directory) = run.table(.Recorded(wanted.table)) else { return [(first, facts.kit.stand_without(run, wanted.table))] }
+    let fields: Vec<record.file.Field> = [.Alive]
+    for field in wanted.fields { fields.push(.Value(field.column)) }
+    let (columns, marks): (Vec<Readable>, Vec<Readable>) = ([], [])
+    for field in fields { if directory.column(field) is .Some(column) { columns.push(hours_listed(on.container, column, run.first, (first, last), mut unpacker)?) } }
+    if directory.truncatable && directory.column(.Read) is .Some(column) { marks.push(hours_listed(on.container, column, run.first, (first, last), mut unpacker)?) }
+    // A column of another form than the one that is asked for tells nobody anything.
+    let told: Vec<(i32, i32)> = if facts.kit.is_strange(directory, wanted) { [] } else { stretches_of(directory, columns, marks, first, last) }
+    let looked: Vec<i32> = [first]
+    for held in directory.standings { looked.push(held.from) }
+    put_turns(told, mut looked)
+    let stands: Vec<(i32, facts.kit.Stand)> = []
+    for hour in turns_within(looked, first, last) {
+        let own = facts.kit.stand_of(directory.standing_at(hour))
+        let stand: facts.kit.Stand = if own.has_rows() && !told.any({ one => one.0 <= hour && hour <= one.1 }) { .Unavailable } else { own }
+        if stands.is_empty() || stands[stands.len() - 1].1 != stand { stands.push((hour, stand)) }
+    }
+    stands
+}
+/// The hours that the epochs of a column answer for.
+priv fn hours_listed(container: record.file.Container, column: record.file.ColumnDirectory, run_first: i32, hours: (i32, i32), mut unpacker: record.file.Unpacker) -> Readable needs { record.file.Reading } fails { record.file.Refused } {
+    let year = record.file.year_of(run_first, hours.0)
+    if container.epoch_at(column, run_first, hours.0, mut unpacker)? is .Some(place) { year = record.file.year_of(run_first, place.entry.first) }
+    let readable = Readable.nothing()
+    for own in year..=record.file.year_of(run_first, hours.1) {
+        let list = container.epochs_of_year(column, run_first, own, mut unpacker)?
+        for entry in list.entries { if entry.last >= hours.0 && entry.first <= hours.1 { readable.go_on(entry.first, entry.last) } }
+    }
+    readable
+}
