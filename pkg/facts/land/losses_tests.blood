@@ -248,6 +248,18 @@ test "a month that the game's log has forgotten goes over a save by the country,
     }
 }
 
+test "the running month of the men lost has been read since its beginning in the next recording as well" {
+    let unlogged: Map<u32, bool> = Map.new()
+    unlogged.insert(5, true)
+    let entry = MenMonth { from: march(20), running: [MonthRead { month: SPRING, from: march(1), unlogged }], start: .None }
+    let numbers = facts.kit.Numbers.nothing()
+    numbers.stood.insert(5, 11)
+    numbers.countries.insert(11, 21)
+    numbers.slots.insert(21, 6)
+    let there = entry.over_save(numbers)
+    assert there.from == march(20) && there.running[0].from == march(1) && there.running[0].unlogged.get_cloned(6) == .Some(true) && !there.running[0].unlogged.contains(5)
+}
+
 test "losses of a month that had begun before the recording say that they come from the game's log" {
     provide { facts.kit.Plain(.Ok(12)) } {
         for (begins, is_said) in [(march(1), false), (march(10), true)] {

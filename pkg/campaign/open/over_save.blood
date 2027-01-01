@@ -158,7 +158,8 @@ priv fn Campaign.told_by_save(mut own: Campaign, before: Earlier, later: record.
         // The run that it is handed to lies in the other file, so what a kind needs of it is worked out there (`Brought.over_save`).
         let brought = ground.handed_on(dataset, over, NO_RUN, parent.directory, own.entries[place].brought, mut leaving) catch { why => fail Refusing.of_making(why) }
         if !leaving.unsure.is_empty() { is_unsure = true }
-        match move brought { .Some(more) => told.push(ToldBefore { dataset, brought: move more, years: own.entries[place].years }), .None => {} }
+        let .Some(handed) = move brought else { continue }
+        match facts.all.Brought.written_out(move handed, dataset, ground.found.view_of()) { .Some(more) => told.push(ToldBefore { dataset, brought: move more, years: own.entries[place].years }), .None => {} }
     }
     // A read that failed for a moment would leave a total short, and nobody would see it.
     own.recording.container.answered(since) catch { why => fail .File(why) }

@@ -170,4 +170,61 @@ test "lazy months handed on over multiple runs agree between all countries and a
     }
 }
 
+test "months go on over a save in the next recording, by tag and only up to the save" {
+    let m0 = game.time.month_index(60_000_000)
+    let (begun, m0_last) = (game.time.month_first_hour(m0), game.time.month_last_hour(m0))
+    let (m1_last, m2_last) = (game.time.month_last_hour(m0 + 1), game.time.month_last_hour(m0 + 2))
+    let places = [FoundPlace { slot: 5, country: 11 }].to_vec()
+
+    // One IC a day. The user saved on the tenth day of the second month, or in the last hour of the first, and went on for weeks, which is another past.
+    let before = SpentMonths.nothing()
+    before.counting = [FoundCounting { hour: begun, how: FROM_ZERO, since: .Some(begun) }]
+    before.ends = [
+        FoundMonthEnd { hour: m0_last, is_last: true, same_places: false, places, unknown: 0 }
+        FoundMonthEnd { hour: m1_last, is_last: true, same_places: true, places: [], unknown: 0 }
+        FoundMonthEnd { hour: m2_last, is_last: true, same_places: true, places: [], unknown: 0 }
+    ]
+    before.repairing = [FoundRepairing { country: 11, first: begun, last: m2_last, known: true }]
+    before.repair_rates = [FoundRepairRate { country: 11, first: begun, rate: 100_000, before: 0 }]
+    let was = facts.all.Found.nothing(0); was.spent_months = .Some(before)
+    let all_before: Vec<facts.all.Found> = [move was]
+
+    let numbers = facts.kit.Numbers.nothing()
+    numbers.stood.insert(5, 11)
+    numbers.countries.insert(11, 21)
+    numbers.slots.insert(21, 6)
+    for saved in [m0_last + 240, m0_last] {
+        // Two a day in the next recording, in which Germany has another number and stands in another slot. Its first run has the number of the one before, and reads the hour of the save again.
+        let after = SpentMonths.nothing()
+        after.counting = [FoundCounting { hour: saved, how: FROM_ZERO, since: .Some(saved) }]
+        for hour in [m0_last, m1_last, m2_last] { if hour >= saved { after.ends.push(FoundMonthEnd { hour, is_last: true, same_places: false, places: [FoundPlace { slot: 6, country: 21 }], unknown: 0 }) } }
+        after.repairing = [FoundRepairing { country: 21, first: saved, last: m2_last, known: true }]
+        after.repair_rates = [FoundRepairRate { country: 21, first: saved, rate: 200_000, before: 0 }]
+        let now = facts.all.Found.nothing(0); now.spent_months = .Some(after)
+        let all_after: Vec<facts.all.Found> = [move now]
+        provide { facts.kit.Plain(.Ok(12)) } {
+            let .Some(of_before) = facts.all.lent(all_before[0].spent_months) else { assert false; return }
+            let .Some(of_after) = facts.all.lent(all_after[0].spent_months) else { assert false; return }
+            let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: saved }, counted_from: saved, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: saved, first: saved, handed: saved }), is_reread: true }
+            let handed = MonthsShown.first(begun).handed_on(facts.kit.Tables { hour: saved, held: quiet_world(begun), unread: .None }, over, of_before, .Dockyards)
+            assert handed.written_out([], .Dockyards) is .None
+            let .Some(written) = handed.written_out(all_before, .Dockyards) else { assert false; return }
+            let (entry, left) = written.over_save(numbers)
+            assert left == 0 && written.over_save(facts.kit.Numbers.nothing()).1 > 0
+
+            let answer = month_totals(facts.kit.Tables { hour: m2_last, held: quiet_world(begun), unread: .None }, record.file.RunHour { run: 0, hour: m2_last }, all_after, of_after, entry, .Dockyards, facts.kit.Which.countries([6]))
+            let told: Vec<(i32, i64, bool)> = []
+            for row in 0..answer.keys.len() { if month_part(answer.keys[row]) is .Some(.Repair) { told.push((month_of_key(answer.keys[row]), answer.figures[MONTH_AMOUNT].units[row], answer.figures[MONTH_AMOUNT].said[row] == 0)) } else { assert answer.figures[MONTH_AMOUNT].said[row] == 0 } }
+            let (first, second, third) = ((m0_last - begun + 1).to_i64() * 100_000, if saved == m0_last { (m1_last - m0_last).to_i64() * 200_000 } else { 239i64 * 100_000 + (m1_last - saved + 1).to_i64() * 200_000 }, (m2_last - m1_last).to_i64() * 200_000)
+            assert told == [(m0, (first + 12) / 24, true), (m0 + 1, (second + 12) / 24, true), (m0 + 2, (third + 12) / 24, true)]
+
+            // What a third recording gets from this one has each month once as well.
+            let again = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: m1_last + 240 }, counted_from: m1_last + 240, seam: .Some(facts.kit.Seam { last: m1_last + 240, first: m1_last + 240, handed: m1_last + 240 }), ..over }
+            let .Some(third_time) = entry.handed_on(facts.kit.Tables { hour: m1_last + 240, held: quiet_world(begun), unread: .None }, again, of_after, .Dockyards).written_out(all_after, .Dockyards) else { assert false; return }
+            let repaired = [(one.month, one.units) for one in third_time.shown.rows() if one.part == REPAIR_PART.to_u8()]
+            assert repaired == [(m0, (first + 12) / 24), (m0 + 1, (second + 12) / 24)]
+        }
+    }
+}
+
 priv fn quiet_tables(hour: i32) -> facts.kit.Tables { facts.kit.Tables { hour, held: quiet_world(hour), unread: .None } }

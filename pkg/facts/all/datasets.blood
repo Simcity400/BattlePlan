@@ -1037,9 +1037,14 @@ pub enum Brought {
 /// Whether what a line has counted goes on over a save into another file. `Brought.over_save` turns it round for that one.
 pub fn Dataset.goes_over_save(dataset: Dataset) -> bool { dataset is .Scoreboard | .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels | .CasualtyTotals | .CasualtyPairs | .AirLosses | .AirLossCauses | .AirLossRegions | .EquipmentLost { .. }
         | .ProductionSpending { .. } | .ProductionLines | .EquipmentConversions | .DockyardRepairs | .ConstructionSpending | .CivilianUse | .AirBombing { .. } | .AirBombingTotals
-        | .EquipmentLossesMonths { .. } | .MenLostMonthTotals { .. } }
+        | .EquipmentLossesMonths { .. } | .MenLostMonthTotals { .. } | .MenLostMonths | .SpendingMonths { .. } | .SpendingMonthTotals { .. } }
 /// Whether it is counted by the words of the game's files and not by countries alone, so that these have to be turned round as well (`facts.kit.Numbers.words`).
 pub fn Dataset.goes_by_words(dataset: Dataset) -> bool { dataset is .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels | .ProductionSpending { .. } | .ConstructionSpending | .CivilianUse | .AirBombing { .. } }
+/// What is handed on to another file, without what it only points at in the findings of its own (`found`). Nothing where one of these isn't there.
+pub fn Brought.written_out(move brought: Brought, dataset: Dataset, found: [Found]) -> Option<Brought> {
+    if dataset is .SpendingMonthTotals { scope } && brought is .MonthsShown(held) { return .Some(.MonthsShown(Box.new(held.view().written_out(found, scope)?))) }
+    .Some(move brought)
+}
 /// The same for the first run of a file that goes on from this one, `run`, whose findings are `found`; and how many counts nobody can place there. None for what is counted within its file.
 /// Every kind is named, so that nobody adds one without saying which it is.
 pub fn Brought.over_save(brought: Brought, dataset: Dataset, numbers: facts.kit.Numbers, found: [Found], run: u32) -> Option<(Brought, u64)> needs { facts.kit.Content } {
@@ -1106,8 +1111,17 @@ pub fn Brought.over_save(brought: Brought, dataset: Dataset, numbers: facts.kit.
             let (own, left) = held.view().over_save(numbers)
             .Some((.ModelsProduced(Box.new(own)), left))
         }
-        .Nothing | .MonthSpent(_) | .MonthsShown(_)
-            | .TypesNamed(_) | .Commanders(_) | .CommandTraits(_) | .CommandNames(_) | .Divisions(_) | .MenMonth(_) | .Spending(_) | .Agencies(_) | .Ciphers(_)
+        .MonthSpent(held) => {
+            let (own, left) = held.view().over_save(numbers)
+            .Some((.MonthSpent(Box.new(own)), left))
+        }
+        .MonthsShown(held) => {
+            let (own, left) = held.view().over_save(numbers)
+            .Some((.MonthsShown(Box.new(own)), left))
+        }
+        .MenMonth(held) => .Some((.MenMonth(Box.new(held.view().over_save(numbers))), 0))
+        .Nothing
+            | .TypesNamed(_) | .Commanders(_) | .CommandTraits(_) | .CommandNames(_) | .Divisions(_) | .Spending(_) | .Agencies(_) | .Ciphers(_)
             | .Raids(_) | .Technologies(_) | .Trade(_) | .Licences(_) | .Since(_) | .Aces(_) | .NavalLosses(_) | .NavalRefits(_)
             | .Politics(_) | .Breakdown(_) | .FactionNames(_) | .FactionRules(_) | .Transfers(_) | .Wars(_) => .None
     }
