@@ -526,6 +526,7 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     a.clock.laps.begin(a.clock.is_measured)
     a.clock.begun = std.perf.now_ns()
     let is_quiet = events.is_empty() && input.is_empty() && reader.is_empty()
+    let is_untouched = is_quiet && popped.is_empty() && popped_reader.is_empty() && !is_asked
     let whole = a.clock.rested + seconds
     let passed = app.base.Passed.of(whole)
     a.clock.now += whole
@@ -580,6 +581,7 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     a.follow_campaigns()
     let is_new_hour = stamp != a.clock.shown || a.is_part_of_hour_new()
     if should_rest_turn(is_new_hour, a.clock.is_due || a.clock.is_withheld, a.next_visual()) { return a.rests(stamp, a.next_due()) }
+    if (draws || a.is_windowed) && !(waits_for_row && a.holds_picture() != 0) { if a.tick(still, stamp, is_untouched) is .Some(shown) { return shown } }
     a.clock.drawn_for = if a.is_answering() { .Content } else if is_new_hour { if a.is_playing() { .Clock } else { .Content } } else { .Motion }
     let before_moves: Vec<str> = if a.clock.is_measured && a.clock.drawn_for is .Motion { a.what_moves() } else { [] }
     a.clock.is_due = false
@@ -633,6 +635,7 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     // Nobody spins for a card: it comes through the inbox.
     if drew is .NoCard { return Shown { drew, stamp, next: a.next_unseen(), exits: a.exits } }
     if a.next_seen() is .Some(left) { a.clock.due_at = .Some(a.clock.now + left) }
+    a.lets_ticks_follow()
     Shown { drew, stamp, next: a.next_due(), exits: a.exits }
 }
 /// Whether the main window (or a pop-out) is seen on this turn. A headless run honours `hide` from its first turn; a real window paints its first frame before the desktop shows it.
@@ -644,7 +647,7 @@ priv fn App.rests(mut a: App, stamp: Option<HourStamp>, next: Option<f64>) -> Sh
     Shown { drew: .Same, stamp, next }
 }
 /// The main window's picture and behind it that of the map's window of its own, which can be seen by itself.
-priv fn App.draw_windows(mut a: App, still: MapStill) -> Drew needs { Drawing } {
+fn App.draw_windows(mut a: App, still: MapStill) -> Drew needs { Drawing } {
     if a.is_windowed && a.has_begun && !a.shell.is_seen() { return a.draw_popped(still) }
     let drew = a.draw_all(still)
     if !(drew is .Sent) { return drew }
@@ -726,6 +729,12 @@ fn App.next_due(a: App) -> Option<f64> {
 }
 /// What the owners say of it. Right behind a picture; later `Clock.due_at` has it.
 priv fn App.next_seen(a: App) -> Option<f64> {
+    let next = sooner(a.next_of_the_window(), a.own.maps.next)
+    if a.own.maps.comes_from is .Some(_) { next = sooner(next, .Some(MAP_LOOKS)) }
+    next
+}
+/// The same of all but the map itself.
+fn App.next_of_the_window(a: App) -> Option<f64> {
     let now = a.clock.now
     let next = wide(a.ui.bars.next_turn())
     next = sooner(next, wide(a.ui.surfaces.next_turn(now)))
@@ -736,8 +745,6 @@ priv fn App.next_seen(a: App) -> Option<f64> {
     next = sooner(next, a.stage_due())
     next = sooner(next, wide(a.ui.edit.next_turn(now)))
     next = sooner(next, wide(a.own.windows.next_turn(now)))
-    next = sooner(next, a.own.maps.next)
-    if a.own.maps.comes_from is .Some(_) { next = sooner(next, .Some(MAP_LOOKS)) }
     // At rest nothing else brings the picture in which the date goes on without a map that has no hour for it.
     if a.own.maps.idle_from is .Some(from) { next = sooner(next, .Some((from + NOBODY_COMES - now).max(0.0) + app.base.AFTER)) }
     next = sooner(next, a.popped_due())

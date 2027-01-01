@@ -1,0 +1,43 @@
+/// A picture in which only the clocks have gone on, while time and camera stand: water, fog, smoke and the figures that move by themselves. Everything else is that of the picture before, and nobody asks for it.
+///
+/// ```blood
+/// if view_.needs_more_than_a_tick(given, source, turn) is .Some(why) { .. go(..) .. } else { view_.tick(given, source, turn, mut ring) }   // then `make_ready`, `lend`, `write`, `give_back`
+/// ```
+namespace map.view
+
+/// Why `turn` needs `go`, in a few words, or nothing where it only goes on with the clocks of the last picture. Whatever isn't known here to stand still is a reason.
+pub fn View.needs_more_than_a_tick(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> Option<str> {
+    if view_.targets.is_empty() || view_.sight.is_empty() || !view_.is_drawn || view_.now is .None || view_.slot.shown is .None || view_.shown != view_.slot.shown { return .Some("no picture to go on from") }
+    view_.asks_for_more(given, source, turn)
+}
+/// The same behind a picture that is there.
+fn View.asks_for_more(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> Option<str> {
+    let .Some((_, pace)) = view_.before else { return .Some("no picture to go on from") }
+    if !(pace is .Stands && turn.pace is .Stands) { return .Some("time doesn't stand") }
+    if view_.waits() || view_.catches_up || view_.passes.lines.fills() { return .Some("something is still to come") }
+    if !view_.next.near.is_empty() { return .Some("more of the hour has come") }
+    if view_.glides_run { return .Some("units glide") }
+    if !view_.is_asked_alike(given, source, turn) { return .Some("something else is asked for") }
+    let asked: view ViewAsked = view_.asked[0]
+    if asked.hour != turn.hour || asked.fraction != turn.fraction { return .Some("another hour") }
+    if asked.camera != turn.camera || asked.person != turn.person || asked.flown != turn.flown || asked.target != turn.target { return .Some("the camera") }
+    .None
+}
+/// Goes on with the clocks of `turn`. The hour, its layers, the ground and the signs stay as the last picture had them.
+pub fn View.tick(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, mut ring: wgpu.Ring) needs { ViewWork } {
+    let .Some(now) = view_.now else { return }
+    view_.sets = turn.sets
+    view_.drop_unsent(mut ring)
+    view_.is_drawn = false
+    let (times, shows) = (Times.of(turn, view_.before), Shows.of(turn))
+    let step = view_.follow_hour(source, turn, times)
+    for own in mut view_.passes.snow { own.advance(times.gliding) }
+    let (light, light_moves) = view_.light_of_hour(turn, step, times, shows)
+    view_.figures.fade(turn.camera, times)
+    view_.now = .Some(PictureNow { times, moved: times, shows, light, light_moves, casts: false, receives: false, shadows: .None, is_halved: false, rail_alpha: view_.figures.rail_fade.alpha, is_step: false, ..now })
+    view_.figures.begin()
+    view_.move_figures(given, source, turn, step, times, shows, false)
+    view_.laps.lap(.Figures)
+    view_.is_dragged = false
+    view_.note_turned(turn, source.line.id, turn.hour)
+}

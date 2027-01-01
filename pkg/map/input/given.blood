@@ -142,6 +142,7 @@ pub struct MapStands {
 /// out for every picture and shows the system's arrow all the same; the game shows its own.
 @derive(Copy)
 pub enum PointerLook { Plain(window.Cursor), Game { cursor: window.Cursor, picture: view content.image.Cursor, next: Option<f64> } }
+pub fn PointerLook.cursor(look: PointerLook) -> window.Cursor { match look { .Plain(own) => own, .Game { cursor, .. } => cursor } }
 
 /// The card under the pointer, its text cut into lines without the game's colours. `is_whole`: nothing of it is still being written.
 @derive(Eq)

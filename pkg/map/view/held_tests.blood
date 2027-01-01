@@ -1243,6 +1243,65 @@ test "a picture that stands is drawn anew once a picture that the ground is draw
     }
 }
 
+/// What a beat is said to be, where that isn't what it has to be.
+priv fn unlike_a_tick(view_: View, given: MapGiven, source: Source, asked: ViewTurn, what: str, expected: str) -> Option<str> {
+    let told = view_.asks_for_more(given, source, asked) ?? "a tick"
+    if told == expected { .None } else { .Some("$what: $told") }
+}
+test "a beat is a tick only while nothing but the clocks goes on, and each thing that is another one makes it a whole turn" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, wgpu.Calls, wgpu.Memory } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, others, parts) = (shown_options("default"), shown_options("supply"), map.world.Parts.nothing())
+        let (held, _) = Held.at_first(on, options, at_height(100.0f32), CUTOFFS, moment_in(run, run.first))
+        let source = Source { on, held, line }
+        let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
+        let given = MapGiven { world: parts.bare(), passes, shaders }
+        let wrong: Vec<str> = []
+        let view_ = bare_view(camera_at(2816.0f32, 90.0f32))
+        let turn = ViewTurn { hour: run.first, pace: .Stands, clocks: STILL_CLOCKS, camera: view_.camera, target: .None, options, marked: nobody, interface: true }
+        view_.shown = .Some(ShownHour { line: 1, hour: run.first, viewer: .None })
+        view_.slot.shown = view_.shown
+        view_.before = .Some((STILL_CLOCKS, .Stands))
+        view_.note_asked(given, source, turn)
+        let later = ViewTurn { clocks: Clocks { ambient: 3.0f32, gliding: 3.0f32, ..STILL_CLOCKS }, ..turn }
+        for (asked, what, expected) in [
+            (later, "only the clocks", "a tick"), (ViewTurn { hour: run.first + 1, ..later }, "an hour on", "another hour"), (ViewTurn { fraction: 0.5f32, ..later }, "within the hour", "another hour"), (ViewTurn { camera: camera_at(2816.0f32, 91.0f32), ..later }, "the camera", "the camera")
+            (ViewTurn { options: others, ..later }, "another mode", "something else is asked for"), (ViewTurn { interface: false, ..later }, "without its interface", "something else is asked for"), (ViewTurn { pace: .Runs(48.0), ..later }, "a play", "time doesn't stand"), (ViewTurn { pace: .Jumps, ..later }, "a jump", "time doesn't stand")
+        ] { if unlike_a_tick(view_, given, source, asked, what, expected) is .Some(why) { wrong.push(why) } }
+        // What lies ready for Play is for later.
+        view_.next.come.push(made(run.first + 2, 7, 0.01))
+        if unlike_a_tick(view_, given, source, later, "an hour lies ready for Play", "a tick") is .Some(why) { wrong.push(why) }
+        view_.next.near.push(made(run.first, 7, 0.01))
+        if unlike_a_tick(view_, given, source, later, "more of the hour", "more of the hour has come") is .Some(why) { wrong.push(why) }
+        view_.next.near.clear()
+        view_.slot.is_behind = true
+        if unlike_a_tick(view_, given, source, later, "the hour is awaited", "something is still to come") is .Some(why) { wrong.push(why) }
+        view_.slot.is_behind = false
+        view_.sought.outlasts = true
+        if unlike_a_tick(view_, given, source, later, "somebody has gone elsewhere", "something is still to come") is .Some(why) { wrong.push(why) }
+        view_.sought.outlasts = false
+        view_.glides_run = true
+        if unlike_a_tick(view_, given, source, later, "units glide", "units glide") is .Some(why) { wrong.push(why) }
+        view_.glides_run = false
+        view_.forget_land()
+        if unlike_a_tick(view_, given, source, later, "the land is another one", "something else is asked for") is .Some(why) { wrong.push(why) }
+        let ring = wgpu.Ring.new()
+        view_.close(mut ring)
+        ring.close()
+        shaders.close()
+        passes.close()
+        assert std.text.join(wrong, "; ") == ""
+    }
+}
+
 test "a picture whose passed hours nobody has worked out yet goes without their texts, and the next one tells them before its own" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
