@@ -65,16 +65,13 @@ test "whoever takes turns beside a task keeps what it changes meanwhile, and hea
 
 test "what belongs into the still map ends the round without a turn in between" {
     provide { std.sys.SystemFs, wgpu.Calls, wgpu.Memory, sys.process.Native, std.tasks.PoolTasks, glyph.shape.HarfBuzz } {
-        let (signs, raw, inbox) = (MapSigns.new(0), std.sync.Channel.unbounded<map.input.MapDone>(), Inbox.new())
+        let (signs, inbox) = (MapSigns.new(0), Inbox.new())
         for (ticket, is_for_still) in [(1u64, true), (2u64, false), (3u64, false)] {
             let one = map.input.MapDone.new(ticket)
             one.is_for_still = is_for_still
-            match move raw.send(move one) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.discard() }
+            signs.take_done(move one, inbox)
         }
-        raw.close()
-        pass_done(raw, signs, inbox)
         let sorted = signs.for_still.len() == 1 && signs.done.len() == 2
-        raw.close_drain { move one => one.discard() }
         signs.close()
         inbox.close()
         assert sorted
