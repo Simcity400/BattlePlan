@@ -297,7 +297,7 @@ fn BoundWindow.hang(mut own: BoundWindow) {
 /// A place that a file gives a hover, as a point of the screen (Rust: `resolved`).
 priv fn anchor_at(anchor: HoverAnchor, place: map.gui.files.Region, origin: [i32; 2]) -> HoverAnchor {
     let .Authored(own) = anchor else { return anchor }
-    let from: [i32; 2] = if own.relative { sum([place.rect[0].to_i32(), place.rect[1].to_i32()], origin) } else { [0, 0] }
+    let from: [i32; 2] = if own.relative { sum(place.corner(), origin) } else { [0, 0] }
     .At { x: from[0].saturating_add(own.x), y: from[1].saturating_add(own.y), below: own.below }
 }
 
