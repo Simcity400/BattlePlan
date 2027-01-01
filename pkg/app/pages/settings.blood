@@ -76,7 +76,7 @@ fn Question.words(question: Question) -> app.menus.Confirm {
         .ResetPages => ("Reset every analytics page?", RESET_PAGES)
         .ResetKeys(count) => (if count == 1 { "Reset 1 changed key?" } else { "Reset all $count changed keys?" }, RESET_ALL_KEYS)
         .DeleteTheme(_) => ("Delete this theme?", "Delete")
-        .ClearKeptMods => ("Clear all kept mods? The maps of their campaigns then open only with the mod installed.", "Clear")
+        .ClearKeptMods => ("Clear all kept mods and game maps? Maps of campaigns with a missing mod then no longer open, and after an update provinces may lie in the wrong places.", "Clear")
     }
     app.menus.Confirm { title, action }
 }
@@ -430,6 +430,7 @@ fn SettingsDialog.stamp(own: SettingsDialog, given: Given, at: settings.app.Sect
         .Widgets => d.text(if own.overrides.key is .Some(key) { key.id() } else { "" })
         .Folders => if given.kept_mods is .Some(kept) {
             d.u64(kept.count + 1)
+            d.u64(kept.game_maps)
             d.u64(kept.bytes)
         }
         .Labs => {}
