@@ -37,7 +37,7 @@ fn Content.idea(own: Content, token: str) -> Option<facts.rules.Idea> fails { co
         .Err(gap) => .Err(refusal(gap.text()))
     } })?
     let .Some(idea) = own.found_by(.Ideas, token, move read)? else { return .None }
-    .Some(facts.rules.Idea { name_key: own.vouched(.Ideas, token, idea.part({ one => Result<Option<str>, str>.Ok(one.0.clone()) })), place: own.vouched(.Ideas, token, idea.part({ one => Result<facts.rules.IdeaPlace, str>.Ok(one.1.clone()) })) })
+    .Some(facts.rules.Idea { name_key: own.called(.Ideas, token, idea.part({ one => Result<Option<str>, str>.Ok(one.0.clone()) })), place: own.vouched(.Ideas, token, idea.part({ one => Result<facts.rules.IdeaPlace, str>.Ok(one.1.clone()) })) })
 }
 /// What an idea is called for a country, for the game's own windows, which `campaign.content.Recorded` doesn't answer.
 pub fn Content.idea_name(own: Content, query: facts.rules.IdeaQuery) -> Option<facts.rules.IdeaName> fails { content.Refused } {
@@ -53,7 +53,7 @@ pub fn Content.idea_name(own: Content, query: facts.rules.IdeaQuery) -> Option<f
             .Ok(.None) => .Ok(.None)
             .Ok(.Some(_)) => match politics.names {
                 .Err(why) => .Err(refusal(why.clone()))
-                .Ok(names) => try own.with_any_texts({ texts => match (try content.politics.idea_names.idea_name_checked(politics.ideas, names, texts, query.token, country, { => try own.check_all(.IdeaTags) })) {
+                .Ok(names) => try own.with_any_texts({ texts => match (try content.politics.idea_names.idea_name_checked(politics.ideas, names, texts, query.token, country, { => try own.check_all_called(.IdeaTags) })) {
                     .Ok(.Key(key)) => .Ok(.Some(facts.rules.IdeaName.Key(key.clone())))
                     .Ok(.Generated(name)) => .Ok(.Some(facts.rules.IdeaName.Generated(name.clone())))
                     .Err(refused) => .Err(refused.clone())
@@ -61,11 +61,13 @@ pub fn Content.idea_name(own: Content, query: facts.rules.IdeaQuery) -> Option<f
             }
         }
     })?
-    own.known(.IdeasAndCharacters, (move found).if_same(try own.check_name(.AdvisorNames, query.token))?)?
+    // A person drawn from the lists of names would be somebody else with other lists, or in another order of the ideas.
+    let is_drawn = found.part({ one => one is .Some(.Generated(_)) }).anyway(.EachAsked)
+    own.known(.IdeasAndCharacters, (move found).if_same(if is_drawn { try own.check_name(.AdvisorNames, query.token) } else { try own.check_called(.AdvisorNames, query.token) })?)?
 }
 fn Content.idea_description_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
     own.check_key(.Ideas, token)?
-    let idea = own.static_idea(token)?.if_same(try own.check_name(.Ideas, token))?
+    let idea = own.static_idea(token)?.if_same(try own.check_called(.Ideas, token))?
     if idea is .None { let _ = own.known<bool>(.Ideas, .None)? }
     let base = if idea is .Some(held) { held.token.clone() } else { token.clone() }
     let keys: Vec<str> = ["${base}_desc"]
@@ -161,7 +163,7 @@ priv fn Content.character_info(own: Content, token: str) -> Option<facts.rules.C
         if name is .Ok(.None) && portraits is .Ok(.None) { .Ok(.None) } else { .Ok(.Some((name_key_of(token, name), portrait_of(token, portraits)))) }
     })?
     let .Some(found) = own.found_by(.Characters, token, move read)? else { return .None }
-    let name_key = own.vouched(.Characters, token, found.part({ one => one.0.clone() }))
+    let name_key = own.called(.Characters, token, found.part({ one => one.0.clone() }))
     let portrait = (move found).anyway(.Art).1
     let small_portrait: Result<Option<facts.rules.IconAsset>, str> = match portrait {
         .Nothing => .Ok(.None)
@@ -244,7 +246,7 @@ fn cost_of(raw: [u8]) -> Option<value.number.Fixed> {
 fn Content.decision_name_key(own: Content, token: str, tag: str, cosmetic: str, ruling_group: str) -> Option<str> fails { content.Refused } {
     own.check_key(.Decisions, token)?
     let found = own.with_decision(token, { decision => try own.with_any_texts({ texts => try decision.name_key(tag, cosmetic, ruling_group, { key => texts.defines(key) }) }) })?
-    own.known_by(.Decisions, token, move found)?
+    own.called_by(.Decisions, token, move found)?
 }
 fn Content.decision_icon(own: Content, token: str) -> Option<str> fails { content.Refused } {
     own.check_key(.Decisions, token)?
@@ -280,7 +282,7 @@ priv fn Content.with_focus<R>(own: Content, token: str, is_continuous: bool, f: 
 fn Content.focus_name_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
     own.check_key(.Focuses, token)?
     let found = own.with_focus(token, false, { focus => .Ok(focus.localisation(token).to_owned()) })?
-    own.known_by(.Focuses, token, move found)?
+    own.called_by(.Focuses, token, move found)?
 }
 fn Content.focus_details(own: Content, token: str, is_continuous: bool, tag: Option<str>) -> Option<facts.rules.FocusDetails> fails { content.Refused } {
     let folders: Folders = if is_continuous { .ContinuousFocuses } else { .Focuses }
@@ -291,7 +293,7 @@ fn Content.focus_details(own: Content, token: str, is_continuous: bool, tag: Opt
     if !is_continuous && days is .Ok(_) && focus.part({ one => one.1 }).if_same(try own.check_name(folders, token))? is .Some(points) {
         days = match (try own.with_defines({ defines => try defines.number("NFocus", "FOCUS_POINT_DAYS") })) { .Ok(each) => .Ok(focus_duration(points, each)), .Err(refused) => .Err(refused.why.clone()) }
     }
-    let name_key = own.vouched(folders, token, focus.part({ one => Result<str, str>.Ok(one.0.clone()) }))
+    let name_key = own.called(folders, token, focus.part({ one => Result<str, str>.Ok(one.0.clone()) }))
     let (_, _, overrides, icon) = (move focus).anyway(.Art)
     .Some(facts.rules.FocusDetails { name_key, days, icon: told(try own.icon_of_focus(token, overrides, icon)) })
 }
@@ -475,12 +477,12 @@ fn Content.autonomy_tiers(own: Content) -> Vec<str> fails { content.Refused } {
 }
 fn Content.war_goal_prefix(own: Content, goal_type: str) -> str fails { content.Refused } {
     own.check_key(.WarGoals, goal_type)?
-    own.ask(.WarNames) { piece => match piece { .WarNames(held) => match (try held.view().prefix(goal_type)) { .Ok(prefix) => .Ok(prefix.to_owned()), .Err(refused) => .Err(refused.clone()) }, _ => .Err(piece.refusal()) } }?.if_same(try own.check_name(.WarGoals, goal_type))?
+    own.ask(.WarNames) { piece => match piece { .WarNames(held) => match (try held.view().prefix(goal_type)) { .Ok(prefix) => .Ok(prefix.to_owned()), .Err(refused) => .Err(refused.clone()) }, _ => .Err(piece.refusal()) } }?.if_same(try own.check_called(.WarGoals, goal_type))?
 }
 fn Content.ability_name_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
     own.check_key(.Abilities, token)?
     let found: content.layers.Defined<Option<str>> = own.ask(.Abilities) { piece => match piece { .Abilities(held) => .Ok(if held.view().name_key(token) is .Some(key) && !key.is_empty() { .Some(key.clone()) } else { .None }), _ => .Err(piece.refusal()) } }?
-    own.known_by(.Abilities, token, move found)?
+    own.called_by(.Abilities, token, move found)?
 }
 
 // Factions and intelligence
@@ -514,7 +516,7 @@ fn Content.faction_template(own: Content, template: str, words: game.values.lexi
         }
         _ => .Err(piece.refusal())
     } }?
-    own.known_by(.Factions, template, move found)?
+    own.called_by(.Factions, template, move found)?
 }
 priv fn Content.with_goal<R>(own: Content, goal: str, f: (content.politics.faction_goals.Definition) -> Result<R, content.Refused>) -> content.layers.Defined<Option<R>> fails { content.Refused } {
     own.ask(.FactionGoals) { piece => match piece {
@@ -578,22 +580,22 @@ priv fn Content.with_upgrades<R>(own: Content, f: (content.politics.faction_upgr
 }
 /// The name may come out of another definition than the one that was asked for: that of the group. Then the group has to be the campaign's too.
 priv fn upgrade_key(own: Content, catalog: content.politics.faction_upgrades.Catalog, token: str) -> str fails { content.Refused } {
-    if catalog.naming_group(token)? is .Some(group) { own.check_name(.Factions, group.key())? }
+    if catalog.naming_group(token)? is .Some(group) { own.check_called(.Factions, group.key())? }
     utf8(catalog.screen_name(token)?, "The faction upgrade's name key")?
 }
 priv fn upgrade_group_key(own: Content, catalog: content.politics.faction_upgrades.Catalog, token: str) -> str fails { content.Refused } {
-    own.check_name(.Factions, catalog.group_token(token)?.key())?
+    own.check_called(.Factions, catalog.group_token(token)?.key())?
     let group = catalog.group(token)?
     let .Some(key) = group.name else { fail refusal("Faction upgrade group $token: authored name is unavailable") }
     utf8(key, "The faction upgrade group's name key")?
 }
 fn Content.faction_upgrade_name_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
     own.check_key(.Factions, token)?
-    .Some(own.with_upgrades({ catalog => try upgrade_key(own, catalog, token) })?.if_same(try own.check_name(.Factions, token))?)
+    .Some(own.with_upgrades({ catalog => try upgrade_key(own, catalog, token) })?.if_same(try own.check_called(.Factions, token))?)
 }
 fn Content.faction_upgrade_group_name_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
     own.check_key(.Factions, token)?
-    .Some(own.with_upgrades({ catalog => try upgrade_group_key(own, catalog, token) })?.if_same(try own.check_name(.Factions, token))?)
+    .Some(own.with_upgrades({ catalog => try upgrade_group_key(own, catalog, token) })?.if_same(try own.check_called(.Factions, token))?)
 }
 fn Content.operation(own: Content, token: str) -> Option<facts.rules.Operation> fails { content.Refused } {
     own.check_key(.Operations, token)?
@@ -609,7 +611,7 @@ fn Content.operation(own: Content, token: str) -> Option<facts.rules.Operation> 
         _ => .Err(piece.refusal())
     } }?
     let .Some(operation) = own.found_by(.Operations, token, move read)? else { return .None }
-    let name_key = own.vouched(.Operations, token, operation.part({ one => one.0.clone() }))
+    let name_key = own.called(.Operations, token, operation.part({ one => one.0.clone() }))
     let icon = (move operation).anyway(.Art).1
     .Some(facts.rules.Operation { name_key, icon: if icon.is_empty() { .None } else { .Some(icon) } })
 }

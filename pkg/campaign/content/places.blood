@@ -4,7 +4,7 @@ namespace campaign.content
 fn Content.state_name_key(own: Content, id: u32) -> Option<Result<str, str>> fails { content.Refused } {
     own.check_key(.States, "$id")?
     let read: content.layers.Defined<Option<Result<str, str>>> = own.ask(.States) { piece => match piece { .States(held) => .Ok(if states_of(held.view()).get(id) is .Some(state) { .Some(state.name_key.clone()) } else { .None }), _ => .Err(piece.refusal()) } }?
-    if own.found_by(.States, "$id", move read)? is .Some(name_key) { .Some(own.vouched(.States, "$id", name_key.clone())) } else { .None }
+    if own.found_by(.States, "$id", move read)? is .Some(name_key) { .Some(own.called(.States, "$id", name_key.clone())) } else { .None }
 }
 priv fn Content.with_areas<R>(own: Content, f: (Areas) -> Result<R, content.Refused>) -> content.layers.Defined<R> fails { content.Refused } {
     own.ask(.Regions) { piece => match piece { .Regions(held) => f(held.view()), _ => .Err(piece.refusal()) } }?

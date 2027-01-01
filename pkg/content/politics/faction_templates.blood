@@ -83,7 +83,7 @@ priv fn parse_top(words: content.script.Vocabulary, bytes: [u8], names: content.
 }
 
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } {
-    let catalog = Catalog { definitions: std.BTreeMap.new(), icons: std.BTreeMap.new(), names: content.parser.Coverage.default(), icon_sources: content.parser.Coverage.default(), warnings: [], doubts: layers.name_doubts().catalogue(["common/factions/templates"]) }
+    let catalog = Catalog { definitions: std.BTreeMap.new(), icons: std.BTreeMap.new(), names: content.parser.Coverage.default(), icon_sources: content.parser.Coverage.default(), warnings: [], doubts: layers.called_doubts().catalogue(["common/factions/templates"]) }
     for path in content.politics.text_files(layers, "common/factions/templates/")? {
         let shown = content.politics.shown(path)
         catalog.names.next_file()

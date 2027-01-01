@@ -279,13 +279,19 @@ priv fn lists_of(tables: exe.tables.Tables) -> (Result<Vec<exe.auxiliary.Rule>, 
     let numeric: Result<exe.numeric.Tables, content.Refused> = match (try tables.numeric.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(content.script.refused(withheld)) }
     (rules, numeric)
 }
+priv fn by_folders(doubts: content.layers.NameDoubts) -> Vec<Doubts> {
+    if doubts.is_empty() { return [] }
+    [Doubts { names: doubts.catalogue(folders), moved: doubts.moved(folders), differs: doubts.differs(folders) } for folders in [std.arena.Ordinal.of<Folders>(at).paths() for at in 0..FOLDER_GROUPS]]
+}
 priv fn grounds_of(layers: content.layers.Layers, move rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, move numeric: Result<exe.numeric.Tables, content.Refused>) -> Grounds needs { Reading } {
     let reach = content.layers.reach.of(layers)
     let catalogues: Vec<content.layers.reach.Catalogue> = if reach.is_empty() { [] } else { [reach.catalogue(std.arena.Ordinal.of<Folders>(at).paths()) for at in 0..FOLDER_GROUPS] }
     let doubts = layers.name_doubts()
-    let names: Vec<Doubts> = if doubts.is_empty() { [] } else { [Doubts { names: doubts.catalogue(folders), moved: doubts.moved(folders), differs: doubts.differs(folders) } for folders in [std.arena.Ordinal.of<Folders>(at).paths() for at in 0..FOLDER_GROUPS]] }
+    let names = by_folders(doubts)
+    let are_names_of_today = layers.mount.are_names_of_today()
+    let called: Vec<Doubts> = if are_names_of_today { by_folders(layers.called_doubts()) } else { [] }
     let dlcs: Result<std.BTreeSet<str>, str> = match (try layers.dlc_names()) { .Ok(names) => .Ok(names.clone()), .Err(failure) => .Err(failure.why.clone()) }
-    Grounds { refused: .None, nameless: .None, words: layers.words().to_owned(), rules, numeric, dlcs, catalogues, names, withheld_names: doubts.withheld_count(), defaults: .Some(layers.mount.notes.define_notes()) }
+    Grounds { refused: .None, nameless: .None, words: layers.words().to_owned(), rules, numeric, dlcs, catalogues, names, withheld_names: doubts.withheld_count(), are_names_of_today, called, defaults: .Some(layers.mount.notes.define_notes()) }
 }
 /// Why the mount took no pack: its last line about it says so.
 priv fn foreign_pack(mount: content.layers.Mount) -> str {
@@ -879,6 +885,26 @@ fn Content.check_name(own: Content, folders: Folders, key: str) fails { content.
     if checked is .Err(_) { own.check_early()? }
     (move checked)?
 }
+/// The same for what somebody or something is called: where nobody noted down what a changed mod said, its name of today is told, as the campaign's page announces. A mod that is gone or known to be another withholds its names
+/// all the same. States and regions are asked for by their numbers. Never for a number, a rule, a kind, or where something lies.
+fn Content.check_called(own: Content, folders: Folders, key: str) fails { content.Refused } {
+    let asked: Option<Result<(), content.Refused>> = own.grounds.with { grounds =>
+        if !grounds.are_names_of_today { .None } else if grounds.called.is_empty() { .Some(.Ok(())) } else { .Some(try grounds.called[folders.index()].names.key(key)) }
+    }
+    if move asked is .Some(answer) { return (move answer)? }
+    own.check_name(folders, key)?
+}
+/// Refuses what a name takes from several definitions together, as `check_all` does for everything else.
+fn Content.check_all_called(own: Content, folders: Folders) fails { content.Refused } {
+    let asked: Option<Option<str>> = own.grounds.with { grounds => if !grounds.are_names_of_today { .None } else if grounds.called.is_empty() { .Some(.None) } else { .Some(grounds.called[folders.index()].differs.clone()) } }
+    match asked { .Some(.None) => {}, .Some(.Some(why)) => fail refusal(why), .None => own.check_all(folders)? }
+}
+/// The name that a definition gives, as far as it may be told.
+fn Content.called<T>(own: Content, folders: Folders, key: str, move says: content.layers.Defined<Result<T, str>>) -> Result<T, str> {
+    match move (try (move says).if_same(try own.check_called(folders, key))) { .Ok(answer) => answer, .Err(refused) => .Err(refused.why) }
+}
+/// The name of `key` out of its definition. Today's files may also lack one that the campaign's had.
+fn Content.called_by<T>(own: Content, folders: Folders, key: str, move found: content.layers.Defined<Option<T>>) -> Option<T> fails { content.Refused } { own.known(folders, (move found).if_same(try own.check_called(folders, key))?)? }
 /// What a definition says in one of its fields, as far as it may be told.
 fn Content.vouched<T>(own: Content, folders: Folders, key: str, move says: content.layers.Defined<Result<T, str>>) -> Result<T, str> {
     match move (try (move says).if_same(try own.check_name(folders, key))) { .Ok(answer) => answer, .Err(refused) => .Err(refused.why) }

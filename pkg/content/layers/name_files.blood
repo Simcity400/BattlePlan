@@ -563,6 +563,20 @@ pub fn Layers.doubts_in(layers: Layers, folders: [str]) -> content.layers.reach.
     layers.asks(if own.is_clear() { .Undoubted([folder.clone() for folder in folders]) } else { .Campaign })
     own
 }
+/// What is in doubt for whoever only wants to know what something is called. Where nobody noted down what a changed layer said, the names of today stand for that layer, as the campaign's page says (`Mount.are_names_of_today`). One that is
+/// gone, or of which it is known what it said otherwise, withholds its names beside that one as it does alone.
+pub fn Layers.called_doubts(layers: Layers) -> NameDoubts needs { content.Reading } {
+    let own = layers.name_doubts()
+    if !layers.mount.are_names_of_today() { return own }
+    if layers.mount.names_withheld is .None { return NameDoubts.default() }
+    let key = layers.context_digest()
+    key[0] = key[0] ^ 255
+    let known: Option<NameDoubts> = layers.mount.standing.held.with { mut held => if held.doubts.find_index({ one => one.0 == key }) is .Some(at) { .Some(held.doubts[at].1.clone()) } else { .None } }
+    if move known is .Some(found) { return found }
+    let found = layers.doubts_found()
+    layers.mount.standing.held.with { mut held => held.doubts.push((key, found.clone())) }
+    found
+}
 fn Layers.doubts_told(layers: Layers) -> NameDoubts needs { content.Reading } {
     if layers.definition_gap() is .Some(why) {
         return NameDoubts { missing: .Some("Definitions are withheld: $why"), ..NameDoubts.default() }
@@ -689,6 +703,11 @@ pub fn Layers.unsure(layers: Layers, folders: [str]) -> content.layers.reach.Cat
     let own = content.layers.reach.of(layers).catalogue(folders).with(layers.doubts_in(folders))
     if !own.is_clear() { layers.asks(.Campaign) }
     own
+}
+/// The same for whoever only wants to know what something is called (`called_doubts`). A layer that the game did not prove is in doubt all the same.
+pub fn Layers.unsure_names(layers: Layers, folders: [str]) -> content.layers.reach.Catalogue needs { content.Reading } {
+    let own = layers.unsure(folders)
+    if layers.mount.are_names_of_today() { content.layers.reach.of(layers).catalogue(folders).with(layers.called_doubts().catalogue(folders)) } else { own }
 }
 fn NameDoubts.is_clear_in(doubts: NameDoubts, folders: [str]) -> bool { if folders.is_empty() { doubts.is_empty() } else { doubts.catalogue(folders).is_clear() } }
 /// The names in these folders for which today's definitions do not stand.

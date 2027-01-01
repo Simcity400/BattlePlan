@@ -76,6 +76,10 @@ struct Grounds {
     /// definitions. Nothing while the installed files are the recorded ones.
     names: Vec<Doubts>
     withheld_names: Option<u64> = .None
+    /// Nobody noted down what the campaign's files said: names come from today's then, and the campaign's page says so.
+    are_names_of_today: bool = false
+    /// What is in doubt then for whoever only asks what something is called (`content.layers.Layers.called_doubts`). Nothing where no other layer withholds its names.
+    called: Vec<Doubts> = []
 }
 /// Of some folders: the names in doubt, why a number may count others, and why not all definitions are the campaign's.
 struct Doubts { names: content.layers.reach.Catalogue, moved: Option<str>, differs: Option<str> }
