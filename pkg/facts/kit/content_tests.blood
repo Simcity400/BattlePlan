@@ -75,3 +75,6 @@ test "a name that is only not worked out yet is awaited, and told neither as its
         assert text_in("half", "ENG", 9).0 is .Known(name) && name.text() == "Royal"
     }
 }
+
+/// How many rows it has named so far.
+pub fn NameBook.count(book: NameBook) -> u64 { book.places.len() }

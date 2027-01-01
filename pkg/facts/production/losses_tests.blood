@@ -1,6 +1,26 @@
 /// What the recording says of its own count of losses, on a line that shows the first hour of a run and on one that shows it as the run before has it.
 namespace facts.production
 
+test "a failed read gives a category result for this loss and is retried even at the same hour" {
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let answer = facts.kit.Answer.new(at, [])
+    answer.ids = [.Number(3), .Nothing, .Nothing, .Nothing, .Number(lost_design_part(71).name)]
+    let names = facts.kit.made_table([facts.kit.VARIANT_DEFINITIONS.field("display_name")], .Unavailable, [])
+    let unavailable = facts.kit.standing(at.hour, lost_name_reads(), [names])
+    let designs = facts.kit.made_table([DESIGN_TOKEN, DESIGN_FLAGS], .Complete, [(facts.kit.key(0, whole_design(71)), [.Number(8), .Number(0)])])
+    let words = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("test_equipment")])])
+    let ready = facts.kit.standing(at.hour, lost_name_reads(), [designs, words])
+    let known = PartCategories {}
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let first = part_categories(unavailable, facts.kit.no_hour(at.hour), answer, [0], mut known)
+        assert first.len() == 1 && first[0] is .Some(.Err(_))
+        assert known.told(at, answer, [0]) is .None
+        let next = part_categories(ready, record.hour.Held.EVER, answer, [0], mut known)
+        assert next.len() == 1 && next[0] is .Some(.Ok(.None))
+        assert known.told(at, answer, [0]) == .Some(next)
+    }
+}
+
 priv fn at_load(opening: bool) -> facts.kit.Tables {
     let log = facts.kit.COMBAT_LOG_EQUIPMENT.field("amount_raw")
     let first = facts.kit.key(4u64 << 24, 5u64 << 56 | 12u64 << 32 | 71)

@@ -10,7 +10,7 @@ pub struct Earlier { pub at: record.file.RunHour, pub entry: Option<u64> }
 /// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
 /// `is_new`: the last question had to be worked out; what stood there did not answer it. `is_waiting`: it does not answer it still, because the turn
 /// that asks had no time left (`answers_among`). `of_part`: a part of a finding told it (`PartHeld`), identified by line and part number.
-pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, kept: AnswerKept, of_part: Option<(u64, u64)> = .None, pub is_new: bool = false, pub is_waiting: bool = false }
+pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, kept: AnswerKept, of_part: Option<(u64, u64)> = .None, categories: facts.production.PartCategories = facts.production.PartCategories {}, pub is_new: bool = false, pub is_waiting: bool = false }
 /// What a dataset keeps for itself from question to question, to work out anew only what has changed. One that does so is a case here, in a box.
 pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>), AirSides(Box<facts.air.SidesKept>), IdeaNames(Box<facts.politics.IdeaNamesKept>), Reworks(Box<facts.production.ReworksKept>) }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
@@ -118,6 +118,7 @@ pub fn Answers.start_anew(mut answers: Answers, from: i32, stays: (Dataset) -> S
         given.answer.held = facts.kit.no_hour(given.answer.at.hour)
         given.book = facts.kit.NameBook.new()
         given.kept = .Nothing
+        given.categories = facts.production.PartCategories {}
     }
     for given in mut answers.pages {
         if stays(given.dataset) == .All { continue }
@@ -309,7 +310,10 @@ priv fn Answers.lay_in(mut out: Answers, place: u64, ask: Ask, hour: u64, known:
     next.version = if same { before } else { out.made }
     if place == out.of.len() { out.of.push(Given.nothing(ask, hour)) }
     // Names of another dataset are made in another way from what may be the same ids, and so are those of a part and of the whole.
-    if !same_source || (of_part is .Some(_) && out.of[place].which != ask.which) { out.of[place].book = facts.kit.NameBook.new() }
+    if !same_source || (of_part is .Some(_) && out.of[place].which != ask.which) {
+        out.of[place].book = facts.kit.NameBook.new()
+        out.of[place].categories = facts.production.PartCategories {}
+    }
     out.of[place].of_part = of_part
     out.of[place].dataset = ask.dataset
     out.of[place].which = ask.which.clone()
@@ -727,6 +731,21 @@ priv fn not_ready(ask: Ask) -> facts.kit.Answer {
     let answer = facts.kit.Answer.refused(ask.at, decimals, value.missing.Missing.whole("${descriptor.name} was asked before the recording was made ready for it"))
     answer.held = facts.kit.no_hour(ask.at.hour)
     answer
+}
+
+/// The categories of some rows of a table of parts, and how long they last: for whoever shows a few of many rows and goes by it which, before he names any.
+pub fn part_categories(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, rows: [u32]) -> (Vec<Option<Result<Option<facts.shared.Category>, str>>>, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let at = out.of[place].answer.at
+    if out.of[place].categories.told(at, out.of[place].answer, rows) is .Some(told) { return (told, out.of[place].categories.held()) }
+    let hour = out.of[place].hour
+    out.make_room(hour)
+    let known = out.known.place(out.of[place].dataset)
+    out.hours[hour].bring(on, kept, out.known.of[known].names, at)?
+    let held = out.hours[hour].held_with(out.known.of[known].names)
+    let made = facts.production.PartCategories {}
+    let told = facts.production.part_categories(out.hours[hour], held, out.of[place].answer, rows, mut made)
+    out.of[place].categories = move made
+    (told, held)
 }
 
 /// The names of some rows of an answer, and how long they last. Like `answers` it fails when the recording was written anew.

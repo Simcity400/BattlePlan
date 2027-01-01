@@ -76,6 +76,21 @@ fn category_in(names: facts.kit.Names, place: u64) -> Option<InCategory> {
     }
     if said is .Absent { gap: .NotRecorded, .. } { .Some(InCategory.unknown()) } else { .None }
 }
+/// Whether a category says where a part stands: in one, or among those whose category nobody recorded.
+fn says_category(category: Option<Result<Option<facts.shared.Category>, str>>) -> bool {
+    match category {
+        .Some(.Ok(own)) => own is .Some(_)
+        .Some(.Err(why)) => { let told: value.Value<value.Text> = facts.rules.untold(why); told is .Absent { gap: .NotRecorded, .. } }
+        .None => false
+    }
+}
+fn category_told(category: Option<Result<Option<facts.shared.Category>, str>>) -> Option<facts.shared.Category> { if category is .Some(.Ok(own)) { own } else { .None } }
+/// The same from the category itself (`views.shared.Work.part_categories`), without the names of the row.
+fn InCategory.of(category: Option<Result<Option<facts.shared.Category>, str>>) -> Option<InCategory> needs { facts.kit.Content } {
+    if !says_category(category) { return .None }
+    if category_told(category) is .Some(own) { return .Some(InCategory { order: place_in_order(own), key: own.token(), name: own.name(), art: .Some(own.art()) }) }
+    .Some(InCategory.unknown())
+}
 /// The category of a design below the type at `path`, or that of the type where the design has none of its own.
 fn RowMarks.category(marks: RowMarks, path: str, design: str) -> Option<InCategory> {
     if marks.categories.get_view("$path/$design") is .Some(own) { return .Some(own.to_owned()) }
