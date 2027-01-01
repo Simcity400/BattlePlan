@@ -1,0 +1,5 @@
+play 0 145
+step 0 145
+click 3146 396
+session 26197 2609
+drag 0 145
