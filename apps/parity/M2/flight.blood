@@ -183,6 +183,23 @@ priv fn legs_by_turns(place: [f32; 2], plays: bool, only: Option<f64>) -> Vec<Le
     }
     legs
 }
+/// With `wheels` as well the wheel turns three notches at each height above the fog, in and out, by turns in both ways: the camera stands before, glides behind the last notch, and stands again.
+priv fn legs_by_wheel(place: [f32; 2], only: Option<f64>) -> Vec<Leg> {
+    let legs: Vec<Leg> = [Leg { name: "to come to rest", doing: .Goes(place, if only is .Some(own) { own.to_f32() } else { 700.0f32 }), pictures: 900 }]
+    for (height, name) in BILLED {
+        if only is .Some(own) && own != height.to_f64() || only is .None && height < 500.0f32 { continue }
+        for turn in 0..8 {
+            let way = "${if turn % 4 < 2 { "in" } else { "out" }} ${if turn % 2 == 0 { "by place" } else { "as ever" }}"
+            legs.push(Leg { name: "to $name ${if turn % 2 == 0 { "by place" } else { "as ever" }}", doing: .Goes(place, height), pictures: 60 })
+            legs.push(Leg { name: "stands $name ${if turn % 2 == 0 { "by place" } else { "as ever" }}", doing: .Rests, pictures: 60 })
+            legs.push(Leg { name: "wheels $name $way", doing: .Turns(if turn % 4 < 2 { 1 } else { -1 }, 5), pictures: 11 })
+            legs.push(Leg { name: "wheels $name $way", doing: .Rests, pictures: 22 })
+            legs.push(Leg { name: "stops $name $way", doing: .Rests, pictures: 40 })
+        }
+    }
+    legs
+}
+
 /// With `rests HOURS` the camera stands still at each height while the campaign plays so many hours a second.
 priv fn legs_rested(place: [f32; 2]) -> Vec<Leg> {
     let legs: Vec<Leg> = []
@@ -499,7 +516,7 @@ priv fn both_flights(of: WholeHour, given: map.view.MapGiven, mut memory: map.vi
         course.drags = name == "dragged" || course.steps
         course.plays = course.plays && name != "let go" && name != "leapt"
         course.leaps = if name == "leapt" { .Some(speed.to_i32()) } else { .None }
-        if name == "bill" { course.legs = if of.bench.says("turns") { legs_by_turns(course.places[0], of.bench.says("plays"), of.bench.number("only")) } else if of.bench.says("jumps") { legs_jumped(course.places[0], course.places[1]) } else if of.bench.number("rests") is .Some(_) { legs_rested(course.places[0]) } else { legs_billed(course.places[0]) } } else if name == "opened near" { course.legs = if course.clicks is .Some(_) { legs_clicked() } else { legs_opened(if of.bench.says("even") { .Some(course.places[0]) } else { .None }) } } else if name == "leapt" { course.legs = legs_leapt() } else if name == "flung" { course.legs = legs_flung() } else if course.steps { course.legs = legs_stepped(course.places[0]) } else if name == "dragged" || name == "let go" { course.legs = if course.swings is .Some(_) && name == "dragged" { legs_swung() } else { legs_dragged() } } else if name != "cold" && name != "warm" {
+        if name == "bill" { course.legs = if of.bench.says("wheels") { legs_by_wheel(course.places[0], of.bench.number("only")) } else if of.bench.says("turns") { legs_by_turns(course.places[0], of.bench.says("plays"), of.bench.number("only")) } else if of.bench.says("jumps") { legs_jumped(course.places[0], course.places[1]) } else if of.bench.number("rests") is .Some(_) { legs_rested(course.places[0]) } else { legs_billed(course.places[0]) } } else if name == "opened near" { course.legs = if course.clicks is .Some(_) { legs_clicked() } else { legs_opened(if of.bench.says("even") { .Some(course.places[0]) } else { .None }) } } else if name == "leapt" { course.legs = legs_leapt() } else if name == "flung" { course.legs = legs_flung() } else if course.steps { course.legs = legs_stepped(course.places[0]) } else if name == "dragged" || name == "let go" { course.legs = if course.swings is .Some(_) && name == "dragged" { legs_swung() } else { legs_dragged() } } else if name != "cold" && name != "warm" {
             course.legs = if name == "playing" { legs_played() } else { legs_fast() }
             course.plays = true
             course.motion.place(mut course.camera, course.places[0], .Some(2900.0f32), of.bench.basis.picked_land())

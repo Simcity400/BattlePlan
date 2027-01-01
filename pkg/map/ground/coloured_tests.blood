@@ -47,3 +47,17 @@ test "ground that changes again while a camera rests is noted once, and what is 
     changed.drop_first(1)
     assert changed.is_empty()
 }
+
+test "colours by place serve while the wheel turns, but not where a place looks otherwise from another height" {
+    assert serves_at(700.0, 640.0, false) && serves_at(700.0, 800.0, false) && serves_at(1500.0, 1300.0, true)
+    // Too few texels, too little of the picture; borders and snow from below; stripes from below.
+    for (made_at, height, has_stripes) in [(700.0f32, 500.0f32, false), (700.0, 1000.0, false), (400.0, 340.0, false), (340.0, 400.0, false), (1300.0, 1190.0, true)] { assert !serves_at(made_at, height, has_stripes) }
+}
+
+test "a place beside the layer is shaded as the shader has it, and laid over other land there is nothing of it" {
+    let text = "$MAIN\n{\nfloat3 vOut = 1.0f;\nreturn float4( vOut, 0.0f );\n}\n"
+    let (whole, over) = (zooming(text) ?? "", zoomed_over(text) ?? "")
+    assert whole.ends_with("$LIES_THERE}\n\nfloat3 vOut = 1.0f;\nreturn float4( vOut, 0.0f );\n}\n")
+    assert std.text.contains(over, "clip( 0.5f - bpBeside );") && !std.text.contains(over, "vOut")
+    assert zooming("float4 other() { return 1.0f; }") is .None && zoomed_over("float4 other() { return 1.0f; }") is .None
+}

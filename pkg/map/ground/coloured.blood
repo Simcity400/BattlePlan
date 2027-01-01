@@ -14,6 +14,15 @@ priv const SEEN_FROM_EDGE: f32 = 1.35
 const SUN_FORMAT: wgpu.TextureFormat = .Rg11B10Ufloat
 /// And never fewer than so many for each pixel of the map: from high above coasts and borders, which the game has by its pixels, would run together.
 priv const FOR_A_PLACE: f32 = 1.0
+/// While the wheel turns the layer goes on serving at so many times the height that it was made for: below that it has too few texels for a pixel, and above it too much of the picture lies beside it. Pixels beside it are shaded in place.
+priv const SERVES_FROM: f32 = 0.75
+priv const SERVES_TO: f32 = 1.3
+/// But only where the colours of a place don't hang on the height: borders, snow and mud do below the first, stripes below the second. These are the numbers of the checked shader and all it includes.
+priv const STANDS_FROM: f32 = 350.0
+priv const STRIPES_STAND_FROM: f32 = 1200.0
+priv fn stands_from(has_stripes: bool) -> f32 { if has_stripes { STRIPES_STAND_FROM } else { STANDS_FROM } }
+/// Whether colours made at one height are right at another, and fine enough there.
+fn serves_at(made_at: f32, height: f32, has_stripes: bool) -> bool { made_at.min(height) >= stands_from(has_stripes) && height >= made_at * SERVES_FROM && height <= made_at * SERVES_TO }
 /// Texels around what is seen, for the texels beside a place.
 priv const RIM: i64 = 4
 /// No picture is dearer for this than the land drawn as ever. While the camera moves the layer is only gone on with when it is whole, with so many texels at most for what comes into sight and what has changed together: `AT_ONCE`. Where that is not enough the land is
@@ -49,6 +58,19 @@ priv const NARROWER_NEAR: f32 = 5.2
 fn finds_place(narrower: str) -> str { "float2 bpTexel = Input.prepos.xz * bpPlace.xy + bpPlace.zw - 0.5f;\nfloat2 bpWhole = floor( bpTexel );\nfloat2 bpAt = ( bpWhole + saturate( ( bpTexel - bpWhole - 0.5f ) * $narrower + 0.5f ) + 0.5f ) * bpSides.zw;\n" }
 /// The pixel stage of land that looks its place up.
 fn looks_up() -> str { "float4 main( VS_OUTPUT_TERRAIN Input ) : PDX_COLOR\n{\n${finds_place(NARROWER)}return tex2Dlod( TerrainDiffuse, float4( bpAt, 0.0f, 0.0f ) );\n}\n" }
+
+/// The same while the wheel turns: the game's own shader where a place lies beside the layer. Four pixels that a card shades together go the same way, for that shader asks how far they lie apart.
+priv const LIES_BESIDE: str = "float2 bpIn = step( bpKnown.xy, bpTexel ) * step( bpTexel, bpKnown.zw );\nfloat bpBeside = 1.0f - bpIn.x * bpIn.y;\nbpBeside += abs( ddx( bpBeside ) );\nbpBeside += abs( ddy( bpBeside ) );\n"
+priv const LIES_THERE: str = "return tex2Dlod( HeightNormal, float4( bpAt, 0.0f, 0.0f ) );\n"
+fn zooming(text: str) -> Option<str> {
+    let start = (try text.find(MAIN)).ok()?
+    let body = text[start + MAIN.len()..].clone()
+    let opens = (try body.find("{")).ok()?
+    .Some("$MAIN\n{\n${finds_place(NARROWER)}${LIES_BESIDE}if ( bpBeside < 0.5f )\n{\n$LIES_THERE}\n${body[opens + 1..]}")
+}
+/// And when it is laid over land that is there: nothing beside the layer.
+fn zoomed_over(text: str) -> Option<str> { if std.text.contains(text, MAIN) { .Some("$MAIN\n{\n${finds_place(NARROWER)}${LIES_BESIDE}clip( 0.5f - bpBeside );\n$LIES_THERE}\n") } else { .None } }
+const ZOOM_BLOCK: (u32, str) = (3, "float4 bpPlace;\nfloat4 bpSides;\nfloat4 bpKnown;")
 
 /// The shader takes the coarser or finer version of the ground's pictures by how much of the ground a pixel holds, and where two kinds of ground meet these differ in tone. The layers have more texels than the picture has pixels, so by place every look that finds its version by itself is told by how many steps, to take the one that the picture has: those of the ground here, those of mud, snow and borders in the line ahead of the code.
 priv const VERSION: str = "mipmapLevel( vTileRepeat ) - 0.5f"
@@ -104,6 +126,10 @@ pub struct ColouredGround {
     out: LandShown
     /// The same, laid over other land by a share.
     over: LandShown
+    /// Both while the wheel turns. None near the ground, where nothing serves then.
+    zoom: Vec<LandShown> = []
+    /// Whether this picture is one of those.
+    zooms: bool = false
     /// The squares of what is shaded.
     land: Land
     layers: Vec<map.base.CardPicture> = []
@@ -166,7 +192,10 @@ priv fn open_coloured(ground: Ground, relief: map.world.Relief, opening: Opening
     }
     let (over, out) = (made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } }, made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } })
     let into = made.pop() catch { std.NotFound {} => fail shade.ShaderFault { why: "no pass" } }
-    ColouredGround { near, into, out, over, land: Land.new(ground.map, .None) }
+    let own = ColouredGround { near, into, out, over, land: Land.new(ground.map, .None) }
+    if near { return own }
+    for which in [LandPass.Zooming, LandPass.ZoomedOver] { if move (try made_land(relief, opening.making(), ground.land, which)) is .Ok(made_) { own.zoom.push(made_.shown) } }
+    own
 }
 
 fn ColouredGround.release(mut own: ColouredGround) needs { wgpu.Gpu } {
@@ -176,6 +205,10 @@ fn ColouredGround.release(mut own: ColouredGround) needs { wgpu.Gpu } {
     own.out.laid.release()
     own.over.tied.release()
     own.over.laid.release()
+    for shown in mut own.zoom {
+        shown.tied.release()
+        shown.laid.release()
+    }
     own.land.release()
     own.drop_layers()
     for rested in mut own.rested { rested.release() }
@@ -184,6 +217,7 @@ fn ColouredGround.release(mut own: ColouredGround) needs { wgpu.Gpu } {
 priv fn ColouredGround.drop_layers(mut own: ColouredGround) needs { wgpu.Gpu } {
     own.out.tied.untie()
     own.over.tied.untie()
+    for shown in mut own.zoom { shown.tied.untie() }
     for layer in own.layers { layer.release() }
     own.layers.clear()
 }
@@ -195,9 +229,10 @@ fn ColouredGround.lose(mut own: ColouredGround, why: str) {
     own.fills.clear()
     own.changed.clear()
     own.is_lost = true
+    own.zooms = false
 }
 /// Whether this picture can look all of its land up.
-fn ColouredGround.is_whole(own: ColouredGround) -> bool { !own.is_lost && own.has == own.wanted && !own.wanted.is_empty() }
+fn ColouredGround.is_whole(own: ColouredGround) -> bool { !own.is_lost && (own.zooms || own.has == own.wanted && !own.wanted.is_empty()) }
 
 /// Where the camera stands among the numbers of a picture. The colours of a place ask for its height alone, which is compared by itself.
 priv const OF_THE_EYE: [u32; 3] = [208, EYE_HEIGHT, 216]
@@ -210,6 +245,12 @@ priv fn is_level(height: f32, before: f32) -> bool { (height - before).abs() <= 
 fn ColouredGround.place_in(own: ColouredGround, copy: f32) -> [f32; 8] {
     let (wide, high) = (std.num.max(own.side[0], 1).to_f32(), std.num.max(own.side[1], 1).to_f32())
     [own.scale, -own.scale, copy * own.scale, 0.0f32, if own.near { SEEN_FROM_EDGE * own.finer.exp2() } else { wide }, if own.near { NARROWER_NEAR / own.dense } else { high }, 1.0f32 / wide, 1.0f32 / high]
+}
+
+/// The same with what lies there, in texels: half a texel within its ends.
+priv fn ColouredGround.known_in(own: ColouredGround, copy: f32) -> [f32; 12] {
+    let place = own.place_in(copy)
+    [place[0], place[1], place[2], place[3], place[4], place[5], place[6], place[7], own.has.west.to_f32() + 0.5f32, own.has.north.to_f32() + 0.5f32, own.has.east.to_f32() - 1.5f32, own.has.south.to_f32() - 1.5f32]
 }
 
 /// The numbers of the picture that the colours of a place are made with.
@@ -238,7 +279,10 @@ fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f
     if own.stood == 1 { own.has_moved = was_moving && own.is_whole() }
     own.camera = .Some((seen.camera, seen.size))
     own.quiet = std.num.min(own.quiet + 1, 2)
-    if own.pauses || own.stood == STAYS_READY && !own.is_whole() || !stays_level || seen.camera.is_free() || own.near != (seen.shadows is .Some(_) || constants.number(first, map.base.FOG_FADE) != 0.0f32) {
+    // What was whole when the wheel began to turn serves until the camera has stood for as long as the exact land needs to come through.
+    let zooms = own.zoom.len() == 2 && own.is_whole() && !is_level(height, own.made_at) && own.stood <= GOES_OVER_IN && serves_at(own.made_at, height, given.has_stripes)
+    let was_zooming = own.zooms
+    if own.pauses || own.stood == STAYS_READY && !own.is_whole() || !stays_level && !zooms || seen.camera.is_free() || own.near != (seen.shadows is .Some(_) || constants.number(first, map.base.FOG_FADE) != 0.0f32) {
         own.lose("the camera or the fog")
         own.idle = std.num.min(own.idle + 1, GIVES_BACK)
         if own.idle < GIVES_BACK || own.layers.is_empty() { return was_busy }
@@ -259,6 +303,21 @@ fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f
         own.lose("numbers")
         return was_busy
     }
+    if zooms && own.now == own.held {
+        let strips: Vec<Region> = []
+        if own.recolour(seen.copies, mut strips) is .None {
+            own.lose("too much at once")
+            return was_busy
+        }
+        own.zooms = true
+        let changed = own.shade(strips, given, card, mut constants, mut writes)? || !was_zooming || was_busy || !own.fills.is_empty()
+        let block = constants.add_floats(own.known_in(seen.copies[0]))
+        if own.zoom[0].own_block != block { changed = true }
+        for shown in mut own.zoom { shown.own_block = block }
+        for at in 1..seen.copies.len() { let _ = constants.add_floats(own.known_in(seen.copies[at])) }
+        return changed
+    }
+    own.zooms = false
     let fits = own.now == own.held && !own.is_lost && is_level(height, own.made_at)
     let was_whole = fits && own.has == own.wanted
     let ends = piece.ends()
@@ -293,15 +352,7 @@ fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f
     if was_whole && recoloured + missing <= AT_ONCE {
         own.has = own.has.grow(own.wanted, AT_ONCE, mut strips)
     } else if own.stood > 0 { own.has = own.has.grow(own.wanted, std.num.max(own.room() - recoloured, 0), mut strips) } else { own.has = own.has.with(own.wanted) }
-    for strip in strips { own.put_fills(strip, seen.copies, mut constants) }
-    if !strips.is_empty() {
-        let all = strips[0]
-        for strip in strips { all = Region { west: std.num.min(all.west, strip.west), north: std.num.min(all.north, strip.north), east: std.num.max(all.east, strip.east), south: std.num.max(all.south, strip.south) } }
-        let replaced = own.land.lie_under(given.ground, given.heights, [all.west.to_f32() / scale, -all.south.to_f32() / scale, all.east.to_f32() / scale, -all.north.to_f32() / scale], seen.copies, card, mut writes)?
-        let nothing: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
-        if own.into.fit(own.land, given.ground, .All, SeaFloor {}, nothing, card, mut writes)? || replaced { changed = true }
-        own.into.own_block = constants.add_floats([own.finer, 0.0f32, 0.0f32, 0.0f32])
-    }
+    if own.shade(strips, given, card, mut constants, mut writes)? { changed = true }
     // Where a place of the map lies in the layers, for each copy of the map.
     for at in 0..seen.copies.len() {
         let place = own.place_in(seen.copies[at])
@@ -313,6 +364,22 @@ fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f
         }
     }
     changed || was_busy || !own.fills.is_empty()
+}
+
+/// Has the strips shaded in this picture. Whether commands that were finished ahead no longer fit.
+priv fn ColouredGround.shade(mut own: ColouredGround, strips: [Region], given: GroundGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if strips.is_empty() { return false }
+    let (copies, scale) = (given.seen.copies, own.scale)
+    let all = strips[0]
+    for strip in strips {
+        own.put_fills(strip, copies, mut constants)
+        all = Region { west: std.num.min(all.west, strip.west), north: std.num.min(all.north, strip.north), east: std.num.max(all.east, strip.east), south: std.num.max(all.south, strip.south) }
+    }
+    let replaced = own.land.lie_under(given.ground, given.heights, [all.west.to_f32() / scale, -all.south.to_f32() / scale, all.east.to_f32() / scale, -all.north.to_f32() / scale], copies, card, mut writes)?
+    let nothing: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
+    let changed = own.into.fit(own.land, given.ground, .All, SeaFloor {}, nothing, card, mut writes)? || replaced
+    own.into.own_block = constants.add_floats([own.finer, 0.0f32, 0.0f32, 0.0f32])
+    changed
 }
 
 /// A piece of the ground on a copy of the map, with the texel around it.
@@ -417,6 +484,11 @@ fn ColouredGround.bind(mut own: ColouredGround, land: Land, relief: map.world.Re
     let views = views_of(if own.near { LOOKED_UP_LAND } else { COLOURED_LAND }, relief, pictures, layers)
     if own.out.bind(land, constants, views, no_cube, card)? { changed = true }
     if own.over.bind(land, constants, views, no_cube, card)? { changed = true }
+    if own.zooms {
+        let there = no_own(relief)
+        there.pictures[0] = own.layers[0].view_
+        for shown in mut own.zoom { if shown.bind(land, constants, views_of(LOOKED_UP_LAND, relief, pictures, there), no_cube, card)? { changed = true } }
+    }
     changed
 }
 
@@ -431,6 +503,9 @@ fn ColouredGround.fill(own: ColouredGround, ground: Ground, constants: map.base.
     }
     pass.end()
 }
+
+/// What this picture looks its land up with: by itself, or laid over other land.
+priv fn ColouredGround.shown(own: ColouredGround, over: u64) -> view LandShown from { own } { if own.zooms { own.zoom[over] } else if over == 0 { own.out } else { own.over } }
 
 // ---- What a view does with it.
 
@@ -497,9 +572,9 @@ pub fn GroundView.lies_over(view_: GroundView) -> f32 {
     if stood == 0 || stood > GOES_OVER_IN || !own.has_moved { 0.0f32 } else { 1.0f32 - stood.to_f32() / (GOES_OVER_IN + 1).to_f32() }
 }
 /// Lays it over the land of a copy that is drawn already.
-pub fn GroundView.lay_over(view_: GroundView, ground: Ground, constants: map.base.Constants, copy: u32, share: f32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { for own in view_.coloured { if own.is_whole() { own.over.draw(ground, constants, .Some(copy), mut pass, .None, share) } } }
+pub fn GroundView.lay_over(view_: GroundView, ground: Ground, constants: map.base.Constants, copy: u32, share: f32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { for own in view_.coloured { if own.is_whole() { own.shown(1).draw(ground, constants, .Some(copy), mut pass, .None, share) } } }
 /// Draws the land of a copy as `draw_land` does, looked up.
 pub fn GroundView.draw_coloured(view_: GroundView, ground: Ground, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
-    for own in view_.coloured { if own.is_whole() { own.out.draw(ground, constants, .Some(copy), mut pass) } }
+    for own in view_.coloured { if own.is_whole() { own.shown(0).draw(ground, constants, .Some(copy), mut pass) } }
     if view_.hides { for shown in view_.hidden { shown.draw(ground, constants, .Some(copy), mut pass) } }
 }
