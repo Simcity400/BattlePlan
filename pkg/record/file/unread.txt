@@ -155,7 +155,7 @@ pkg/map/view/view.blood View.pass_texts: PassedHours.tell hands each failed hour
 pkg/map/view/view_drawn.blood View.prepare_figures View.prepare_flat_over View.write View.write_ground View.write_picture: use the layers of an already read hour and pass graphics failures on as wgpu.CardFault
 
 # Kept by the map for a whole history.
-pkg/map/view/held.blood Held.at_first Held.at_first_with: read_still asks the file behind them and gives the load up with the words
+pkg/map/view/held.blood Held.at_first Held.at_first_with kinds_at: read_still asks the file behind them and gives the load up with the words
 pkg/map/view/held.blood Held.read Held.read_if Held.read_on Held.read_on_at_once Held.read_on_if: HeldNews.unread, with which Held.take changes nothing, so the step is read again
 pkg/map/view/held.blood Held.read_past Held.past_found Held.past_part Held.raids_of: read_past checks Container.answered after all stretches finish. Held.take drops the whole unread step and lacks_past asks again
 pkg/map/view/held.blood Held.anew: none, and read_newer tries it again a second later
