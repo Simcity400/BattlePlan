@@ -76,12 +76,15 @@ priv const LEADER_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .Characters, columns: "" }
     record.derive.Reads { table: .CharacterRoleTraits, columns: "*" }
 ]
-priv const LAND_READS: [record.derive.Reads; 13] = [
-    record.derive.Reads { table: .LandCombatDivisionModifiers, columns: "*" }
+/// Only a hover on a division count needs these.
+const FORCE_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .DivisionLandInputs, columns: "manpower" }
     record.derive.Reads { table: .DivisionEquipment, columns: "variant_handle amount_raw" }
     record.derive.Reads { table: .NewDivisionEquipment, columns: "variant_handle amount_raw" }
     record.derive.Reads { table: .VariantDefinitions, columns: "classifier_flags" }
+]
+priv const LAND_READS: [record.derive.Reads; 9] = [
+    record.derive.Reads { table: .LandCombatDivisionModifiers, columns: "*" }
     record.derive.Reads { table: .DivisionTemplateIcons, columns: "*" }
     record.derive.Reads { table: .DivisionTemplates, columns: "*" }
     record.derive.Reads { table: .WeatherProvinces, columns: "snow" }

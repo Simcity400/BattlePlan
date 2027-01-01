@@ -19,7 +19,7 @@ test "the battle asks for the rows of its own divisions including reserves on ei
     battle.sides[1].committed = [13]
     battle.sides[1].reserves = [14]
     frame.put(record.derive.Held.of_rows([battle], .Complete, .Some(24))?)
-    let own = [one for one in record.derive.gathered(reads()) if std.slice.any(BY_DIVISION, { table => table == one.table })]
+    let own = [one for one in record.derive.gathered(FORCE_READS) if std.slice.any(BY_DIVISION, { table => table == one.table })]
     let asked = force_rows(frame, 0, own)
     assert asked.len() == 3
     for part in asked {

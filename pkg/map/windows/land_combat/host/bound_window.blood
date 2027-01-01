@@ -42,6 +42,7 @@ pub struct Clicked { pub path: str, pub rect: [f32; 4], pub order: u64, pub row:
 @derive(Eq)
 pub struct HoverArea {
     pub rect: [f32; 4]
+    pub is_division_count: bool = false
     pub text: Option<str> = .None
     pub later: Option<str> = .None
     pub shortcut: Option<str> = .None
@@ -269,10 +270,10 @@ priv fn BoundWindow.tell_all(mut own: BoundWindow, hovers: bool, all: Lent) {
     let found: Vec<Hung> = []
     own.root.gather(own.templates, all, mut found)
     for one in move found {
-        let Hung { place, anchor, text, later, shortcut, .. } = move one
+        let Hung { place, anchor, text, later, shortcut, is_division_count, .. } = move one
         if seen_part(place, [0, 0]) is .None { continue }
         own.hung.push(HungPlace { place, anchor })
-        own.hovers.push(HoverArea { rect: [0.0, 0.0, 0.0, 0.0], text, later, shortcut })
+        own.hovers.push(HoverArea { rect: [0.0, 0.0, 0.0, 0.0], text, later, shortcut, is_division_count })
     }
 }
 priv fn BoundWindow.take_heard(mut own: BoundWindow, move heard: Heard) {

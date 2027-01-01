@@ -370,7 +370,7 @@ priv fn Piece.show_row(
 }
 
 /// A hover on the window, counted from its corner. `order` is its place among all: a later one lies above.
-struct Hung { order: u64, place: map.gui.files.Region, anchor: HoverAnchor, text: Option<str>, later: Option<str>, shortcut: Option<str> }
+struct Hung { order: u64, place: map.gui.files.Region, anchor: HoverAnchor, text: Option<str>, later: Option<str>, shortcut: Option<str>, is_division_count: bool }
 
 /// Gathers the hovers of the last layout (Rust: `hover_regions`), those of rows where their grids lie.
 fn Piece.gather(piece: Piece, templates: [Template], all: Lent, mut out: Vec<Hung>) {
@@ -400,7 +400,7 @@ fn Piece.gather(piece: Piece, templates: [Template], all: Lent, mut out: Vec<Hun
         if !own.takes_hover() && !(whole_window != NO_WIDGET && own.hover_owned) { continue }
         let anchor = own.tooltip_anchor
         if anchor == .Pointer && authored is .Some(one) { anchor = .Authored(one) }
-        found.push(Hung { order, place, anchor, text: own.tooltip.clone(), later: own.tooltip_description.clone(), shortcut: own.tooltip_shortcut.clone() })
+        found.push(Hung { order, place, anchor, text: own.tooltip.clone(), later: own.tooltip_description.clone(), shortcut: own.tooltip_shortcut.clone(), is_division_count: own.is_division_count })
     }
     for seat in piece.seats {
         let holder = layout.holders[seat.holder]
@@ -412,7 +412,7 @@ fn Piece.gather(piece: Piece, templates: [Template], all: Lent, mut out: Vec<Hun
     found.sort_by_key { own => own.order }
     for own in move found { out.push(own) }
 }
-priv fn Widget.takes_hover(widget: Widget) -> bool { widget.blocks_hover || widget.tooltip is .Some(_) || widget.tooltip_description is .Some(_) || widget.tooltip_shortcut is .Some(_) }
+priv fn Widget.takes_hover(widget: Widget) -> bool { widget.blocks_hover || widget.is_division_count || widget.tooltip is .Some(_) || widget.tooltip_description is .Some(_) || widget.tooltip_shortcut is .Some(_) }
 /// Counts the holders that no hover of their rows can stand at.
 fn Piece.tell_unhung(piece: Piece, templates: [Template], mut out: std.BTreeMap<str, u64>) {
     let .Some(layout) = piece.instance.layout() else { return }

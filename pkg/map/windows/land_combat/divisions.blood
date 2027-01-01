@@ -186,6 +186,8 @@ fn EntryKit.bind_side(kit: EntryKit, mut out: map.windows.land_combat.host.Bindi
             let label = (try land.words().say(key, [("COUNT", .Text("${lists[reserve].len()}"))])).map_err({ move refusal => content.Refused { why: "Land combat $prefix $kind label is hidden: ${refusal.why}." } })
             let path = "${prefix}_window/${prefix}_${kind}_label"
             out.bind(path, .Text(label))
+            out.values.change(path, { mut widget => widget.is_division_count = true })
+            if !land.desk.asked.forces { continue }
             let summary = try land.summary(lists[reserve])
             let later: Result<str, content.Refused> = if reserve == 1 { try land.words().say("COMBAT_RESERVES", []) } else { .Ok("") }
             out.bind_hover(path, summary, later)

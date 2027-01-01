@@ -515,6 +515,33 @@ test "a window that the files let slide in stands at its place where a single pi
     }
 }
 
+test "only the topmost division count asks for forces, once per hour while pointed at" {
+    let window = CombatWindow.new()
+    window.open(.Land(7), .None)
+    window.set_playing(true)
+    let first = asked(mut window)?
+    let now = OnScreen { at: record.file.RunHour { run: 0, hour: 5 }, seek: 1 }
+    let still = StillStamp { has_scripts: true }
+    let quick = read_for(first, 5, 6, shown("Battle", []))
+    quick.still = still
+    window.offer(quick)
+    assert !first.forces && window.show(.Some(now)) == .Fresh && !window.lacks(now, still)
+    let defines = map.gui.sprites.TooltipDefines { offsets: [0, 0, 0, 0], timing: [0.1f32, 0.2f32, 0.1f32] }
+    window.is_drawn = true
+    window.drawn.hovers = [HoverArea { rect: [0.0, 0.0, 50.0, 50.0], is_division_count: true }, HoverArea { rect: [0.0, 0.0, 10.0, 10.0] }]
+    let _ = window.point(defines, .Some([5.0, 5.0]), .None, 0)
+    assert !asked(mut window)?.forces && !window.lacks(now, still)
+    let _ = window.point(defines, .Some([20.0, 20.0]), .None, 1)
+    let count = asked(mut window)?
+    assert count.forces && window.lacks(now, still)
+    let whole = read_for(count, 5, 6, shown("Battle", []))
+    whole.still = still
+    window.offer(whole)
+    assert !window.lacks(now, still) && window.show(.Some(now)) == .Fresh && !window.lacks(now, still)
+    let _ = window.point(defines, .None, .None, 2)
+    assert !asked(mut window)?.forces && !window.lacks(now, still)
+}
+
 test "a battle's window is read without its closed list of tactics, and once more with it when it stands there" {
     let window = CombatWindow.new()
     window.open(.Land(7), .None)

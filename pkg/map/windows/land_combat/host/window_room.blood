@@ -192,7 +192,9 @@ priv fn WindowRoom.fill_selected(mut room: WindowRoom, given: WindowGiven, selec
     room.go_to(at)
     let by_key: [record.tables.Table] = if selection is .Land(_) { map.windows.land_combat.BY_DIVISION } else { map.windows.regions.BY_KEY }
     let (whole, own): (Vec<record.derive.Wanted>, Vec<record.derive.Wanted>) = ([], [])
-    for one in record.derive.gathered(reads_of(given.world, selection)) {
+    let reads = reads_of(given.world, selection)
+    if selection is .Land(_) { join(mut reads, map.windows.land_combat.FORCE_READS) }
+    for one in record.derive.gathered(reads) {
         if std.slice.any(by_key, { table => table == one.table }) && !room.rows.has_all(one) { own.push(one) } else { whole.push(one) }
     }
     if !room.fill_in_pieces(given, whole) { return }
@@ -410,7 +412,8 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     }
     room.took.clear()
     let clock = std.perf.now_ns()
-    let held = if ask.selection is .State(_) | .Land(_) {
+    let with_forces = ask.forces && ask.selection is .Land(_)
+    let held = if ask.selection is .State(_) || with_forces {
         room.fill_selected(given, ask.selection)
         record.hour.Held.at(at.hour)
     } else { room.fill(given, reads_of(given.world, ask.selection)) }
@@ -421,7 +424,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     }
     if ask.selection is .Raid(_) | .RaidReport(_) { return room.read_raid(given, scripts, ask, move made) }
     if ask.selection is .NavalRegion(_) { room.rows.note_dominance(given.on, given.moment) }
-    if ask.selection is .Land(_) { room.rows.note_samples(given.on, given.moment, [.DivisionEquipment, .NewDivisionEquipment]) }
+    if with_forces { room.rows.note_samples(given.on, given.moment, [.DivisionEquipment, .NewDivisionEquipment]) }
     let sampled_state = false
     if ask.selection is .State(_) && given.on.run(at.run) is .Some(run) && run.directory.table(.Recorded(record.tables.Table.StateBuildingInputs.id())) is .Some(table) {
         sampled_state = table.column(.Value(record.derive.column_at(.StateBuildingInputs, "population_sources").to_u16())).is_some()

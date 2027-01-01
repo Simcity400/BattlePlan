@@ -17,6 +17,8 @@ pub struct WindowAsk {
     pub details: bool
     /// Whether the list of tactics beside a battle on land is written too. It stands closed until somebody opens it and costs more than the window, so a window that opens is read without it, and once more with it behind its picture.
     pub tactics: bool
+    /// Like the tactics, the forces can be added to an already displayed hour.
+    pub forces: bool = false
     pub air: AirMenu
     /// Count the changes of the air window's buttons, and the windows opened so far.
     settings: u64
@@ -89,6 +91,7 @@ pub struct CombatWindow {
     pub offset: [f32; 2]
     pub dragging: bool
     pub tactics_open: bool
+    over_count: bool = false
     playing: bool
     strict: bool
     settled: bool
@@ -395,6 +398,7 @@ pub fn CombatWindow.configure_air(mut own: CombatWindow, details: bool, range: u
 pub fn CombatWindow.ask(mut own: CombatWindow, country: map.layers.run.Country, fog: bool, nato: bool) -> Option<WindowAsk> {
     if !own.is_open() { return .None }
     own.follow_choices(country, fog, nato)
+    own.asked[0].forces = own.over_count
     .Some(own.asked[0].clone())
 }
 /// Update the question before matching an answer, including while the last read is still out.
@@ -438,7 +442,8 @@ pub fn CombatWindow.wants(own: CombatWindow, now: OnScreen, world: map.world.Wor
 fn CombatWindow.lacks(own: CombatWindow, now: OnScreen, still: StillStamp) -> bool {
     if own.selection is .None || !still.is_compared { return false }
     let is_read = own.pending.any({ made => own.is_asked(made.ask) && now.accepts(made.viewer) && made.seek == now.seek && made.at.run == now.at.run && (made.at == now.at || made.held.holds(now.at.hour)) && !made.still.is_outdated(still, made.is_full) })
-    !is_read && !(own.stands_for(now) && !own.answer[0].is_older && !own.answer[0].still.is_outdated(still, own.answer[0].is_full))
+    if is_read { return false }
+    !own.stands_for(now) || own.answer[0].is_older || own.answer[0].still.is_outdated(still, own.answer[0].is_full) || own.over_count && !own.answer[0].ask.forces
 }
 /// Whether the window stands at the hour and only its list of tactics was not read yet. While time plays nobody reads that before he opens it.
 pub fn CombatWindow.lacks_tactics(own: CombatWindow, now: OnScreen) -> bool {
@@ -989,6 +994,7 @@ pub fn CombatWindow.point(mut own: CombatWindow, defines: map.gui.sprites.Toolti
 priv fn CombatWindow.point_among(mut own: CombatWindow, hovers: [HoverArea], defines: map.gui.sprites.TooltipDefines, point: Option<[f32; 2]>, under: Option<MapHover>, now: u64, expire: bool) -> bool {
     let found: Option<u64> = .None
     if own.is_drawn && point is .Some(at) { for index in 0..hovers.len() { if map.base.rect_holds(hovers[index].rect, at) { found = .Some(index) } } }
+    own.over_count = found is .Some(index) && hovers[index].is_division_count
     let hit: Option<map.gui.sprites.TooltipHit> = .None
     let province: Option<u32> = .None
     let anchor: Option<map.gui.sprites.Explicit> = .None
