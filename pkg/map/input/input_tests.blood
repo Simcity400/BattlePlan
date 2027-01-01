@@ -3009,8 +3009,15 @@ test "opening or pressing an air region keeps the land battle in front at game s
         live.over[0].stack.compact = true
         live.over[0].raise_window(AIR_WINDOW)
         let compact = live.over[0].window_order()
+        live.over[0].controls.find.toggle(1.0f32)
+        live.over[0].settle()
+        live.over[0].stack.compact = !fits_screen([1280, 720])
+        live.over[0].settle()
+        let enlarged = live.over[0].window_order()
+        let top = live.over[0].stack.top()
         close_test_map(move live)
         assert opened == [AIR_WINDOW, MAIN_WINDOW] && pressed == .Some(.Window) && compact == [MAIN_WINDOW, AIR_WINDOW]
+        assert enlarged == opened && top == .Some(.Find)
     }
 }
 test "a changed map has the windows that stand open when it takes the place of the shown one, and where they stand" {
