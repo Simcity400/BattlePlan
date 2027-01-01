@@ -93,8 +93,11 @@ test "what the files leave open is refused only where the pass needs it" {
     let open = content()
     open.provinces[4].terrain = .Err("terrain unknown")
     assert after(open, 3, blank.clone(), [.Some(1)])?.cursor == 1
+    open.provinces[1].neighbours.push(77)
+    assert (try after(open, 1, blank.clone(), [.Some(1)])) is .Err(broken) && broken.why == "weather province 1: neighbour 77 outside the weather array"
     open.provinces[1].terrain = .Err("terrain unknown")
     assert (try after(open, 1, blank.clone(), [.Some(1)])) is .Err(refused) && refused.why == "weather province 1: terrain unknown"
+    open.provinces[1].neighbours.truncate(3)
     open.provinces[1].terrain = .Ok(.None)
     open.periods.insert(20, .Err("bound unported"))
     assert (try after(open, 1, blank.clone(), [.Some(1)])) is .Err(unported) && unported.why == "weather province 2: region 20: bound unported"
@@ -279,4 +282,40 @@ test "all threads work out an hour as one does, over the whole world and over a 
         assert (try one.advance(plan, .Some(1), false, mut scratch)) is .Err(first) && (try all.advance_by_all(plan, .Some(1), mut scratch)) is .Err(second) && first.why == second.why && first.why.contains("no terrain")
         assert all == before
     }
+}
+
+test "a replay takes new seasons at midnight and with another plan on the same day" {
+    let midnight = HOUR - 7
+    let date = game.time.weather_period.period_date(midnight)
+    let first = content()
+    first.settings.provinces_per_update = std.i32.MIN
+    first.periods.insert(10, .Ok([game.time.weather_period.Period { start: date, end: date, minimum: 400_000, maximum: 400_000 }]))
+    let seeds: Vec<Option<u32>> = [.Some(7), .Some(91)]
+    let memo = Memo.new()
+    for run in 0u64..2 {
+        if run == 1 { seeds[0] = .None }
+        let plan = if run == 0 { Plan.new(first) } else { Plan.new(content()) }
+        let expected = Simulation { hour: midnight - 2, cursor: 1, states: anchored() }
+        let work = Scratch.new()
+        for seed in seeds { expected.advance(plan, seed, false, mut work)? }
+        let read = rows(anchored(), midnight - 2, seeds, expected.witness())
+        assert memo.states(run, midnight, read, .Ok(plan), .None)? == expected.states
+    }
+}
+
+test "a wrapped update tells the changes in cursor order and keeps its witness" {
+    let plan = Plan.new(wide_content(9, 5))
+    let before = [state(i * 20_000, 0, 0, 0) for i in 0i64..9]
+    let one = Simulation { hour: HOUR, cursor: 6, states: before.clone() }
+    let scratch = Scratch.new()
+    scratch.witness = .Some(one.witness())
+    one.advance(plan, .Some(42), true, mut scratch)?
+    assert one.cursor == 2 && one.states.len() == 9 && scratch.witness == .Some(one.witness())
+    let expected: Vec<Changed> = []
+    for slot in [6u32, 7, 8, 0, 1] {
+        let at = slot.to_u64()
+        if before[at].temperature != one.states[at].temperature { expected.push(Changed { slot, before: before[at].temperature, after: one.states[at].temperature }) }
+    }
+    assert expected.len() == 3 && scratch.changed == expected
+    for slot in [0u64, 2, 3, 4, 5, 7] { assert one.states[slot] == before[slot] }
 }

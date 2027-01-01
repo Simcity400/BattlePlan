@@ -222,6 +222,7 @@ priv fn Memo.follow(mut memo: Memo, hour: i32, pass: record.tables.domains.weath
     let own = simulation
     let from = steps(own, anchor)
     let incremental = collect && continued && from + 1 == pass.hours.len()
+    memo.scratch.begin_pass()
     for at in from..pass.hours.len() {
         if stops() {
             memo.is_stopped = true

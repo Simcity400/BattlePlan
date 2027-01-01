@@ -122,13 +122,11 @@ fn Plan.seasons(plan: Plan, date: i32) -> Vec<Season> {
     }
     out
 }
-/// `bounds` out of the season of the province's region. Why one is refused only `bounds` says.
-fn Plan.within(plan: Plan, slot: u64, season: Season) -> Option<(i64, i64)> fails { game.Refused } {
-    match season {
-        .Nothing => .None
-        .Refused => fail game.Refused { why: "" }
-        .Between(minimum, maximum) => match plan.slots[slot].shift { .By(value) => .Some((minimum.wrapping_add(value), maximum.wrapping_add(value))), .Refused(_) => fail game.Refused { why: "" } }
-    }
+/// A failed update reports the season or the terrain before a broken neighbour, as at startup.
+fn Plan.refusal(plan: Plan, slot: u64, date: i32) -> game.Refused {
+    if (try plan.bounds(slot, date)) is .Err(reason) { return reason }
+    if plan.slots[slot].broken is .Some(fault) { return game.Refused { why: plan.faults[fault.to_u64()].clone() } }
+    game.Refused { why: "weather province $slot: could not work out its temperature" }
 }
 
 priv fn region_periods(content: game.weather.temperature.Content, area: u32) -> Result<Vec<game.time.weather_period.Period>, str> {

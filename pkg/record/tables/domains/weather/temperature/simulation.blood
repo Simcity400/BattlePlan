@@ -24,16 +24,20 @@ priv fn average(sum: i64, active: i32) -> i64 {
     sum.wrapping_mul(SCALE) / denominator
 }
 
+@inline
 priv fn average_by(sum: i64, active: i32, divisor: Reciprocal) -> i64 {
     let magnitude = sum.unsigned_abs()
     if divisor.factor == 0 || magnitude >= 0x8000_0000 { return average(sum, active) }
     let quotient = (magnitude.wrapping_mul(divisor.factor) >> divisor.shift).to_i64()
-    if sum < 0 { 0 - quotient } else { quotient }
+    let sign = sum >> 63
+    (quotient ^ sign).wrapping_sub(sign)
 }
 
+@inline
 priv fn smooth(value: i64, target: i64, factor: i64) -> i64 { (target.wrapping_sub(value).wrapping_mul(factor) / SCALE).wrapping_add(value) }
 
 /// The game's random number for a province and hour, from 0 to 99,999.
+@inline
 pub fn roll(input: u32, draw: u32 = 0) -> i32 {
     let a = input.wrapping_mul(0x7eb8_da44)
     a = ((a >> 8) ^ a).wrapping_add(0x10d8_365e)
@@ -81,16 +85,32 @@ priv fn mixed(word: u64) -> u64 {
 
 /// What a pass keeps between two hours, so that it needs no new memory.
 pub struct Scratch {
-    priv staged: Vec<(u32, State, bool)>
+    /// Only the hours of one call to Memo.follow are known to share their plan.
+    priv follows: bool = false
+    priv date: Option<i32> = .None
+    priv seasons: Vec<Season> = []
     /// The provinces that the last hour changed, if anybody asked.
     pub changed: Vec<Changed>
     /// The witness of the states as they are, if it is known.
     pub witness: Option<u64>
-    /// The states of a whole hour, for `Simulation.advance_by_all`.
+    /// The finished states of the window in cursor order, before they replace the previous hour together.
     priv next: Vec<State>
 }
 
-pub fn Scratch.new() -> Scratch { Scratch { staged: [], changed: [], witness: .None, next: [] } }
+pub fn Scratch.new() -> Scratch { Scratch { changed: [], witness: .None, next: [] } }
+
+fn Scratch.begin_pass(mut scratch: Scratch) {
+    scratch.follows = true
+    scratch.date = .None
+}
+
+priv fn Scratch.prepare(mut scratch: Scratch, plan: Plan, date: i32, span: u64) {
+    while scratch.next.len() < span { scratch.next.push(State { temperature: 0, drift: 0, staged: 0, working: 0 }) }
+    scratch.next.truncate(span)
+    if scratch.follows && scratch.date == .Some(date) { return }
+    scratch.seasons = plan.seasons(date)
+    scratch.date = .Some(date)
+}
 
 /// Goes on by one hour. Without a seed the weather stood still.
 pub fn Simulation.advance(mut simulation: Simulation, plan: Plan, seed: Option<u32>, collect: bool, mut scratch: Scratch) fails { game.Refused } {
@@ -106,36 +126,49 @@ priv fn update(mut simulation: Simulation, plan: Plan, hour: i32, seed: u32, col
     if count > 0x7fff_ffff { fail game.Refused { why: "weather province count exceeds i32" } }
     let (span, next) = window_span(simulation.cursor, plan.settings.provinces_per_update, count.to_i32())?
     let date = game.time.weather_period.period_date(hour)
-    scratch.staged.clear()
-    let slot = simulation.cursor.to_u64()
-    let seasons = plan.seasons(date)
-    for _ in 0..span {
-        if plan.slots[slot].active {
-            let season = if plan.slots[slot].periods is .Some(place) { seasons[place.to_u64()] } else { Season.Nothing }
-            // Of one that is refused only `bounds` says why.
-            let bounds = plan.within(slot, season) catch { _ => plan.bounds(slot, date)? }
-            let (state, commit, _) = stage_in(plan, simulation.states, slot, bounds, seed)?
-            scratch.staged.push((slot.to_u32(), state, commit))
-        }
-        slot += 1
-        if slot == count { slot = 0 }
+    let begins = simulation.cursor.to_u64()
+    scratch.prepare(plan, date, span.to_u64())
+    if stage_window(plan, simulation.states, scratch.seasons, seed, begins, mut scratch.next.view_of_mut()) is .Some(slot) {
+        fail plan.refusal(slot, date)
     }
-    for (place, staged, commit) in scratch.staged {
-        let state = staged
-        if commit {
-            state.temperature = state.staged
-            state.drift = state.working
-        }
-        let before = simulation.states[place.to_u64()].temperature
-        if before != state.temperature {
-            if scratch.witness is .Some(known) {
-                scratch.witness = .Some(known.wrapping_sub(province_witness(place, before)).wrapping_add(province_witness(place, state.temperature)))
+    if collect || scratch.witness.is_some() {
+        let slot = begins
+        for state in scratch.next {
+            let before = simulation.states[slot].temperature
+            if before != state.temperature {
+                let place = slot.to_u32()
+                if scratch.witness is .Some(known) {
+                    scratch.witness = .Some(known.wrapping_sub(province_witness(place, before)).wrapping_add(province_witness(place, state.temperature)))
+                }
+                if collect { scratch.changed.push(Changed { slot: place, before, after: state.temperature }) }
             }
-            if collect { scratch.changed.push(Changed { slot: place, before, after: state.temperature }) }
+            slot += 1
+            if slot == count { slot = 0 }
         }
-        simulation.states[place.to_u64()] = state
     }
+    simulation.commit(begins, mut scratch)
     simulation.cursor = next
+}
+
+/// Read only the previous hour. A refusal leaves it intact and gives the first offending slot.
+priv fn stage_window(plan: Plan, before: [State], seasons: [Season], seed: u32, begins: u64, mut out: [State]) -> Option<u64> {
+    let slot = begins
+    for at in 0..out.len() {
+        if stage_in(plan, before, slot, seasons, seed, mut out[at]).is_none() { return .Some(slot) }
+        slot += 1
+        if slot == before.len() { slot = 0 }
+    }
+    .None
+}
+
+/// A window can cross the end of the province array once.
+priv fn Simulation.commit(mut simulation: Simulation, begins: u64, mut scratch: Scratch) {
+    let length = scratch.next.len()
+    if length == 0 { return }
+    if begins == 0 && length == simulation.states.len() { std.mem.swap(mut simulation.states, mut scratch.next); return }
+    let first = std.num.min(length, simulation.states.len() - begins)
+    simulation.states.items.copy_from_slice(begins, scratch.next, 0, first)
+    if first < length { simulation.states.items.copy_from_slice(0, scratch.next, first, length - first) }
 }
 
 /// So many provinces are worth handing to another thread.
@@ -148,42 +181,29 @@ pub fn Simulation.advance_by_all(mut simulation: Simulation, plan: Plan, seed: O
     let (span, next) = window_span(simulation.cursor, plan.settings.provinces_per_update, count.to_i32())?
     let date = game.time.weather_period.period_date(hour)
     let begins = simulation.cursor.to_u64()
-    while scratch.next.len() < span.to_u64() { scratch.next.push(State { temperature: 0, drift: 0, staged: 0, working: 0 }) }
-    scratch.next.truncate(span.to_u64())
+    scratch.prepare(plan, date, span.to_u64())
     let refused = std.sync.Atomic.new(false)
     let before = simulation.states.view_of()
-    let seasons = plan.seasons(date)
+    let seasons = scratch.seasons.view_of()
     std.tasks.par_for_chunks_mut(mut scratch.next, TILE) { tile, mut out =>
-        for at in 0..out.len() {
-            let slot = (begins + tile * TILE + at) % count
-            out[at] = before[slot]
-            if !plan.slots[slot].active { continue }
-            let season = if plan.slots[slot].periods is .Some(place) { seasons[place.to_u64()] } else { Season.Nothing }
-            let bounds = plan.within(slot, season) catch { _ => {
-                refused.store(true, .Relaxed)
-                continue
-            } }
-            match (try stage_in(plan, before, slot, bounds, own)) {
-                .Ok((state, commit, _)) => out[at] = if commit { State { temperature: state.staged, drift: state.working, ..state } } else { state }
-                .Err(_) => refused.store(true, .Relaxed)
-            }
-        }
+        if stage_window(plan, before, seasons, own, (begins + tile * TILE) % count, mut out).is_some() { refused.store(true, .Relaxed) }
     }
     // Nothing has changed yet: the one that goes in order says of which province.
     if std.sync.Atomic.into_inner(move refused) { return simulation.advance(plan, seed, false, mut scratch)? }
     scratch.changed.clear()
     scratch.witness = .None
-    if begins == 0 && span.to_u64() == count { std.mem.swap(mut simulation.states, mut scratch.next) } else { for at in 0..span.to_u64() { simulation.states[(begins + at) % count] = scratch.next[at] } }
+    simulation.commit(begins, mut scratch)
     simulation.cursor = next
     simulation.hour = hour
 }
 
+@inline
 priv fn drift(plan: Plan, slot: u64, seed: u32, before: i64) -> i64 {
     let step = (roll(slot.to_u32().wrapping_add(seed)).to_i64() - 50_000).wrapping_mul(plan.settings.variation) / SCALE
     let limit = plan.settings.max_change
     let lower = (0i64).wrapping_sub(limit)
     let moved = before.wrapping_add(step.wrapping_mul(2))
-    if moved < lower { lower } else if moved > limit { limit } else { moved }
+    if moved < lower { lower } else { std.num.min(moved, limit) }
 }
 
 /// The game's first pass starts each province halfway between its seasonal
@@ -206,45 +226,48 @@ pub fn Simulation.starting(plan: Plan, hour: i32, seed: u32) -> Simulation fails
 /// before smoothing, while the region reads the final temperature.
 pub fn Simulation.start_pass(mut simulation: Simulation, plan: Plan, hour: i32, seed: u32, mut ground: Vec<i64>, mut scratch: Scratch) fails { game.Refused } {
     let date = game.time.weather_period.period_date(hour)
-    scratch.next.clear()
+    scratch.prepare(plan, date, plan.len())
     ground.clear()
     for slot in 0..plan.len() {
-        let before = simulation.states[slot]
-        if !plan.slots[slot].active {
-            scratch.next.push(before)
-            ground.push(before.temperature)
-            continue
-        }
-        let (state, commit, surface) = stage_in(plan, simulation.states, slot, plan.bounds(slot, date)?, seed)?
+        let .Some(surface) = stage_in(plan, simulation.states, slot, scratch.seasons, seed, mut scratch.next[slot]) else { fail plan.refusal(slot, date) }
         ground.push(surface)
-        scratch.next.push(if commit { State { temperature: state.staged, drift: state.working, ..state } } else { state })
     }
     std.mem.swap(mut simulation.states, mut scratch.next)
     simulation.hour = hour
 }
 
-/// The smoothed state, whether to commit it, and the temperature before smoothing.
-priv fn stage_in(plan: Plan, states: [State], slot: u64, bounds: Option<(i64, i64)>, seed: u32) -> (State, bool, i64) fails { game.Refused } {
+/// On success write the next state and return the temperature before smoothing. A refusal
+/// costs no explanation here: the caller reports the first one in cursor order.
+priv fn stage_in(plan: Plan, states: [State], slot: u64, seasons: [Season], seed: u32, mut out: State) -> Option<i64> {
     let own = plan.slots[slot]
-    if own.broken is .Some(fault) { fail game.Refused { why: plan.faults[fault.to_u64()].clone() } }
     let state = states[slot]
-    if bounds is .Some((minimum, maximum)) {
-        let clamped = drift(plan, slot, seed, state.working)
-        let temperature = state.temperature.wrapping_add(clamped)
-        state.working = if temperature < minimum { std.num.max(clamped, 0) } else if temperature > maximum { std.num.min(clamped, 0) } else { clamped }
-        state.staged = temperature
+    if !own.active { out = state; return .Some(state.temperature) }
+    if own.broken.is_some() { return .None }
+    if own.periods is .Some(place) {
+        let season: view Season = seasons[place.to_u64()]
+        if season is .Refused { return .None }
+        if season is .Between(low, high) {
+            let .By(shift) = own.shift else { return .None }
+            let minimum = low.wrapping_add(shift)
+            let maximum = high.wrapping_add(shift)
+            let clamped = drift(plan, slot, seed, state.working)
+            let temperature = state.temperature.wrapping_add(clamped)
+            state.working = if temperature < minimum { std.num.max(clamped, 0) } else if temperature > maximum { std.num.min(clamped, 0) } else { clamped }
+            state.staged = temperature
+        }
     }
     let temperatures: i64 = 0
     let drifts: i64 = 0
     for i in own.first..own.end {
-        let neighbour = states[plan.neighbours[i.to_u64()].to_u64()]
+        let neighbour: view State = states[plan.neighbours[i.to_u64()].to_u64()]
         temperatures = temperatures.wrapping_add(neighbour.temperature)
         drifts = drifts.wrapping_add(neighbour.drift)
     }
     let active = (own.end - own.first).to_i32()
     let surface = state.staged
-    if active == 0 { return (state, false, surface) }
+    if active == 0 { out = state; return .Some(surface) }
     state.staged = smooth(state.staged, average_by(temperatures, active, own.divisor), plan.settings.smoothing)
     state.working = smooth(state.working, average_by(drifts, active, own.divisor), plan.settings.change_smoothing)
-    (state, true, surface)
+    out = State { temperature: state.staged, drift: state.working, ..state }
+    .Some(surface)
 }
