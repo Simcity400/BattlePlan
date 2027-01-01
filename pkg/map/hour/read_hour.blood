@@ -1,7 +1,7 @@
 /// An hour in groups of columns: whoever makes something of one group begins as soon as that is there.
 ///
 /// ```blood
-/// let parts = pair.begin_parts(moment)
+/// let parts = pair.begin_parts(history, moment)
 /// read_hour(on, history, near, moment, groups, mut parts, mut rooms) { group, parts, mut room => .. parts.look(history, group) .. }
 /// pair.take_parts(move parts)     // or `give_back`, when nobody wants the hour any more
 /// ```
@@ -12,8 +12,8 @@ namespace map.hour
 pub linear struct HourParts { whole: HourColumns, groups: Vec<Chosen> }
 
 /// Room for an hour beside the one that is shown, which stays as it is until `take_parts`.
-pub fn Pair.begin_parts(mut pair: Pair, moment: Moment) -> HourParts {
-    pair.spare.learn(pair.shown, moment.at.run)
+pub fn Pair.begin_parts(mut pair: Pair, history: History, moment: Moment) -> HourParts {
+    pair.spare.learn(pair.shown, moment.at, history)
     if pair.spare.lately is .None { pair.spare.lately = std.mem.replace(mut pair.shown.lately, .None) }
     HourParts { whole: std.mem.replace(mut pair.spare, HourColumns.nothing()), groups: [] }
 }

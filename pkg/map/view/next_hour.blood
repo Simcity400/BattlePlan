@@ -284,6 +284,8 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
         return
     }
     next.is_read = next.slot.was_read
+    // What the first hours of a play have opened in the file is for those that come from there as well, and none does once the memory has all of it.
+    if next.fills && !next.is_read && !source.held.is_holding_deferred() && source.held.has_campaign() { next.slot.pair.let_go() }
     next.has_threads = std.tasks.Tasks.width() > 4
     if next.is_made && next.gives_up(plays) { return }
     if next.is_made {
