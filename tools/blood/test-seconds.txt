@@ -1,50 +1,49 @@
-0.5 1.1 pkg/agent/channel/host_tests.blood 180 waiting clients beside commands finishing at stop all get their answer or unavailable
+1.0 0.5 pkg/agent/channel/host_tests.blood 300 silent clients and 300 partial frames leave room for ping and stop
 1.2 3.0 pkg/agent/channel/host_tests.blood 500 random bursts of clients arriving, half-sending, sending, leaving, and stopping account for every reply
-5.3w 5.6w pkg/agent/channel/host_tests.blood the second cancellation check survives a CLI taking over five seconds to start
+5.3w 5.3w pkg/agent/channel/host_tests.blood the second cancellation check survives a CLI taking over five seconds to start
 2.0w 2.1w pkg/agent/channel/stopper_tests.blood a CLI whose progress output stalls past PROGRESS_WAIT still receives its reply
-1.5w 1.7w pkg/agent/channel/stopper_tests.blood a slow reader on a finished reply after stop hits one single deadline
+1.5w 1.6w pkg/agent/channel/stopper_tests.blood a slow reader on a finished reply after stop hits one single deadline
 2.0w 2.0w pkg/app/agent/instance/instance_tests.blood a folder that a script holds is in use
-1.2 2.7 pkg/app/agent/reading_tests.blood ten reads of an MCP client are answered while a long export of the same recording still runs
-3.1 4.4 pkg/app/data/missed_load_tests.blood the time of hours that were left counts for nothing, however many hours behind the load were missed
-5.3 0.5 pkg/app/film/encoder/encoder_tests.blood an encoder that is slow to take a picture and slow to end is waited for as long as it is at work
+1.7 2.5 pkg/app/agent/reading_tests.blood ten reads of an MCP client are answered while a long export of the same recording still runs
+3.6 4.5 pkg/app/data/missed_load_tests.blood the time of hours that were left counts for nothing, however many hours behind the load were missed
+6.5 0.5 pkg/app/film/encoder/encoder_tests.blood an encoder that is slow to take a picture and slow to end is waited for as long as it is at work
 1.3w 1.4w pkg/app/film/film_tests.blood a film refuses a picture whose battle history the drive never answered
-2.9 4.0 pkg/app/film/job_of_tests.blood the first preview after either pop-out switch draws with the graphics of the film
-9.1w 11.7w pkg/app/turn/keeper_tests.blood live recording: a keeper that meets the recorder waits for the next state without a word, and what he had to refuse for longer he takes back
-1.0w 1.2w pkg/app/turn/keeping_tests.blood n140: a missing layer watch comes back and wakes the keeper on a nested write
-0.5 1.1 pkg/app/turn/together_tests.blood a copy is no part, and neither is one that somebody recorded on in
-1.6 1.8 pkg/app/turn/together_tests.blood a copy of the second part is no part, and takes nothing from what it was copied from
-0.5 1.1 pkg/app/turn/together_tests.blood a part says from which hour of which file it goes on
+3.0 4.0 pkg/app/film/job_of_tests.blood the first preview after either pop-out switch draws with the graphics of the film
+9.1w 11.2w pkg/app/turn/keeper_tests.blood live recording: a keeper that meets the recorder waits for the next state without a word, and what he had to refuse for longer he takes back
+1.0w 1.0w pkg/app/turn/keeping_tests.blood n140: a missing layer watch comes back and wakes the keeper on a nested write
+0.5 1.2 pkg/app/turn/together_tests.blood a campaign that stood apart because of a copy is one again once the copy is gone
+1.0 1.2 pkg/app/turn/together_tests.blood a copy is no part, and neither is one that somebody recorded on in
+1.8 1.9 pkg/app/turn/together_tests.blood a copy of the second part is no part, and takes nothing from what it was copied from
+1.1 1.2 pkg/app/turn/together_tests.blood a part says from which hour of which file it goes on
 1.2 1.3 pkg/app/turn/together_tests.blood of two histories in a file the one that has the hour of the save is meant, and neither where both have it
-0.5 1.2 pkg/app/turn/together_tests.blood the other side of a civil war is not taken for one's own, whatever else has changed
-0.5 1.0 pkg/app/turn/together_tests.blood what goes on from a file and from its copy alike goes on from the file, and from neither once both were played on
-2.0 2.8 pkg/app/turn/together_tests.blood who watches the computer play alone goes on with his campaign, with other mods as well, but not where others play
-4.2 3.6 pkg/app/turn/turn_tests.blood whoever brings something, alone or with another, and at whatever moment of a turn, is heard before the task sleeps
-5.4 5.1 pkg/campaign/open/load_counts_tests.blood each of the ten other counts goes on over a load without a break, and stops at every rule of its own and of no other
-2.8 4.3 pkg/campaign/open/over_save_tests.blood whichever question a drive leaves open, the total is right, or says what it lacks, or isn't told, and the next time it is right
+1.1 1.1 pkg/app/turn/together_tests.blood the other side of a civil war is not taken for one's own, whatever else has changed
+1.0 1.0 pkg/app/turn/together_tests.blood what goes on from a file and from its copy alike goes on from the file, and from neither once both were played on
+2.1 2.4 pkg/app/turn/together_tests.blood who watches the computer play alone goes on with his campaign, with other mods as well, but not where others play
+4.1 3.6 pkg/app/turn/turn_tests.blood whoever brings something, alone or with another, and at whatever moment of a turn, is heard before the task sleeps
+4.6 4.5 pkg/campaign/open/load_counts_tests.blood each of the ten other counts goes on over a load without a break, and stops at every rule of its own and of no other
+2.9 4.2 pkg/campaign/open/over_save_tests.blood whichever question a drive leaves open, the total is right, or says what it lacks, or isn't told, and the next time it is right
 0.5 1.0 pkg/campaign/open/parts_tests.blood each dataset waiting for its input gives the same rows afterwards as one that had it from the start
-2.6 4.0 pkg/campaign/open/parts_tests.blood the same for a dataset that rests on findings of everybody beside its part
-4.2 5.2 pkg/campaign/open/parts_tests.blood whoever turns to other countries while a part is made is told in part, from any set to any other, in one widget or several, at every moment
-0.5 1.0 pkg/campaign/open/unread_tests.blood a drive that fails while a load is looked at never makes a count end there
-1.1 1.3 pkg/codec/webp/packed_tests.blood drawn films are libwebp's
-0.5 1.2 pkg/codec/zstd/zstd_tests.blood what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Settled
-3.1 3.4 pkg/codec/zstd/zstd_tests.blood what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Shard
-4.4 6.4 pkg/codec/zstd/zstd_tests.blood what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Tight
+2.6 3.7 pkg/campaign/open/parts_tests.blood the same for a dataset that rests on findings of everybody beside its part
+3.7 3.8 pkg/campaign/open/parts_tests.blood whoever turns to other countries while a part is made is told in part, from any set to any other, in one widget or several, at every moment
+1.1 0.5 pkg/codec/webp/packed_tests.blood drawn films are libwebp's
+3.0 2.8 pkg/codec/zstd/zstd_tests.blood what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Shard
+4.4 5.6 pkg/codec/zstd/zstd_tests.blood what is packed comes back, also through the standard library, and its bytes do not depend on what was packed before: Tight
 2.7 4.1 pkg/collector/air/scores/rest_tests.blood what the score counts is recorded as if it were read in every hour
 2.1 3.0 pkg/collector/air/scores/scores_tests.blood an empty region is compared by those who have wings, and one of them whole besides
-0.5 1.3 pkg/collector/air/scores/scores_tests.blood the rows from the kept picture are those of a walk through the game, turn by turn
+0.5 1.1 pkg/collector/air/scores/scores_tests.blood the rows from the kept picture are those of a walk through the game, turn by turn
 2.5 3.1 pkg/collector/air/scores/scores_tests.blood what is counted for the game's score is what a walk through the game finds
 2.6 3.9 pkg/collector/air/sightings/sightings_tests.blood what is kept of radar, volunteers and viewers is what a walk through the game finds, hour by hour
-0.5 1.3 pkg/collector/air/supply/supply_tests.blood what is kept of the supply is what a walk through the game finds, hour by hour
-4.8 6.2 pkg/collector/air/wings/wings_tests.blood what is kept of the wings is what a walk through the game finds, hour by hour
-1.8 7.9 pkg/collector/designs/groups/rest_tests.blood armies that rest are recorded as those that are read in every hour, and whatever they go by is needed
-1.3 2.1 pkg/collector/divisions/speeds/speeds_tests.blood whoever stands at another place in the lists goes his own way, and not that of the one who stood there
-4.1 10.0 pkg/collector/projects/raids/launch_tests.blood what the kept picture has of the countries is what a reading of everything has
+0.5 1.5 pkg/collector/air/supply/supply_tests.blood what is kept of the supply is what a walk through the game finds, hour by hour
+5.2 6.2 pkg/collector/air/wings/wings_tests.blood what is kept of the wings is what a walk through the game finds, hour by hour
+1.8 5.2 pkg/collector/designs/groups/rest_tests.blood armies that rest are recorded as those that are read in every hour, and whatever they go by is needed
+1.5 2.1 pkg/collector/divisions/speeds/speeds_tests.blood whoever stands at another place in the lists goes his own way, and not that of the one who stood there
+4.1 6.4 pkg/collector/projects/raids/launch_tests.blood what the kept picture has of the countries is what a reading of everything has
 6.6 7.5 pkg/collector/projects/resources/goods_tests.blood a recording that takes in what is told of the trade has the rows of a reading of everything, and an hour without a change puts nothing together
-5.5 8.0 pkg/collector/projects/resources/goods_tests.blood the kept map has the rows of a reading of everything, whatever has changed
-8.3 8.0 pkg/collector/projects/resources/goods_tests.blood the same when the capture knows the countries, which stands in no log
+5.7 8.0 pkg/collector/projects/resources/goods_tests.blood the kept map has the rows of a reading of everything, whatever has changed
+6.9 8.0 pkg/collector/projects/resources/goods_tests.blood the same when the capture knows the countries, which stands in no log
 2.8 0.5 pkg/collector/raw/picture_tests.blood fifty worlds behind each other leave nothing in the list when the pictures of those before are emptied
 4.0 0.5 pkg/collector/raw/picture_tests.blood fifty worlds behind each other leave nothing in the list when the pictures of those before are emptied and replaced
-3.1 0.5 pkg/collector/raw/picture_tests.blood fifty worlds behind each other leave nothing in the list when the pictures of those before are lost with their last frame
+2.9 0.5 pkg/collector/raw/picture_tests.blood fifty worlds behind each other leave nothing in the list when the pictures of those before are lost with their last frame
 3.8 0.5 pkg/collector/raw/picture_tests.blood fifty worlds behind each other leave nothing in the list when the pictures of those before are replaced as they are
 1.8 0.5 pkg/collector/raw/picture_tests.blood rows from the kept picture are those of a walk from the beginning, hour after hour: beside the list, compared by reading
 1.8 0.5 pkg/collector/raw/picture_tests.blood rows from the kept picture are those of a walk from the beginning, hour after hour: beside the list, compared by the pass
@@ -52,228 +51,254 @@
 1.9 0.5 pkg/collector/raw/picture_tests.blood rows from the kept picture are those of a walk from the beginning, hour after hour: compared by reading
 1.7 0.5 pkg/collector/raw/picture_tests.blood rows from the kept picture are those of a walk from the beginning, hour after hour: compared by the pass
 2.5 0.5 pkg/collector/raw/picture_tests.blood rows from the kept picture are those of a walk from the beginning, hour after hour: walked in every hour
-2.0 0.5 pkg/collector/raw/picture_tests.blood what hooks tell of is compared, a slow walk goes over the others, and one that changed unheard is named and ends the rest
-0.5 1.6 pkg/collector/sorties/sorties_tests.blood what is kept of the sorties is what a walk through the game finds, hour by hour
-1.3 1.2 pkg/collector/workers/crew_tests.blood a pause between two hours is not taken for the way of a thread that is woken
-0.5 1.2 pkg/content/layers/comparing_tests.blood installed files are compared beside whoever reads them, all is told at once when somebody asks for it, and it is the same
-1.3 1.9 pkg/content/layers/leaves_tests.blood an updated game makes only the parts of the files that changed, and what is bent is made anew
+1.8 0.5 pkg/collector/raw/picture_tests.blood what hooks tell of is compared, a slow walk goes over the others, and one that changed unheard is named and ends the rest
+0.5 1.4 pkg/collector/sorties/sorties_tests.blood what is kept of the sorties is what a walk through the game finds, hour by hour
+1.2 1.2 pkg/collector/workers/crew_tests.blood a pause between two hours is not taken for the way of a thread that is woken
+0.5 1.1 pkg/content/layers/generated_stacks_tests.blood patched stacks 100..125 agree with reading each stack from scratch
+0.5 1.2 pkg/content/layers/generated_stacks_tests.blood patched stacks 75..100 agree with reading each stack from scratch
+0.5 4.9 pkg/content/layers/leaves_tests.blood a recording takes the parts of the files that it shares with the installed game, makes the others anew and writes none of these
+1.9 1.9 pkg/content/layers/leaves_tests.blood an updated game makes only the parts of the files that changed, and what is bent is made anew
+0.5 1.9 pkg/content/layers/pieces_tests.blood a piece that the tables of another game's program have a part in is not written, and other keywords matter where they may stand
 0.5 1.1 pkg/content/save/refusals_tests.blood each thing that a save never holds is refused by name
-5.8 14.4 pkg/dash/page/card_tests.blood no sheet that the card has from before the click passes for one of the hour of the click, also of a widget that is away to be laid out then
-1.6 2.8 pkg/dash/page/laid_tests.blood a widget for which every turn brings something new shows each picture that is laid out for it, while the window, the hour or the time moves
-0.5 1.5 pkg/dash/page/laid_tests.blood a widget that is laid out beside the turns shows what one shows that the turn has laid out, whatever the page does meanwhile
-4.1 7.0 pkg/dash/page/late_inputs_tests.blood each input of every widget may arrive last without changing the finished page
+7.3 12.5 pkg/dash/page/card_tests.blood no sheet that the card has from before the click passes for one of the hour of the click, also of a widget that is away to be laid out then
+1.6 2.7 pkg/dash/page/laid_tests.blood a widget for which every turn brings something new shows each picture that is laid out for it, while the window, the hour or the time moves
+0.5 1.3 pkg/dash/page/laid_tests.blood a widget that is laid out beside the turns shows what one shows that the turn has laid out, whatever the page does meanwhile
+4.1 4.8 pkg/dash/page/late_inputs_tests.blood each input of every widget may arrive last without changing the finished page
 0.5 1.2 pkg/dash/page/playing_tests.blood a page at rest is thought about beside the frames until it is whole, and shows what one shows that the turn has read
-1.4 2.1 pkg/dash/page/turned_tests.blood a page at rest whose findings land one by one says in the end what one says that is opened behind them
-2.9 3.8 pkg/dash/page/turned_tests.blood a page that was left at another hour or with another country says so of every picture until the right one is there, also while the campaign is with a job
-1.0 1.9 pkg/dash/page/turned_tests.blood while time plays a page that is turned to shows of no campaign on it a word of another hour
-1.0 1.3 pkg/derived/scenes_tests.blood derived tables in every scene keep their direct cells and refusals when reopened
-3.8 5.4 pkg/exe/linux/columns_tests.blood move every native reader member in turn and withhold each column which reads it: the first third
-4.2 5.8 pkg/exe/linux/columns_tests.blood move every native reader member in turn and withhold each column which reads it: the second third
-3.9 5.8 pkg/exe/linux/columns_tests.blood move every native reader member in turn and withhold each column which reads it: the third third
-1.6 1.9 pkg/exe/sites/sites_tests.blood a section that cannot be read withholds every site until it can
-11.0 12.2 pkg/facts/all/steps_tests.blood a chart over a load is the same out of the steps that lie in the recording as out of its hours
+1.5 2.1 pkg/dash/page/turned_tests.blood a page at rest whose findings land one by one says in the end what one says that is opened behind them
+3.5 3.8 pkg/dash/page/turned_tests.blood a page that was left at another hour or with another country says so of every picture until the right one is there, also while the campaign is with a job
+1.1 1.9 pkg/dash/page/turned_tests.blood while time plays a page that is turned to shows of no campaign on it a word of another hour
+0.5 1.3 pkg/derived/scenes_tests.blood derived tables in every scene keep their direct cells and refusals when reopened
+2.7 5.4 pkg/exe/linux/columns_tests.blood move every native reader member in turn and withhold each column which reads it: the first third
+2.8 5.8 pkg/exe/linux/columns_tests.blood move every native reader member in turn and withhold each column which reads it: the second third
+2.8 5.8 pkg/exe/linux/columns_tests.blood move every native reader member in turn and withhold each column which reads it: the third third
+1.4 1.8 pkg/exe/sites/sites_tests.blood a section that cannot be read withholds every site until it can
+9.4 12.2 pkg/facts/all/steps_tests.blood a chart over a load is the same out of the steps that lie in the recording as out of its hours
 1.7 1.9 pkg/facts/all/steps_tests.blood a chart over a load of an earlier save is the same out of steps as out of hours
 0.5 1.1 pkg/facts/kit/read_tests.blood tables that go along from hour to hour are those that each hour has alone
-3.7 4.1 pkg/facts/sweep/damaged_tests.blood a sweep and a read of a single hour say the same, whichever part of the tables is damaged
+3.6 4.1 pkg/facts/sweep/damaged_tests.blood a sweep and a read of a single hour say the same, whichever part of the tables is damaged
 1.5 1.9 pkg/facts/sweep/damaged_tests.blood the last hours of a run alone tell what every hour tells that is read alone, wherever they begin and end
-11.8 12.6 pkg/facts/sweep/drawing_tests.blood a damaged part of a table is dark in its own hours and in no others, and never ends the program or the page: a recording that is still written
-1.5 3.3 pkg/facts/sweep/drawing_tests.blood a damaged part of a table is dark in its own hours and in no others, and never ends the program or the page: a recording that was written anew
-5.9 6.7 pkg/facts/sweep/drawing_tests.blood every hour of a stretch is drawn as it is alone, wherever the stretch begins
-3.2 3.3 pkg/game/text/letters_tests.blood every character changes its case as in Rust
+8.1 13.3 pkg/facts/sweep/drawing_tests.blood a damaged part of a table is dark in its own hours and in no others, and never ends the program or the page: a recording that is still written
+2.1 3.3 pkg/facts/sweep/drawing_tests.blood a damaged part of a table is dark in its own hours and in no others, and never ends the program or the page: a recording that was written anew
+4.6 7.5 pkg/facts/sweep/drawing_tests.blood every hour of a stretch is drawn as it is alone, wherever the stretch begins
+2.9 3.3 pkg/game/text/letters_tests.blood every character changes its case as in Rust
 1.0 1.0 pkg/gate/gate_tests.blood what stands beside a row has the row's number and a hundred more
-0.5 2.4 pkg/glyph/installed_tests.blood the installed fonts are read in a task while text is laid out, and then handed in
-9.2 9.4 pkg/map/hour/again_tests.blood a drag that begins with the first picture is exact while a plan fills the history, and in the end nothing is missing
+0.5 1.9 pkg/glyph/installed_tests.blood the installed fonts are read in a task while text is laid out, and then handed in
+5.2 10.2 pkg/map/hour/again_tests.blood a drag that begins with the first picture is exact while a plan fills the history, and in the end nothing is missing
 0.5 1.2 pkg/map/hour/again_tests.blood columns that somebody needs while a plan is under way get one of their own and come first
-1.8 2.2 pkg/map/hour/again_tests.blood what the history does not know of an hour the view reads for itself
-1.2 1.3 pkg/map/hour/follow_tests.blood live recording: what a fill had to give up is held from the run's first hour on once the file has gone on
+1.5 2.2 pkg/map/hour/again_tests.blood what the history does not know of an hour the view reads for itself
+0.5 1.3 pkg/map/hour/follow_tests.blood live recording: what a fill had to give up is held from the run's first hour on once the file has gone on
 2.3 3.0 pkg/map/hour/history_tests.blood a history follows a recording that is being written
-0.5 1.3 pkg/map/hour/history_tests.blood what was filled beside a history joins it
-5.5 6.8 pkg/map/hour/looks_tests.blood a run whose keys could not be read for a while has all of its rows again once they can
-1.4 1.5 pkg/map/hour/looks_tests.blood live recording: the hour that somebody jumps to while the map still loads comes next, then what may still move, and no look is lost when the file is laid anew
-2.1 2.3 pkg/map/hour/next_hour_tests.blood an hour that follows another is the one that the file holds, forwards and backwards and over chapters, and what stands is not read again
-1.1 1.6 pkg/map/hour/pages_tests.blood a column that the run doesn't have is answered as well when nothing else of its table is left to read
-1.3 2.4 pkg/map/hour/pages_tests.blood a state of an hour that is made out of pages tells of no later hour more than it knows
-1.9 1.1 pkg/map/hour/pages_tests.blood a table with a damaged page is refused by name, and the columns that others read of it as well
+0.5 1.4 pkg/map/hour/history_tests.blood what was filled beside a history joins it
+4.2 7.6 pkg/map/hour/looks_tests.blood a run whose keys could not be read for a while has all of its rows again once they can
+1.0 1.6 pkg/map/hour/looks_tests.blood live recording: the hour that somebody jumps to while the map still loads comes next, then what may still move, and no look is lost when the file is laid anew
+1.6 2.3 pkg/map/hour/next_hour_tests.blood an hour that follows another is the one that the file holds, forwards and backwards and over chapters, and what stands is not read again
+1.1 1.7 pkg/map/hour/pages_tests.blood a column that the run doesn't have is answered as well when nothing else of its table is left to read
+1.4 2.4 pkg/map/hour/pages_tests.blood a state of an hour that is made out of pages tells of no later hour more than it knows
+1.6 2.0 pkg/map/hour/pages_tests.blood a table with a damaged page is refused by name, and the columns that others read of it as well
 1.7 2.5 pkg/map/hour/pages_tests.blood an hour out of pages is the hour that the file holds, whatever the memory has of it
 1.1 1.9 pkg/map/hour/pages_tests.blood the rows of a page come as the hour counts them, in every chapter and where nobody knows the run
 1.1 1.4 pkg/map/hour/pages_tests.blood whoever asks for the shown hour once more keeps the rows of a table that the memory doesn't know
 1.2 2.1 pkg/map/hour/pages_tests.blood whoever keeps his epochs open looks for them anew once the file was laid out anew
-0.5 1.2 pkg/map/names/names_tests.blood going through the map modes takes no more room on the card than there are lists of names
-0.5 1.6 pkg/map/view/held_tests.blood a first click takes nothing off the map and holds no hour up: its columns come beside the pictures
+0.5 1.4 pkg/map/names/names_tests.blood going through the map modes takes no more room on the card than there are lists of names
+0.5 1.7 pkg/map/view/held_tests.blood a first click takes nothing off the map and holds no hour up: its columns come beside the pictures
 2.1 3.0 pkg/map/world/defines_tests.blood each omitted define leaves the camera and page rules readable and names its default
 4.8w 4.8w pkg/media/sound/play_tests.blood a driver that hangs at any step costs the sound and nothing else, and the app closes within two seconds
 1.5w 1.6w pkg/media/sound/play_tests.blood a held write loses the device with status, recovers on the next device, and shuts down cleanly
-2.9w 3.1w pkg/media/sound/play_tests.blood what passed before a very late device came is not heard later, and the device is used from then on
-1.6 1.7 pkg/naval/setup/share_tests.blood more than four megabytes are refused, exactly so many are not
-1.2 2.0 pkg/past/past_tests.blood a file that may not get longer gets what rests on the game's rules and no other steps, and one with some room gets the shortest for each run
-0.5 1.5 pkg/past/past_tests.blood with other rules the first revision takes the old logs of every run away, and the next pass goes on with the runs that lack theirs
-1.9 2.9 pkg/publish/inspect/inspect_tests.blood coverage says when a table was read last, by the recorder's notes
-6.6 11.6 pkg/publish/live/live_tests.blood a cut while moving a live recording keeps the save and every waiting hour through another stop
-0.5 1.0 pkg/publish/live/live_tests.blood a join is written as the recording has it, or not yet, when a read of the recording fails
-0.5 1.3 pkg/publish/live/live_tests.blood a journal shorter than what the recording already took from it leaves a damage note
-4.1 6.3 pkg/publish/live/live_tests.blood a power cut after reading the second run still tells of the run before
-2.2 3.6 pkg/publish/live/live_tests.blood a power cut leaves a link to a missing segment
-2.2 4.6 pkg/publish/live/live_tests.blood a power cut leaves a link to an empty segment
-2.2 4.0 pkg/publish/live/live_tests.blood a power cut leaves an empty segment without a link to it
-2.2 4.2 pkg/publish/live/live_tests.blood a power cut leaves just the next segment header
-2.2 4.1 pkg/publish/live/live_tests.blood a power cut leaves only the beginning of the second run
-2.2 5.5 pkg/publish/live/live_tests.blood a power cut leaves the last hour without a link or another segment
-2.4 4.3 pkg/publish/live/live_tests.blood a power cut leaves two hours of the second run
-5.4 8.9 pkg/publish/live/live_tests.blood a refused sync_name keeps the journal until the recording's name is confirmed on disk
-5.7 12.2 pkg/publish/live/live_tests.blood a run of 1,500 hours goes on across its journal's segments, and none goes before the recording is on the disk
-1.2 2.4 pkg/publish/live/live_tests.blood a run that another recorder went on with is not ours, and the next one is again
-1.5 2.2 pkg/publish/live/live_tests.blood a timeout reading either parent defers the join, while a missing counter leaves the choice open
-1.2 1.8 pkg/publish/live/live_tests.blood hours that were read late stay marked when another program goes on, and when more is added
-3.6 8.7 pkg/publish/live/live_tests.blood programs that stop one after the other write every hour once
-1.5 2.4 pkg/publish/live/live_tests.blood the last save stays where a player opened it while the hours behind it are compacted
-3.0 4.5 pkg/publish/live/live_tests.blood whoever ends a recording waits for one commit, however many hours lie loose
-1.6 2.1 pkg/publish/live/revision_tests.blood a disk that fills up anywhere in the middle leaves the old file byte for byte and nothing beside it
-5.3w 6.0w pkg/publish/live/revision_tests.blood a new file that can't get its name goes, as long as the recording is as it was
-0.5 1.2 pkg/publish/live/revision_tests.blood another recording that comes under the name while this one is upgraded keeps the name and every byte, also in the last moment
-1.2 1.6 pkg/publish/live/revision_tests.blood whoever writes into the new file while it is compared is seen, and the old one keeps its place
-1.4 2.2 pkg/publish/made/small_tests.blood a recording that is compacted while a player has it open ends whole
-1.0 1.4 pkg/publish/session/going_on_tests.blood a recording that never named the nearest run shows its hours all the same
-5.0 7.5 pkg/publish/session/later_tests.blood a load that only the waiting hours tell of is asked about once, when they are taken over
-1.2 1.7 pkg/publish/session/later_tests.blood a name chosen between sessions stays when the last hours arrive later
-4.4 6.3 pkg/publish/session/later_tests.blood a recording is saved and opens while hours wait, and with them it is the one that nobody waited for
-2.5 5.7 pkg/publish/session/later_tests.blood a session that goes on behind hours that wait writes none of its own before them, and Stop doesn't wait for either
+3.0w 3.0w pkg/media/sound/play_tests.blood what passed before a very late device came is not heard later, and the device is used from then on
+1.5 1.9 pkg/naval/setup/share_tests.blood more than four megabytes are refused, exactly so many are not
+1.2 1.1 pkg/past/past_tests.blood a file that may not get longer gets what rests on the game's rules and no other steps, and one with some room gets the shortest for each run
+0.5 1.1 pkg/past/past_tests.blood with other rules the first revision takes the old logs of every run away, and the next pass goes on with the runs that lack theirs
+1.9 2.4 pkg/publish/inspect/inspect_tests.blood coverage says when a table was read last, by the recorder's notes
+6.8 8.5 pkg/publish/live/live_tests.blood a cut while moving a live recording keeps the save and every waiting hour through another stop
+0.5 1.0 pkg/publish/live/live_tests.blood a journal shorter than what the recording already took from it leaves a damage note
+4.1 5.6 pkg/publish/live/live_tests.blood a power cut after reading the second run still tells of the run before
+2.2 3.3 pkg/publish/live/live_tests.blood a power cut leaves a link to a missing segment
+2.3 3.2 pkg/publish/live/live_tests.blood a power cut leaves a link to an empty segment
+2.2 3.2 pkg/publish/live/live_tests.blood a power cut leaves an empty segment without a link to it
+2.3 3.3 pkg/publish/live/live_tests.blood a power cut leaves just the next segment header
+2.3 3.3 pkg/publish/live/live_tests.blood a power cut leaves only the beginning of the second run
+2.3 3.2 pkg/publish/live/live_tests.blood a power cut leaves the last hour without a link or another segment
+2.4 3.4 pkg/publish/live/live_tests.blood a power cut leaves two hours of the second run
+5.5 6.9 pkg/publish/live/live_tests.blood a refused sync_name keeps the journal until the recording's name is confirmed on disk
+5.8 8.3 pkg/publish/live/live_tests.blood a run of 1,500 hours goes on across its journal's segments, and none goes before the recording is on the disk
+1.2 1.7 pkg/publish/live/live_tests.blood a run that another recorder went on with is not ours, and the next one is again
+1.5 1.8 pkg/publish/live/live_tests.blood a timeout reading either parent defers the join, while a missing counter leaves the choice open
+1.2 1.4 pkg/publish/live/live_tests.blood hours that were read late stay marked when another program goes on, and when more is added
+3.7 5.4 pkg/publish/live/live_tests.blood programs that stop one after the other write every hour once
+1.6 1.9 pkg/publish/live/live_tests.blood the last save stays where a player opened it while the hours behind it are compacted
+3.0 4.2 pkg/publish/live/live_tests.blood whoever ends a recording waits for one commit, however many hours lie loose
+1.6 2.0 pkg/publish/live/revision_tests.blood a disk that fills up anywhere in the middle leaves the old file byte for byte and nothing beside it
+5.4w 5.5w pkg/publish/live/revision_tests.blood a new file that can't get its name goes, as long as the recording is as it was
+1.2 1.4 pkg/publish/live/revision_tests.blood whoever writes into the new file while it is compared is seen, and the old one keeps its place
+1.4 1.7 pkg/publish/made/small_tests.blood a recording that is compacted while a player has it open ends whole
+0.5 1.1 pkg/publish/session/going_on_tests.blood a recording that never named the nearest run shows its hours all the same
+5.1 7.5 pkg/publish/session/later_tests.blood a load that only the waiting hours tell of is asked about once, when they are taken over
+1.1 1.2 pkg/publish/session/later_tests.blood a name chosen between sessions stays when the last hours arrive later
+4.5 6.6 pkg/publish/session/later_tests.blood a recording is saved and opens while hours wait, and with them it is the one that nobody waited for
+2.6 4.2 pkg/publish/session/later_tests.blood a session that goes on behind hours that wait writes none of its own before them, and Stop doesn't wait for either
 0.5 1.2 pkg/publish/session/later_tests.blood hours that wait to be saved are not told as saved in either step
-7.4 11.6 pkg/publish/session/later_tests.blood thousands of hours that waited go segment by segment behind the commit that holds them, and none is lost where that breaks off after 2,300 hours
-7.3 10.0 pkg/publish/session/later_tests.blood thousands of hours that waited go segment by segment behind the commit that holds them, and none is lost where that breaks off after 800 hours
-7.0 10.0 pkg/publish/session/later_tests.blood thousands of hours that waited go segment by segment behind the commit that holds them, and the last one stays until the recording has its name
-3.2 5.1 pkg/publish/session/later_tests.blood whatever ends the second step early, the next start has every hour once
-2.1 3.8 pkg/publish/session/later_tests.blood whatever ends the second step in the last segment, the next start has every hour once
-3.5 6.3 pkg/publish/session/later_tests.blood whatever ends the second step in the middle, the next start has every hour once
+7.4 10.6 pkg/publish/session/later_tests.blood thousands of hours that waited go segment by segment behind the commit that holds them, and none is lost where that breaks off after 2,300 hours
+7.3 9.5 pkg/publish/session/later_tests.blood thousands of hours that waited go segment by segment behind the commit that holds them, and none is lost where that breaks off after 800 hours
+7.0 9.7 pkg/publish/session/later_tests.blood thousands of hours that waited go segment by segment behind the commit that holds them, and the last one stays until the recording has its name
+3.3 4.9 pkg/publish/session/later_tests.blood whatever ends the second step early, the next start has every hour once
+2.1 3.3 pkg/publish/session/later_tests.blood whatever ends the second step in the last segment, the next start has every hour once
+3.5 5.7 pkg/publish/session/later_tests.blood whatever ends the second step in the middle, the next start has every hour once
 2.1 3.3 pkg/publish/session/later_tests.blood whatever ends the second step just before the end, the next start has every hour once
-0.5 1.2 pkg/publish/session/november_tests.blood a recording of November counts just the hours as saved that it counted before, and the old file stays beside it
-0.5 1.1 pkg/publish/session/november_tests.blood another recording that takes the name in between keeps it, and it is said how the one of November is called now
-0.5 1.4 pkg/publish/session/november_tests.blood what comes into either file of a recording of November in the last moment stops it, and both stay: an older state comes back
-0.5 2.1 pkg/publish/session/november_tests.blood what comes into either file of a recording of November in the last moment stops it, and both stay: another recording comes into the new file
-0.5 1.6 pkg/publish/session/november_tests.blood what comes into either file of a recording of November in the last moment stops it, and both stay: the last state is cut off
-0.5 1.3 pkg/publish/session/november_tests.blood what comes into either file of a recording of November in the last moment stops it, and both stay: the last state is finished
-1.5 1.6 pkg/publish/session/november_tests.blood what waits in a recording of November can be saved and discarded, and it is said where the original is
-1.6 1.7 pkg/publish/session/november_tests.blood what waits in a recording of November can be saved and discarded, and it is said where the original is, also when whoever prepared it ended before he said so
+1.0 1.2 pkg/publish/session/november_tests.blood what comes into either file of a recording of November in the last moment stops it, and both stay: an older state comes back
+1.1 1.6 pkg/publish/session/november_tests.blood what comes into either file of a recording of November in the last moment stops it, and both stay: another recording comes into the new file
+0.5 1.4 pkg/publish/session/november_tests.blood what comes into either file of a recording of November in the last moment stops it, and both stay: the last state is cut off
+1.1 1.2 pkg/publish/session/november_tests.blood what comes into either file of a recording of November in the last moment stops it, and both stay: the last state is finished
+1.5 1.3 pkg/publish/session/november_tests.blood what waits in a recording of November can be saved and discarded, and it is said where the original is
+1.6 1.2 pkg/publish/session/november_tests.blood what waits in a recording of November can be saved and discarded, and it is said where the original is, also when whoever prepared it ended before he said so
 1.1 1.3 pkg/publish/session/numbers_tests.blood a later capture tells of its branches again, also behind another session
-0.5 1.3 pkg/publish/session/numbers_tests.blood a recorder that stops in between goes on with the numbers that it gave
-0.5 1.0 pkg/publish/session/numbers_tests.blood gaps, losses, late hours and commands go with their branch
-1.1 1.2 pkg/publish/session/numbers_tests.blood hours that were set apart come back once the recording takes them, and are told of once
-1.6 1.9 pkg/publish/session/numbers_tests.blood recordings of one running game keep every hour, in either order and also when they are cut off
-2.4 2.7 pkg/publish/session/numbers_tests.blood the same when the second session was saved in part and its helper interrupted
-2.2 2.3 pkg/publish/session/numbers_tests.blood three sessions with the same numbers make the recording of three that were ended in time
-1.2 1.5 pkg/publish/session/session_tests.blood a commit that the disk refuses counts no hour twice, and is tried again only after a while
-3.8 4.8 pkg/publish/session/session_tests.blood helpers that die lose no hour and write none twice
-3.5 3.6 pkg/publish/session/session_tests.blood the last journal segment vanished after all earlier segments were retired
-1.2 1.5 pkg/publish/session/stopped_tests.blood a damaged link at any of five hourly commits names the file and extent and keeps the journal
-3.3 3.7 pkg/publish/session/stopped_tests.blood a drive that is silent once while a campaign of an older BattlePlan goes on never splits it
-2.4 2.6 pkg/publish/session/stopped_tests.blood a drive that is silent once while a recording of November is written anew never splits its campaign: part 1 of 4
-2.4 2.5 pkg/publish/session/stopped_tests.blood a drive that is silent once while a recording of November is written anew never splits its campaign: part 2 of 4
-2.1 2.2 pkg/publish/session/stopped_tests.blood a drive that is silent once while a recording of November is written anew never splits its campaign: part 3 of 4
-2.4 2.4 pkg/publish/session/stopped_tests.blood a drive that is silent once while a recording of November is written anew never splits its campaign: part 4 of 4
-2.5 2.4 pkg/publish/session/stopped_tests.blood a stop while a recording of November is written anew never splits its campaign: part 1 of 4
-2.4 2.4 pkg/publish/session/stopped_tests.blood a stop while a recording of November is written anew never splits its campaign: part 2 of 4
-2.4 2.4 pkg/publish/session/stopped_tests.blood a stop while a recording of November is written anew never splits its campaign: part 3 of 4
-1.8 2.4 pkg/publish/session/stopped_tests.blood a stop while a recording of November is written anew never splits its campaign: part 4 of 4
-2.6 3.1 pkg/publish/session/stopped_tests.blood whatever a stop leaves of a session, its whole hours are saved and the next session goes on
-0.5 1.2 pkg/record/columnar/store/store_tests.blood a journal's cells reach the store whether they come at once or one by one, and the hour names each that changed
-0.5 1.0 pkg/record/derive/engaged/stored_tests.blood hours that are told by the battles that changed say what an hour says that is read whole
-2.1 2.2 pkg/record/file/container_tests.blood an interrupted write of a section or root exposes the preceding commit
+1.0 1.3 pkg/publish/session/numbers_tests.blood a recorder that stops in between goes on with the numbers that it gave
+0.5 1.1 pkg/publish/session/numbers_tests.blood gaps, losses, late hours and commands go with their branch
+1.2 1.2 pkg/publish/session/numbers_tests.blood hours that were set apart come back once the recording takes them, and are told of once
+1.7 2.2 pkg/publish/session/numbers_tests.blood recordings of one running game keep every hour, in either order and also when they are cut off
+2.5 3.0 pkg/publish/session/numbers_tests.blood the same when the second session was saved in part and its helper interrupted
+2.2 2.6 pkg/publish/session/numbers_tests.blood three sessions with the same numbers make the recording of three that were ended in time
+1.3 1.7 pkg/publish/session/session_tests.blood a commit that the disk refuses counts no hour twice, and is tried again only after a while
+3.8 5.6 pkg/publish/session/session_tests.blood helpers that die lose no hour and write none twice
+0.5 1.4 pkg/publish/session/session_tests.blood loads are asked about one after the other, and a discard takes everything back
+3.1 4.4 pkg/publish/session/session_tests.blood the last journal segment vanished after all earlier segments were retired
+0.5 1.3 pkg/publish/session/spooled_tests.blood every hour that only the spool has goes into the recording once, in its branch
+0.5 1.0 pkg/publish/session/stopped_tests.blood a broken segment link with an absent or empty successor warns once, a spare segment alone does not
+1.3 2.0 pkg/publish/session/stopped_tests.blood a damaged link at any of five hourly commits names the file and extent and keeps the journal
+3.6 5.5 pkg/publish/session/stopped_tests.blood a drive that is silent once while a campaign of an older BattlePlan goes on never splits it
+2.5 3.4 pkg/publish/session/stopped_tests.blood a drive that is silent once while a recording of November is written anew never splits its campaign: part 1 of 4
+2.4 3.4 pkg/publish/session/stopped_tests.blood a drive that is silent once while a recording of November is written anew never splits its campaign: part 2 of 4
+2.1 3.2 pkg/publish/session/stopped_tests.blood a drive that is silent once while a recording of November is written anew never splits its campaign: part 3 of 4
+1.9 3.2 pkg/publish/session/stopped_tests.blood a drive that is silent once while a recording of November is written anew never splits its campaign: part 4 of 4
+0.5 1.0 pkg/publish/session/stopped_tests.blood a session that crashed under an older BattlePlan brings the hours that only its journal has into the recording, which stays as it lies
+2.3 3.5 pkg/publish/session/stopped_tests.blood a stop while a recording of November is written anew never splits its campaign: part 1 of 4
+2.3 3.5 pkg/publish/session/stopped_tests.blood a stop while a recording of November is written anew never splits its campaign: part 2 of 4
+1.8 3.5 pkg/publish/session/stopped_tests.blood a stop while a recording of November is written anew never splits its campaign: part 3 of 4
+1.8 3.5 pkg/publish/session/stopped_tests.blood a stop while a recording of November is written anew never splits its campaign: part 4 of 4
+2.6 3.7 pkg/publish/session/stopped_tests.blood whatever a stop leaves of a session, its whole hours are saved and the next session goes on
+0.5 1.5 pkg/record/columnar/store/store_tests.blood a journal's cells reach the store whether they come at once or one by one, and the hour names each that changed
+0.5 1.2 pkg/record/derive/engaged/stored_tests.blood hours that are told by the battles that changed say what an hour says that is read whole
+2.1 3.1 pkg/record/file/container_tests.blood an interrupted write of a section or root exposes the preceding commit
 0.5 1.3 pkg/record/frame/frame_tests.blood damaged frames are refused or read, and never end the program
-1.2 1.5 pkg/record/held/era_tests.blood every form of an era gives back every hour
-2.2 2.1 pkg/record/held/era_tests.blood the rows that changed between two hours are told without a look at any other
-1.4 1.7 pkg/record/hour/read_tests.blood some rows stay as they are in the hours they are said to hold for
-2.4 2.9 pkg/record/hour/state_tests.blood a state that looks ahead tells of the hours behind its own what the file tells, and of more columns than one that doesn't
-1.4 1.8 pkg/record/hour/stepping_tests.blood whoever goes on while the recording grows gets each hour as it was written
-2.0 3.2 pkg/record/journal/journal_tests.blood whole records behind a damaged first hour of real size are found without summing every place that looks like one
-1.9 2.9 pkg/record/journal/stops_tests.blood whatever the disk refuses, the capture goes on, and a reader that reads along misses nothing of it
-1.3 1.5 pkg/record/write/finished_tests.blood a table that was finished for every hour is read at each of them and keeps what each session made it by, however the recording is packed
-1.1 1.5 pkg/record/write/found_tests.blood a recording that small sections would make too long keeps its own and is only packed
-1.4 2.5 pkg/record/write/found_tests.blood tables that the recording has already count for the limit
-1.7 3.2 pkg/record/write/hours/hours_tests.blood a compaction that is broken off at any moment, because somebody waits, leaves every hour and is made up for by the next one
-1.3 2.7 pkg/record/write/hours/hours_tests.blood a power cut that keeps the later sectors and loses the earlier ones leaves a file to go on with
-1.5 4.4 pkg/record/write/hours/hours_tests.blood a recorder that stops at any write, or whose computer does, goes on as the same file
-0.5 1.5 pkg/record/write/hours/hours_tests.blood a recording that stopped at any length goes on as the same file
-1.8 2.9 pkg/record/write/hours/hours_tests.blood after a write that failed nothing goes on, and what was committed is taken up as the same file
-1.6 2.9 pkg/record/write/hours/hours_tests.blood every hour of the store reads back from the recording, with compactions and without, and in steps it is the same file
-1.2 1.6 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 1 of 10
-1.0 1.3 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 10 of 10
-1.6 2.0 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 2 of 10
-1.4 1.9 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 3 of 10
-1.3 1.8 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 4 of 10
-1.0 1.4 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 5 of 10
-0.5 1.2 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 6 of 10
-1.1 1.4 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 7 of 10
-1.0 1.6 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 8 of 10
-0.5 1.4 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 9 of 10
-1.3 1.7 pkg/record/write/long_tests.blood an epoch that grew far too long is cut, and reads as before
+1.2 1.6 pkg/record/held/era_tests.blood every form of an era gives back every hour
+2.2 3.3 pkg/record/held/era_tests.blood the rows that changed between two hours are told without a look at any other
+1.4 2.1 pkg/record/hour/read_tests.blood some rows stay as they are in the hours they are said to hold for
+0.5 1.1 pkg/record/hour/state_tests.blood a state that goes on hour by hour tells what the file tells, forth and back, and nothing of it is left to the file
+2.4 3.7 pkg/record/hour/state_tests.blood a state that looks ahead tells of the hours behind its own what the file tells, and of more columns than one that doesn't
+1.4 2.3 pkg/record/hour/stepping_tests.blood whoever goes on while the recording grows gets each hour as it was written
+2.1 3.2 pkg/record/journal/journal_tests.blood whole records behind a damaged first hour of real size are found without summing every place that looks like one
+2.0 3.4 pkg/record/journal/stops_tests.blood whatever the disk refuses, the capture goes on, and a reader that reads along misses nothing of it
+1.3 1.9 pkg/record/write/finished_tests.blood a table that was finished for every hour is read at each of them and keeps what each session made it by, however the recording is packed
+1.3 2.0 pkg/record/write/found_tests.blood a recording that small sections would make too long keeps its own and is only packed
+0.5 1.2 pkg/record/write/found_tests.blood a treated recording holds the same cells, and tables that save too little a byte are left out
+2.0 3.4 pkg/record/write/found_tests.blood tables that the recording has already count for the limit
+2.3 4.7 pkg/record/write/hours/hours_tests.blood a compaction that is broken off at any moment, because somebody waits, leaves every hour and is made up for by the next one
+2.7 5.9 pkg/record/write/hours/hours_tests.blood a power cut at any write of a compaction leaves every hour that was committed: part 1 of 4
+2.7 5.8 pkg/record/write/hours/hours_tests.blood a power cut at any write of a compaction leaves every hour that was committed: part 2 of 4
+2.7 5.8 pkg/record/write/hours/hours_tests.blood a power cut at any write of a compaction leaves every hour that was committed: part 3 of 4
+2.6 5.1 pkg/record/write/hours/hours_tests.blood a power cut at any write of a compaction leaves every hour that was committed: part 4 of 4
+1.9 3.7 pkg/record/write/hours/hours_tests.blood a power cut that keeps the later sectors and loses the earlier ones leaves a file to go on with
+2.7 4.4 pkg/record/write/hours/hours_tests.blood a recorder that stops at any write, or whose computer does, goes on as the same file
+1.4 2.1 pkg/record/write/hours/hours_tests.blood a recording that stopped at any length goes on as the same file
+1.8 4.3 pkg/record/write/hours/hours_tests.blood after a write that failed nothing goes on, and what was committed is taken up as the same file
+2.0 3.8 pkg/record/write/hours/hours_tests.blood every hour of the store reads back from the recording, with compactions and without, and in steps it is the same file
+1.6 2.3 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 1 of 10
+1.8 1.9 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 10 of 10
+1.6 2.9 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 2 of 10
+1.4 2.7 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 3 of 10
+1.3 2.6 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 4 of 10
+1.4 2.0 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 5 of 10
+3.4 1.6 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 6 of 10
+1.1 2.0 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 7 of 10
+1.8 2.0 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 8 of 10
+3.0 1.9 pkg/record/write/hours/over_tests.blood a power cut at any write while a recording of an older BattlePlan is taken over and gone on with leaves all that was in it, and it goes on: part 9 of 10
+1.2 2.5 pkg/record/write/long_tests.blood an epoch that grew far too long is cut, and reads as before
 1.6 2.2 pkg/record/write/long_tests.blood much that waits between two commits is written early
-3.1 5.7 pkg/record/write/long_tests.blood much that waits between two commits reads back: part 1 of 3
-3.3 5.2 pkg/record/write/long_tests.blood much that waits between two commits reads back: part 2 of 3
-3.1 5.2 pkg/record/write/long_tests.blood much that waits between two commits reads back: part 3 of 3
-4.6 5.9 pkg/record/write/pages_tests.blood a recording in which no page is worth its price is laid out without any, and tells the same at every hour
-2.0 1.9 pkg/record/write/pages_tests.blood a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again: at a price of 20_000
-3.0 3.0 pkg/record/write/pages_tests.blood a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again: at a price of 5_000
+3.3 6.6 pkg/record/write/long_tests.blood much that waits between two commits reads back: part 1 of 3
+3.3 6.5 pkg/record/write/long_tests.blood much that waits between two commits reads back: part 2 of 3
+3.2 6.2 pkg/record/write/long_tests.blood much that waits between two commits reads back: part 3 of 3
+4.6 7.8 pkg/record/write/pages_tests.blood a recording in which no page is worth its price is laid out without any, and tells the same at every hour
+1.9 2.1 pkg/record/write/pages_tests.blood a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again: at a price of 20_000
+3.0 4.6 pkg/record/write/pages_tests.blood a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again: at a price of 5_000
 1.1 1.1 pkg/record/write/pages_tests.blood a recording that is laid out in pages tells the same at every hour, and keeps its pages when it is packed again: at a price of 80_000
-3.1 3.2 pkg/record/write/pages_tests.blood whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 1_000
-2.4 1.8 pkg/record/write/pages_tests.blood whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 20_000
-4.0 3.8 pkg/record/write/pages_tests.blood whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 300
-2.7 2.3 pkg/record/write/pages_tests.blood whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 5_000
+3.1 3.0 pkg/record/write/pages_tests.blood whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 1_000
+2.1 2.2 pkg/record/write/pages_tests.blood whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 20_000
+4.0 4.0 pkg/record/write/pages_tests.blood whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 300
+2.4 2.4 pkg/record/write/pages_tests.blood whoever goes through a stretch of hours is told the same by a recording laid out in pages, wherever the stretch begins and ends: at a price of 5_000
 2.4 2.4 pkg/record/write/prices_tests.blood a recording that gets too large at a low price is laid out again at a higher one
 8.8 8.9 pkg/record/write/prices_tests.blood a recording that no price brings within the limit keeps its sections
-4.9 5.4 pkg/record/write/prices_tests.blood a recording that no price brings within the limit keeps its sections, also from the lowest price on
-0.5 1.2 pkg/record/write/prices_tests.blood one other cell in one hour is found in a recording that is laid out in pages, whatever kind of cell it is and wherever it stands
-9.0 17.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 0, 30, 60 and 90% of the pass
-7.0 13.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 10, 40 and 70% of the pass
-7.0 13.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 20, 50 and 80% of the pass
-1.2 2.0 pkg/recorder/after/after_tests.blood a packing that is stopped or broken off leaves the state before it
-1.4 1.5 pkg/recorder/after/after_tests.blood a second session appended behind a packed recording packs only the new run without repacking earlier runs
-0.5 1.0 pkg/recorder/after/after_tests.blood findings of a new version don't make a recording longer each time
-5.7 5.9 pkg/recorder/after/after_tests.blood interrupted at every stretch by stop, killed write, and full disk opens cleanly and finishes with identical cells
-1.2 1.3 pkg/recorder/after/after_tests.blood keep_packed stops cleanly when asked and note_packing skips already-packed runs
-0.5 1.0 pkg/recorder/after/after_tests.blood packing stretches checkpoints completed runs so stopping mid-way keeps earlier stretches packed
-0.5 1.4 pkg/recorder/after/after_tests.blood replacing a finding in a later run never repacks earlier packed runs
-1.1 1.8 pkg/recorder/after/after_tests.blood the pass takes out the bytes of a finding that another one took the place of
-1.2 1.3 pkg/recorder/after/after_tests.blood what a treatment laid out stays ours, and what it left out stays known, when findings and sections come behind it
-1.4 2.2 pkg/recorder/after/find_beside_tests.blood a restart cannot finish a finding behind parts the new sweep did not reproduce
-3.2 5.1 pkg/recorder/after/find_beside_tests.blood every run has its findings after loads and compactions, and when recorders died in the middle of it
-1.2 1.4 pkg/recorder/after/stops_tests.blood a disk that fills up while a recording is packed says so and keeps nothing of the packing
-1.8 2.2 pkg/recorder/after/stops_tests.blood a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 1 of 4
-1.9 1.9 pkg/recorder/after/stops_tests.blood a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 2 of 4
-1.7 1.8 pkg/recorder/after/stops_tests.blood a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 3 of 4
-1.4 1.8 pkg/recorder/after/stops_tests.blood a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 4 of 4
+4.9 5.6 pkg/record/write/prices_tests.blood a recording that no price brings within the limit keeps its sections, also from the lowest price on
+8.4 8.8 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 0, 30, 60 and 90% of the pass
+7.8 7.5 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 10, 40 and 70% of the pass
+7.1 7.7 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 20, 50 and 80% of the pass
+1.2 2.3 pkg/recorder/after/after_tests.blood a packing that is stopped or broken off leaves the state before it
+1.0 1.2 pkg/recorder/after/after_tests.blood a recording of another program's recorder that was upgraded stays ours when its pass packs behind it
+1.3 2.1 pkg/recorder/after/after_tests.blood a second session appended behind a packed recording packs only the new run without repacking earlier runs
+0.5 1.2 pkg/recorder/after/after_tests.blood findings of a new version don't make a recording longer each time
+5.7 9.6 pkg/recorder/after/after_tests.blood interrupted at every stretch by stop, killed write, and full disk opens cleanly and finishes with identical cells
+1.3 2.0 pkg/recorder/after/after_tests.blood keep_packed stops cleanly when asked and note_packing skips already-packed runs
+1.1 1.1 pkg/recorder/after/after_tests.blood logs of steps that rest on the game's rules stay as they are for a pass that knows no rules
+0.5 1.6 pkg/recorder/after/after_tests.blood packing stretches checkpoints completed runs so stopping mid-way keeps earlier stretches packed
+0.5 1.7 pkg/recorder/after/after_tests.blood replacing a finding in a later run never repacks earlier packed runs
+0.5 1.4 pkg/recorder/after/after_tests.blood the findings are in the recording before a step of a chart is made, and whoever starts the game meanwhile loses none
+1.4 3.1 pkg/recorder/after/after_tests.blood the pass takes out the bytes of a finding that another one took the place of
+1.2 1.8 pkg/recorder/after/after_tests.blood what a treatment laid out stays ours, and what it left out stays known, when findings and sections come behind it
+0.5 1.2 pkg/recorder/after/ended_tests.blood ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 1 of 6
+0.5 1.1 pkg/recorder/after/ended_tests.blood ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 2 of 6
+0.5 1.1 pkg/recorder/after/ended_tests.blood ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 3 of 6
+0.5 1.1 pkg/recorder/after/ended_tests.blood ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 4 of 6
+0.5 1.2 pkg/recorder/after/ended_tests.blood ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 5 of 6
+0.5 1.2 pkg/recorder/after/ended_tests.blood ending the process at every write or read of moving stretches and checkpoints lets reader, packer and new session go on: part 6 of 6
+1.5 1.4 pkg/recorder/after/ended_tests.blood ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 1 of 6
+1.3 1.4 pkg/recorder/after/ended_tests.blood ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 2 of 6
+1.2 1.4 pkg/recorder/after/ended_tests.blood ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 3 of 6
+1.3 1.4 pkg/recorder/after/ended_tests.blood ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 4 of 6
+1.4 1.5 pkg/recorder/after/ended_tests.blood ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 5 of 6
+1.3 1.4 pkg/recorder/after/ended_tests.blood ending the process at every write or read of tail stretches and the final settling lets reader, packer and new session go on: part 6 of 6
+1.4 3.4 pkg/recorder/after/find_beside_tests.blood a restart cannot finish a finding behind parts the new sweep did not reproduce
+3.4 8.4 pkg/recorder/after/find_beside_tests.blood every run has its findings after loads and compactions, and when recorders died in the middle of it
+1.3 1.8 pkg/recorder/after/stops_tests.blood a disk that fills up while a recording is packed says so and keeps nothing of the packing
+1.9 3.7 pkg/recorder/after/stops_tests.blood a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 1 of 4
+1.9 3.3 pkg/recorder/after/stops_tests.blood a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 2 of 4
+2.1 3.2 pkg/recorder/after/stops_tests.blood a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 3 of 4
+1.8 3.1 pkg/recorder/after/stops_tests.blood a pass that is stopped at any read or write keeps every cell, and the next one and a new session go on: part 4 of 4
 0.5 1.2 pkg/recorder/session/helper_tests.blood a helper that can't gather the installation saves every hour and leaves only map engagement to the pass
 3.9 0.5 pkg/recorder/session/helper_tests.blood a helper that is still at work is waited for
-3.7 0.5 pkg/recorder/session/helper_tests.blood a helper that stands still is given up with a reason, and one that is still at work is waited for
+4.2 0.5 pkg/recorder/session/helper_tests.blood a helper that stands still is given up with a reason, and one that is still at work is waited for
 2.1w 0.5w pkg/recorder/session/helper_tests.blood a helper with nothing to do is kept while hours are written, and not while the installation is awaited
-1.2 2.6 pkg/recorder/session/helper_tests.blood a second Stop is over at once while hours of the first still wait, and the helper brings in both, one behind the other
-1.4 1.9 pkg/recorder/session/helper_tests.blood the tray's Stop is over before the hours that wait are taken over too, and only behind it their loads are asked about
-1.5 1.7 pkg/recorder/session/helper_tests.blood while the collector leaves nothing is committed, so that Stop waits for one commit, and that one has every hour
+1.2 2.9 pkg/recorder/session/helper_tests.blood a second Stop is over at once while hours of the first still wait, and the helper brings in both, one behind the other
+1.4 2.3 pkg/recorder/session/helper_tests.blood the tray's Stop is over before the hours that wait are taken over too, and only behind it their loads are asked about
+1.7 2.1 pkg/recorder/session/helper_tests.blood while the collector leaves nothing is committed, so that Stop waits for one commit, and that one has every hour
 2.3w 0.5w pkg/recorder/session/helper_tests.blood whoever discards a recording doesn't wait for a helper that stands still
 4.4w 0.5w pkg/recorder/session/helper_tests.blood whoever stops a recording doesn't wait for a helper that stands still, and keeps the spool
-14.3 14.4 pkg/recorder/session/helper_tests.blood whoever watches a recording that is being written sees every hour, also one that was written before they came to a game that stands still
+14.3 16.3 pkg/recorder/session/helper_tests.blood whoever watches a recording that is being written sees every hour, also one that was written before they came to a game that stands still
 0.5 1.0 pkg/recorder/session/session_tests.blood a load into the past counts journal hours waiting at stop
-1.6 2.7 pkg/recorder/session/session_tests.blood cleanup after an older recorder's cancellation checks what the collector wrote on its way out
-2.5 3.7 pkg/recorder/session/session_tests.blood in a campaign of 2,400 hours, compactions beside the game leave only its last weeks to the end
-5.6 9.2 pkg/recorder/session/session_tests.blood in a campaign of 4,800 hours, compactions beside the game leave only its last weeks to the end
-2.5 3.3 pkg/recorder/session/take_over_tests.blood a manual save leaves later hours waiting after a crash even if auto_save changed
-1.2w 2.4w pkg/recorder/session/take_over_tests.blood a new recording of the same game doesn't wait for a refused load of another campaign
-1.2w 2.7w pkg/recorder/session/take_over_tests.blood a new recording of the same game doesn't wait until all hours of the last one are in, and its collector is told what they were
-1.4w 2.4w pkg/recorder/session/take_over_tests.blood a new recording of the same game in another folder waits for nothing
-1.3w 2.5w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when a load of this campaign was refused
-1.3w 2.7w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when the last collector left no word
-1.2w 2.6w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when the last collector told of another campaign alone
-1.0 1.9 pkg/recorder/session/take_over_tests.blood a session that the power ended says once which hour is missing, and only then can it be saved
-2.4 4.0 pkg/recorder/session/take_over_tests.blood a spool of one campaign that can't be read holds up neither another campaign nor the session's end
-25.0w 0.5w pkg/recorder/session/take_over_tests.blood a stopped takeover keeps the first journal that arrives during detach
-3.9 5.0 pkg/recorder/session/take_over_tests.blood hours that only the spool has come in at Stop and at the next start, also behind a load that nobody has heard of
+1.8 3.4 pkg/recorder/session/session_tests.blood cleanup after an older recorder's cancellation checks what the collector wrote on its way out
+3.0 5.0 pkg/recorder/session/session_tests.blood in a campaign of 2,400 hours, compactions beside the game leave only its last weeks to the end
+5.6 11.8 pkg/recorder/session/session_tests.blood in a campaign of 4,800 hours, compactions beside the game leave only its last weeks to the end
+0.5 1.2 pkg/recorder/session/take_over_tests.blood a failed recovery keeps its decision to save the hours after a checkpoint
+0.5 1.2 pkg/recorder/session/take_over_tests.blood a first hour in the spool alone is never cleaned up as an empty session, and comes into a recording
+2.5 4.7 pkg/recorder/session/take_over_tests.blood a manual save leaves later hours waiting after a crash even if auto_save changed
+1.2w 1.7w pkg/recorder/session/take_over_tests.blood a new recording of the same game doesn't wait for a refused load of another campaign
+1.3w 1.8w pkg/recorder/session/take_over_tests.blood a new recording of the same game doesn't wait until all hours of the last one are in, and its collector is told what they were
+1.4w 1.8w pkg/recorder/session/take_over_tests.blood a new recording of the same game in another folder waits for nothing
+1.3w 1.8w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when a load of this campaign was refused
+1.4w 1.8w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when the last collector left no word
+1.2w 1.7w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when the last collector told of another campaign alone
+1.0 2.3 pkg/recorder/session/take_over_tests.blood a session that the power ended says once which hour is missing, and only then can it be saved
+2.4 4.2 pkg/recorder/session/take_over_tests.blood a spool of one campaign that can't be read holds up neither another campaign nor the session's end
+25.1w 0.5w pkg/recorder/session/take_over_tests.blood a stopped takeover keeps the first journal that arrives during detach
+3.9 6.8 pkg/recorder/session/take_over_tests.blood hours that only the spool has come in at Stop and at the next start, also behind a load that nobody has heard of
 1.3 1.7 pkg/recorder/session/take_over_tests.blood hours that only the spool has come in at a later start when they couldn't at the first
-0.5 1.6 pkg/recorder/session/take_over_tests.blood hours that waited when their recording was saved are nobody else's while a helper adds them, and saved when the next start has to
-0.5 1.7 pkg/recorder/session/take_over_tests.blood neither Stop nor the next start calls a session whole of which hours are set apart
-0.5 1.0 pkg/recorder/session/take_over_tests.blood restart cannot settle a cancelled session whose completion cannot be read
-3.0 4.8 pkg/script/effects/effects_tests.blood scripted effects that open twice as many each time end when their work is too much
-0.5 1.0 pkg/script/effects/effects_tests.blood scripted effects: told in their place, never inside themselves, and never on the program's stack
-1.1 2.3 pkg/sys/heap/heap_tests.blood large blocks keep what is in them, whichever thread had them before
+1.2 1.6 pkg/recorder/session/take_over_tests.blood hours that waited when their recording was saved are nobody else's while a helper adds them, and saved when the next start has to
+1.2 1.7 pkg/recorder/session/take_over_tests.blood neither Stop nor the next start calls a session whole of which hours are set apart
+0.5 1.3 pkg/recorder/session/take_over_tests.blood restart cannot settle a cancelled session whose completion cannot be read
+3.1 6.0 pkg/script/effects/effects_tests.blood scripted effects that open twice as many each time end when their work is too much
+0.5 1.1 pkg/script/effects/effects_tests.blood scripted effects: told in their place, never inside themselves, and never on the program's stack
+0.5 1.0 pkg/script/texts/texts_tests.blood ten thousand texts inside each other are refused, and never lie on the program's stack
+1.1 2.5 pkg/sys/heap/heap_tests.blood large blocks keep what is in them, whichever thread had them before
 2.1 2.6 pkg/sys/process/process_tests.blood fine processor time never falls and never jumps on a thread that has worked for long
-1.0w 1.5w pkg/tray/answers/answers_tests.blood a stop that times out during takeover says that the recorder is still connecting
-1.8w 2.2w pkg/tray/answers/answers_tests.blood shutdown lets a reply that fills the pipe finish before stopping its listener
-1.0w 1.4w pkg/tray/answers/native_tests.blood a start is done with the first hour, and says why it failed
-3.0w 3.8w pkg/window/changes/changes_tests.blood a folder watched alone tells nothing of what happens inside its folders
+1.0w 1.1w pkg/tray/answers/answers_tests.blood a stop that times out during takeover says that the recorder is still connecting
+1.8w 1.9w pkg/tray/answers/answers_tests.blood shutdown lets a reply that fills the pipe finish before stopping its listener
+1.0w 1.1w pkg/tray/answers/native_tests.blood a start is done with the first hour, and says why it failed
+3.0w 3.1w pkg/window/changes/changes_tests.blood a folder watched alone tells nothing of what happens inside its folders
