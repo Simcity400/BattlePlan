@@ -27,6 +27,8 @@ enum Question {
     Copy { layer: str, path: Vec<u8> }
     /// The names of the DLC, those that come with the game included, and which of them are not installed.
     DlcNames
+    /// What a kept piece of this name holds, for the pieces that are made of it. Never asked of files.
+    Holds(str)
 }
 /// `draws`: by whoever only draws (`Layers.for_drawing`), who may have another answer.
 @derive(Eq, Ord, content.kept.Keep)
@@ -156,13 +158,11 @@ priv fn may_hold(words: [u32], word: str) -> bool {
     let at = std.slice.partition_point(words, { own => own < hash })
     at < words.len() && words[at] == hash
 }
-/// The keywords of the installed game's program, by their digest, and those that only it or only the recording has.
-struct InstalledWords { names: [u8; 32], others: Vec<str> }
 /// Names the keywords as far as they matter for files with these words: by the installed game's, unless one that differs may stand there.
 priv fn Mount.names_for(mount: Mount, words: [u32]) -> [u8; 32] needs { content.Reading } {
     if mount.recording is .None { return mount.words.names }
     mount.find_installed_words()
-    mount.pieces.held.with { mut held => if !held.installed.is_empty() && installed_has(held.installed[0], words) { held.installed[0].names } else { mount.words.names } }
+    mount.pieces.held.with { mut held => if !held.installed.is_empty() && installed_has(held.installed[0].0, held.installed[0].1, words) { held.installed[0].0 } else { mount.words.names } }
 }
 /// Finds the installed words used to compare kept pieces. After an update
 /// the page can be read first and the search left to Files.settle.
@@ -184,10 +184,10 @@ fn Mount.find_installed_words(mount: Mount) needs { content.Reading } {
     }
     defer { if searcher is .None { mount.pieces.found.count_down() } }
     let installed = provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } { installed_words(own, program) }
-    let found = InstalledWords { names: installed.names, others: if installed.names == mount.words.names { [] } else { mount.words.other_keywords(installed) } }
-    mount.pieces.held.with { mut held => if held.installed.is_empty() { held.installed.push(InstalledWords { names: found.names, others: found.others.clone() }) } }
+    let others: Vec<str> = if installed.names == mount.words.names { [] } else { mount.words.other_keywords(installed) }
+    mount.pieces.held.with { mut held => if held.installed.is_empty() { held.installed.push((installed.names, others.clone())) } }
 }
-priv fn installed_has(own: InstalledWords, words: [u32]) -> bool { own.names != content.script.UNKNOWN_TABLES && !own.others.any({ word => may_hold(words, word) }) }
+priv fn installed_has(names: [u8; 32], others: [str], words: [u32]) -> bool { names != content.script.UNKNOWN_TABLES && !others.any({ word => may_hold(words, word) }) }
 fn Layers.trailed(layers: Layers, trail: Trail) -> Layers from { layers, trail } { Layers { trail: .Some(trail), ..layers } }
 /// Notes the question if somebody follows this reader. Every function of the layers whose answer rests on more than `shape_of` begins with it.
 fn Layers.asks(layers: Layers, move question: Question) {
@@ -377,7 +377,7 @@ fn Answering.state(own: Answering, asked: Asked, words: [u32], live: Live) -> St
         .Grammar => if layers.mount.words.identity == content.script.UNKNOWN_TABLES { NOBODY_KNOWS } else { grammar_state(layers.mount.words.grammar, layers.mount.names_for(words)) }
         .Language(wanted) => told_state("language", layers.language_for(wanted))
         .Everything => State { bytes: .Some(layers.context_digest()), dated: .None }
-        .Campaign => NOBODY_KNOWS
+        .Campaign | .Holds(_) => NOBODY_KNOWS
         .Undoubted(folders) => if layers.doubts_told().is_clear_in(folders) { told_state("undoubted", b"") } else { NOBODY_KNOWS }
         .DlcNames => match (try layers.dlc_names()) {
             .Ok(names) => {
@@ -531,7 +531,7 @@ fn Answering.is_own(own: Answering, asked: Asked) -> bool needs { content.Readin
         }
         .Listed { start, ending } => has_own(layers, start, [ending.clone()], true)
         .Folder { folder, endings } => has_own(layers, folder, endings, false)
-        .Words | .Grammar | .Language(_) | .Undoubted(_) => false
+        .Words | .Grammar | .Language(_) | .Undoubted(_) | .Holds(_) => false
         .Copy { .. } => if own.file_asked(asked) is .Some(hit) && hit.member is .Some(at) { layers.mount.layers[hit.layer].inventory.member(at).is_own } else { true }
         .Everything | .Campaign | .DlcNames => true
     }

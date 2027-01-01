@@ -101,7 +101,7 @@ pub fn Borders.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
 pub struct BorderGround { laid: BorderStrips, are_dry: Vec<bool>, one_pixel_provinces: Vec<u32>, strait_vertices: Vec<u8>, strait_indices: Vec<u8> }
 /// What an earlier opening has kept, or made now. The numbers that are no file's stand in the form: with another width the strips are others.
 pub fn BorderGround.held(basis: map.world.Basis) -> BorderGround needs { content.Reading } fails { content.Failure } {
-    basis.layers().recorded_only().kept_after("borders", "4 ${basis.camera.border_width.to_bits()}", ["provinces", "land", "regions", "states", "adjacencies"], { _ => try BorderGround.of(basis) })?
+    basis.layers().recorded_only().kept_after("borders", "4 ${basis.camera.border_width.to_bits()}", ["provinces", "land", "regions", "states", "adjacencies", "ways"], { _ => try BorderGround.of(basis) })?
 }
 pub fn BorderGround.of(basis: map.world.Basis) -> BorderGround needs { std.tasks.Tasks } fails { content.Failure } {
     let rules = BorderRules.of(basis.provinces, basis.states.definitions(), basis.regions, basis.adjacencies)
