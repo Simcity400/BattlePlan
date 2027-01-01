@@ -126,6 +126,8 @@ pub struct NextLane {
     away: u64 = 0
     /// How many of those that are under way somebody has gone to. One at most.
     sought: u64
+    /// Whether an hour to which somebody has gone has come since the last picture: the next one shows it, or nobody does.
+    is_to_show: bool = false
     /// The session that was opened last under a hand that pulls (`NextHour.opens`).
     opened: Option<u32> = .None
     /// The hour on which a hand stands that pulls the time line, and since when, in nanoseconds.
@@ -526,6 +528,8 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     if next.is_sought { lane.wait.asked = next.asked_ns }
     .Some(next)
 }
+/// Whether the hour to which somebody has gone is on its way to the screen: somebody makes it, or the next picture shows it. It always ends: a job that can't make it comes back as well, and a picture that doesn't take it ends it too.
+fn NextLane.expects_sought(lane: NextLane) -> bool { lane.sought != 0 || lane.is_to_show }
 /// Which memory this is, and in which state.
 @derive(Copy, Eq)
 struct HeldNow { recording: u64, taken: u64 }
@@ -715,6 +719,7 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
     if !next.is_given_up { lane.lacks = !next.is_made || next.is_read }
     if next.is_sought {
         lane.sought = 0
+        lane.is_to_show = next.is_made
         if next.is_made { lane.wait.comes(next.made_ns.saturating_sub(next.asked_ns)) }
     }
     if next.is_made { lane.come.push(move next) } else { lane.idle.push(move next) }

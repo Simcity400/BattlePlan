@@ -92,8 +92,6 @@ pub struct FillPlan {
     look_hours: i32
     asked: record.file.RunHour
     direction: i32
-    /// Whether this plan covers the whole campaign even when near-only plans are windowed around the hand.
-    pub is_whole_campaign: bool = false
     /// `PieceNear.around` of the last piece, by which the sections stand too.
     around: Option<i64> = .None
     /// The hours around the asked one, in all runs, of which nothing is left to be read. None while something near is.
@@ -128,14 +126,13 @@ fn FillPlan.near_now(plan: FillPlan) -> PieceNear { PieceNear { asked: plan.aske
 pub fn FillPlan.is_due_at_rest(plan: FillPlan, asked: record.file.RunHour, around: Option<i64>, until: i32) -> bool {
     if plan.is_done() { return true }
     if !plan.wants(asked, around) { return false }
-    let last = if plan.around_for(around) is .Some(hours) { std.num.min(until.to_i64(), asked.hour.to_i64() + hours).to_i32() } else { until }
+    let last = if around is .Some(hours) { std.num.min(until.to_i64(), asked.hour.to_i64() + hours).to_i32() } else { until }
     plan.lacks_within(asked.hour, last)
 }
 /// Whether something is left that hours from the first up to the last of these need.
 fn FillPlan.lacks_within(plan: FillPlan, first: i32, last: i32) -> bool {
     plan.left.any({ at => plan.sections[at.to_u64()].first <= last && first <= plan.sections[at.to_u64()].last }) || plan.looks.any({ own => own.first <= last && first <= own.last })
 }
-pub fn FillPlan.around_for(plan: FillPlan, around: Option<i64>) -> Option<i64> { if plan.is_whole_campaign { .None } else { around } }
 
 /// Hours of a run for which no look is held yet.
 @derive(Copy, Eq)
@@ -548,12 +545,10 @@ pub fn FillPlan.turn_to(mut plan: FillPlan, asked: record.file.RunHour, directio
 
 /// Whether nothing of it is left to read. A plan that does not fit its history has nothing: `begin_fill` says so.
 pub fn FillPlan.is_done(plan: FillPlan) -> bool { plan.left.is_empty() && plan.looks.is_empty() }
-/// Whether any lane of this plan fills a column named in `wanted`.
-pub fn FillPlan.holds_any(plan: FillPlan, wanted: Wanted) -> bool { plan.lanes.any({ lane => wanted.holds(lane.column) }) }
 /// Whether a piece of it is due for a hand that is there. One that rests is, once the hand has gone half of the way to where nothing is held. A few comparisons.
 pub fn FillPlan.wants(plan: FillPlan, asked: record.file.RunHour, around: Option<i64>) -> bool {
     if plan.is_done() { return false }
-    let (.Some((first, last)), .Some(hours)) = (plan.rests, plan.around_for(around)) else { return true }
+    let (.Some((first, last)), .Some(hours)) = (plan.rests, around) else { return true }
     let hour = asked.hour.to_i64()
     first > std.i32.MIN && hour - hours / 2 < first.to_i64() || last < std.i32.MAX && last.to_i64() < hour + hours / 2
 }
@@ -613,8 +608,7 @@ priv fn FillPlan.sorted_left(plan: FillPlan, order: FillOrder, near: PieceNear) 
 /// The same, checking `fits` before each wave of sections or looks. When refused mid-piece, unread sections stay in `piece.left` and `piece.is_put_off` is raised.
 pub fn FillPlan.next_piece_if(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, first: Wanted, opened: Option<view OpenNews>, rests: bool, fits: |u64| -> bool) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } { plan.next_piece_near_if(history, on, stop, first, plan.near_now(), opened, rests, fits) }
 
-pub fn FillPlan.next_piece_near_if(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, first: Wanted, raw_near: PieceNear, opened: Option<view OpenNews>, rests: bool, fits: |u64| -> bool) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } {
-    let near = PieceNear { around: plan.around_for(raw_near.around), ..raw_near }
+pub fn FillPlan.next_piece_near_if(plan: FillPlan, history: History, on: record.file.Recording, stop: record.write.Stop, first: Wanted, near: PieceNear, opened: Option<view OpenNews>, rests: bool, fits: |u64| -> bool) -> FillPiece needs { record.file.Reading, std.tasks.Tasks } {
     let turned: Option<FillOrder> = if plan.order.first == first { .None } else { .Some(plan.order_for(first)) }
     let order = plan.order_now(turned)
     let stands = plan.is_sorted && plan.asked == near.asked && (plan.direction >= 0) == (near.direction >= 0) && plan.around == near.around
@@ -678,7 +672,7 @@ priv fn FillPlan.rest_in(plan: FillPlan, piece: FillPiece, near: PieceNear) -> O
     .Some((low, high))
 }
 
-/// Names the chapters that are far from the hand, once nothing near is left to read: only this plan's lanes are evicted so whole-campaign far lanes stay untouched.
+/// Names the chapters that are far from the hand, once nothing near is left to read.
 priv fn FillPlan.leave_far(plan: FillPlan, history: History, near: PieceNear, mut piece: FillPiece) {
     if near.around is .None || plan.rest_in(piece, near) is .None { return }
     let (from, to) = (plan.first_lane, plan.first_lane + plan.lanes.len())
@@ -1087,21 +1081,6 @@ priv fn History.give_up(mut history: History, run: u64, table: u64, why: str) {
     history.note_unheld(Unheld { run: history.runs[run].run, table: name_of(history.tables[table]), why: why.clone() })
 }
 
-/// Promotes a near-only plan to cover the whole campaign after one of its columns becomes needed at far altitude.
-pub fn History.promote(mut history: History, mut plan: FillPlan) {
-    if plan.is_whole_campaign { return }
-    plan.is_whole_campaign = true
-    plan.around = .None
-    plan.rests = .None
-    plan.is_sorted = false
-    for own in mut history.resting {
-        if own.from == plan.first_lane {
-            own.hours = .None
-            own.has_rested = false
-        }
-    }
-}
-
 /// Takes in what a piece of the plan has read. No file is read and no cell is copied, so it fits between two pictures. A view goes on as it was. Says
 /// no, and changes nothing, when the history is not the one that the piece was read for.
 pub fn History.take_piece(mut history: History, mut plan: FillPlan, move piece: FillPiece) -> bool {
@@ -1113,11 +1092,10 @@ pub fn History.take_piece(mut history: History, mut plan: FillPlan, move piece: 
     plan.looks = looks
     plan.look_hours = look_hours
     plan.pace = pace
-    let (kept_around, kept_rests) = if plan.is_whole_campaign { (Option<i64>.None, Option<(i32, i32)>.None) } else { (around, rests) }
-    plan.is_sorted = plan.asked == asked && (plan.direction >= 0) == (direction >= 0) && leaves.is_empty() && kept_around == around
-    plan.around = kept_around
-    plan.rests = kept_rests
-    for own in mut history.resting { if own.from == plan.first_lane { own.hours = kept_rests; own.has_rested = !plan.is_whole_campaign && (own.has_rested || kept_rests is .Some(_)) } }
+    plan.is_sorted = plan.asked == asked && (plan.direction >= 0) == (direction >= 0) && leaves.is_empty()
+    plan.around = around
+    plan.rests = rests
+    for own in mut history.resting { if own.from == plan.first_lane { own.hours = rests; own.has_rested = own.has_rested || rests is .Some(_) } }
     let width = history.lanes.len()
     for news in move lanes {
         let LaneNews { chapter, lane, eras, order, marks, broken } = move news

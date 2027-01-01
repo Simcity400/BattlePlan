@@ -297,6 +297,7 @@ pub enum Gone {
 ///
 /// Fails for an hour outside of the line and shows what it showed. When the card fails, call `lost`, and open everything anew if `CardFault.lost`.
 pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Gone needs { ViewWork } fails { map.hour.NoHour, wgpu.CardFault } {
+    view_.next.is_to_show = false
     if view_.targets.is_empty() || given.world.parts.relief.is_empty() { return .Same }
     view_.hand = asked.hand
     // Also where the picture stays: a camera that has come to rest makes none, and only then the hours of a play are made ahead.
@@ -461,6 +462,8 @@ pub fn View.ready_hour(view_: View, given: MapGiven, source: Source, wish: Asked
 pub fn View.awaits_first(view_: View) -> bool { !view_.next.has_come }
 /// Whether the hour to which somebody has gone is being worked out by now.
 pub fn View.awaits_sought(view_: View) -> bool { view_.next.sought != 0 }
+/// `NextLane.expects_sought`.
+pub fn View.expects_sought(view_: View) -> bool { view_.next.expects_sought() }
 /// How many nanoseconds the picture that was begun at `begun` may still wait for it; 0: it goes on without. Ask again whenever something else has come. `beat`: of the screen, 0 where nobody waits for it; `pays`: `pays_to_wait`.
 pub fn View.sought_room(view_: View, begun: u64, beat: u64, pays: bool) -> u64 { if view_.awaits_sought() { view_.next.wait.room(std.perf.now_ns(), begun, beat, pays) } else { 0 } }
 /// Whether the hour under the hand will be there while the picture may still wait for it. `is_begun`: this very picture has asked for it.

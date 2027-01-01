@@ -1918,7 +1918,7 @@ priv fn write_session(mut writer: record.write.Writer, session: u32, first: i32)
     }
 }
 
-test "hold_near keeps far columns for the whole campaign while windowing near-only columns around the hand" {
+test "hold_near keeps every column around the hand alone, and the hour that a picture shows" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         write_far_and_near_recording("r")?
         let unpacker = record.file.Unpacker.open()
@@ -1937,20 +1937,22 @@ test "hold_near keeps far columns for the whole campaign while windowing near-on
         assert held.holds_around == .Some(HOLDS_AROUND)
         held.holds_around = .Some(200)
         let _ = held_whole(mut held, on)
-        // Far columns are held across the whole campaign, while near-only columns outside the window are not.
+        // The hours around the hand are held for every height of the camera, those outside of the window for none.
         assert held.bytes() < whole.bytes() && held.next() is .None && !held.plans.is_empty()
         let pair_far = map.hour.Pair.of(held.history, held.far)
         let chosen_far = pair_far.shown.choose(held.far)
-        assert pair_far.go_held(on, held.history, here, chosen_far) && pair_far.go_held(on, held.history, there, chosen_far)
+        assert pair_far.go_held(on, held.history, here, chosen_far) && !pair_far.go_held(on, held.history, there, chosen_far)
         let pair_all = map.hour.Pair.of(held.history, held.all)
         let chosen_all = pair_all.shown.choose(held.all)
         assert pair_all.go_held(on, held.history, here, chosen_all) && !pair_all.go_held(on, held.history, there, chosen_all)
-        // Moving the hand to the far end fills near-only columns there and keeps far columns at both ends.
+        // The hand goes to the far end: the hours there come.
         held.tell(there.at, here.at, at_height(100.0f32), true, false)
         assert held.next() == .Some(.Columns)
         let _ = held_whole(mut held, on)
-        assert pair_all.go_held(on, held.history, there, chosen_all) && pair_far.go_held(on, held.history, here, chosen_far) && held.next() is .None
-        // hold_all completes every remaining near-only chapter.
+        assert pair_all.go_held(on, held.history, there, chosen_all) && held.next() is .None
+        // The hour that a picture shows stays until the picture has gone on as well.
+        assert pair_far.go_held(on, held.history, here, chosen_far)
+        // hold_all brings every chapter.
         assert !held.can_follow()
         held.hold_all()
         assert held.next() == .Some(.Columns)
@@ -1960,7 +1962,7 @@ test "hold_near keeps far columns for the whole campaign while windowing near-on
     }
 }
 
-test "far-altitude jumps read zero columns from disk while near-altitude jumps read missing near columns alone" {
+test "a jump out of the held hours reads what is missing from the file at every height, and then they are held there" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         write_far_and_near_recording("r")?
         let unpacker = record.file.Unpacker.open()
@@ -1976,15 +1978,17 @@ test "far-altitude jumps read zero columns from disk while near-altitude jumps r
         held.holds_around = .Some(200)
         let _ = held_whole(mut held, on)
         let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
-        // Far altitude jump to the far end of the campaign reads zero columns from the file.
+        // From afar.
         let far_slot = HourSlot.new(held.history)
         far_slot.begin_with(first, held.history)
         let far_ask = HourAsk { options, camera: far, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
         far_slot.choose_under(held, far_ask, CUTOFFS, false)
         let there = moment_in(run, run.through)
         assert far_slot.go_later(Source { on, held, line }, there, there, far_ask, .Every)? == .Some(there)
-        assert !far_slot.is_behind && far_slot.pair.shown.read_from_file() == 0
-        // Near altitude jump to the far end reads only missing near-only columns via goes_alone and matches the file.
+        assert !far_slot.is_behind && far_slot.pair.shown.has(far_slot.every) && far_slot.pair.shown.read_from_file() > 0
+        let far_cells: u64 = 0
+        assert far_slot.pair.shown.differences(held.history, on, far_slot.every, mut far_cells).is_empty() && far_cells > 0
+        // Near the ground.
         let near_slot = HourSlot.new(held.history)
         let near_ask = HourAsk { options, camera: near, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
         near_slot.choose_under(held, near_ask, CUTOFFS, false)
@@ -1992,7 +1996,7 @@ test "far-altitude jumps read zero columns from disk while near-altitude jumps r
         assert !near_slot.is_behind && near_slot.pair.shown.has(near_slot.every) && near_slot.pair.shown.read_from_file() > 0
         let cells: u64 = 0
         assert near_slot.pair.shown.differences(held.history, on, near_slot.every, mut cells).is_empty() && cells > 0
-        // Background fill then brings near-only columns around the new hour into memory.
+        // Then the hours around the new one come into the memory.
         assert held.next() == .Some(.Columns)
         let _ = held_whole(mut held, on)
         let nearby = moment_in(run, run.through - 1)
@@ -2083,7 +2087,7 @@ test "under a hand that pulls over the border of two sessions the ground goes on
                     let at = if hour > one.through { moment_in(two, hour) } else { moment_in(one, hour) }
                     let .Some(before) = slot.pair.shown.moment() else { assert false; return }
                     held.tell(at.at, before.at, far, true, false)
-                    trades += changes_places(mut held, mut next, slot, on, line, at.at)
+                    trades += changes_places(mut held, mut next, slot, lane, on, line, at.at)
                     let source = Source { on, held, line, next: if next.is_empty() { .None } else { .Some(next[0]) } }
                     let pull = HourAsk { plays: .Some(Plays { speed: 0.0, position: hour.to_f64(), is_sought: true }), jumps: true, grounds: true, is_aided: true, ..rests }
                     let .Some(job) = lane.asks(slot, source, pull, false, 0) else { assert false; return }
@@ -2094,6 +2098,7 @@ test "under a hand that pulls over the border of two sessions the ground goes on
                     job.slot.layers.parts = map.layers.run.PartsSeen.of(pull.world)
                     assert job.is_made && job.is_ground && job.at == at
                     lane.receive(move job)
+                    lane.is_to_show = false
                     assert slot.goal_for(mut lane, source, at, pull, CUTOFFS) == at
                     assert slot.go_later(Source { on: nothing, ..source }, at, at, pull, .Every)? == .Some(at) && slot.pair.shown.has(slot.with_names()) && slot.has_ground_alone()
                     slot.shown = .Some(ShownHour { line: line.id, hour, viewer: .None })
@@ -2117,7 +2122,8 @@ test "under a hand that pulls over the border of two sessions the ground goes on
                     slot.look_near(mut lane, source, at, pull)
                     assert slot.go_later(Source { on: nothing, ..source }, at, at, pull, .Every)? == .Some(at) && slot.pair.shown.has(slot.every) && !slot.has_ground_alone()
                 }
-                for _ in 0..3u64 { trades += changes_places(mut held, mut next, slot, on, line, at.at) }
+                lane.is_to_show = false
+                for _ in 0..3u64 { trades += changes_places(mut held, mut next, slot, lane, on, line, at.at) }
                 assert trades == 1 && (held.follows(two.run) || !knows) && next.len() == 1
                 let source = Source { on, held, line, next: .Some(next[0]) }
                 assert !source.is_elsewhere() && slot.go_later(source, at, at, rests, .Every)? == .Some(at) && slot.pair.shown.has(slot.every)
@@ -2126,60 +2132,81 @@ test "under a hand that pulls over the border of two sessions the ground goes on
     }
 }
 /// As a round does it (`App.goes_elsewhere`, `App.go_over`). Answers how often.
-priv fn changes_places(mut held: Held, mut next: Vec<Held>, slot: HourSlot, on: record.file.Recording, line: record.hour.Line, hand: record.file.RunHour) -> u64 {
-    if slot.has_ground_alone() || !(Source { on, held, line, next: if next.is_empty() { .None } else { .Some(next[0]) } }).is_elsewhere() { return 0 }
+priv fn changes_places(mut held: Held, mut next: Vec<Held>, slot: HourSlot, lane: NextLane, on: record.file.Recording, line: record.hour.Line, hand: record.file.RunHour) -> u64 {
+    if slot.has_ground_alone() || lane.expects_sought() || !(Source { on, held, line, next: if next.is_empty() { .None } else { .Some(next[0]) } }).is_elsewhere() { return 0 }
     let comes = (try next.pop()).ok() ?? held.for_session(on, hand)
     next.push(held.trade(comes))
     1
 }
 
-test "promoting a near-only column into far fills it across the whole campaign with zero disk reads at altitude" {
+/// How somebody comes over the border, and what becomes of the hour that is made for him.
+@derive(Copy, Eq)
+priv enum Comes { PlaysToTheEnd, Goes, GoesWhereItIsRefused, GoesAndItIsThrownOut }
+test "the picture and the memories never wait for each other behind a border, however somebody came there" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
-        let writer = record.write.Writer.create(std.sys.Fs.open("r", .ReadWriteCreate)?, record.write.LIVE_RULES)?
-        defer writer.close()
-        let run_idx = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
-        let tables = record.write.hours.recorded_tables(.Full)
-        let _ = writer.declare(run_idx, tables[record.tables.Table.Provinces.id().to_u64()].declared.clone())?
-        let _ = writer.declare(run_idx, tables[record.tables.Table.WeatherProvinces.id().to_u64()].declared.clone())?
-        let _ = writer.declare(run_idx, tables[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
-        for chunk in 0..24i32 {
-            let start = 1_000 + chunk * 250
-            for hour in start..start + 250 {
-                let key = record.file.Key { high: 0, low: hour.to_u64() }
-                let _ = writer.runs[run_idx].states[0].born(key)?
-                let _ = writer.runs[run_idx].states[1].born(key)?
-                let _ = writer.runs[run_idx].states[2].born(key)?
-                writer.end_hour(run_idx, hour)?
-            }
-            writer.commit()?
-        }
+        write_far_and_near_recording("r", [1, 2])?
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
         let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
         defer on.close()
         on.hold_epochs()
-        let run: view record.file.RunDirectory = on.runs[0].directory
-        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (one, two): (view record.file.RunDirectory, view record.file.RunDirectory) = (on.runs[0].directory, on.runs[1].directory)
+        // The second session ends three hours behind the border.
+        let end = two.first + 2
+        let line = record.hour.Line {
+            id: 1, branch: record.hour.Branch { id: 1, tip: two.run }
+            stretches: [record.hour.Stretch { run: one.run, first: one.first, last: one.through, read_from: one.first, began: one.first }, record.hour.Stretch { run: two.run, first: two.first, last: end, read_from: two.first, began: two.first }], joins: [], gaps: [], live: false
+        }
         let (options, far, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
         let usual = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
-        let (held, first) = Held.at_first_with(on, options, far, CUTOFFS, usual, moment_in(run, run.first))
-        held.holds_around = .Some(200)
-        let _ = held_whole(mut held, on)
-        assert held.next() is .None && !held.plans.is_empty()
-        // Enabling report promotes WeatherProvinces.snow from the resting near-only plan into held.far.
-        let report_options = map.layers.run.MapOptions { report: true, ..options }
-        held.ask(report_options, CUTOFFS)
-        assert held.next() == .Some(.Columns)
-        let _ = held_whole(mut held, on)
-        assert held.next() is .None
         let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
-        let far_slot = HourSlot.new(held.history)
-        far_slot.begin_with(first, held.history)
-        let report_ask = HourAsk { options: report_options, camera: far, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
-        far_slot.choose_under(held, report_ask, CUTOFFS, false)
-        let there = moment_in(run, run.through)
-        assert far_slot.go_later(Source { on, held, line }, there, there, report_ask, .Every)? == .Some(there)
-        assert !far_slot.is_behind && far_slot.pair.shown.read_from_file() == 0
+        let (stood, at) = (moment_in(one, one.through - 1), moment_in(two, end))
+        for comes in [Comes.PlaysToTheEnd, .Goes, .GoesWhereItIsRefused, .GoesAndItIsThrownOut] {
+            let (held, first) = Held.at_first_with(on, options, far, CUTOFFS, usual, stood)
+            let _ = held_whole(mut held, on)
+            // The memory of the next session is there already, as near a border.
+            let other = held.for_session(on, record.file.RunHour { run: two.run, hour: two.first })
+            other.waits_at(at.at, end)
+            let _ = held_whole(mut other, on)
+            let next: Vec<Held> = [other]
+            let slot = HourSlot.new(held.history)
+            slot.begin_with(first, held.history)
+            let rests = HourAsk { options, camera: far, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true, is_aided: true }
+            slot.choose_under(held, rests, CUTOFFS, false)
+            go_to(mut slot.pair, Source { on, held, line }, stood.at.hour, .Ok(stood), slot.every)?
+            slot.shown = .Some(ShownHour { line: line.id, hour: stood.at.hour, viewer: .None })
+            let lane = NextLane.new()
+            let (trades, made, is_sought, stands) = (0u64, 0u64, comes != .PlaysToTheEnd, false)
+            for picture in 0..20u64 {
+                let .Some(before) = slot.pair.shown.moment() else { assert false; return }
+                lane.is_to_show = false
+                held.tell(at.at, before.at, far, true, false)
+                let plays = Plays { speed: if picture == 0 && !is_sought { 720.0 } else { 0.0 }, position: end.to_f64(), is_sought: is_sought && !stands }
+                let ask = HourAsk { plays: .Some(plays), jumps: is_sought && !stands, ..rests }
+                {
+                    let source = Source { on, held, line, next: if next.is_empty() { .None } else { .Some(next[0]) } }
+                    let goal = slot.goal_for(mut lane, source, at, ask, CUTOFFS)
+                    if slot.go_later(source, goal, at, ask, .Every)? is .Some(now) { slot.shown = .Some(ShownHour { line: line.id, hour: now.at.hour, viewer: .None }) }
+                    stands = slot.pair.shown.moment() == .Some(at)
+                    if !stands && lane.asks(slot, source, ask, false, 0) is .Some(job) {
+                        let with_ = job.source_of(source)
+                        job.make_room(with_)
+                        let is_kept = !(comes == .GoesWhereItIsRefused && made == 0)
+                        job.is_made = is_kept && job.slot.go_ahead(with_, job.at, ask, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
+                        job.slot.layers.recording = with_.held.history.recording
+                        job.slot.layers.parts = map.layers.run.PartsSeen.of(ask.world)
+                        // Made for other choices than those of the picture by now.
+                        if comes == .GoesAndItIsThrownOut && made == 0 { job.options.fog = !job.options.fog }
+                        made += 1
+                        lane.receive(move job)
+                    }
+                }
+                trades += changes_places(mut held, mut next, slot, lane, on, line, at.at)
+            }
+            assert stands && trades == 1 && held.follows(two.run)
+            // The sought hour is made once, and once more only where the first one came to nothing.
+            assert comes != .Goes || made == 1
+        }
     }
 }
 
