@@ -123,13 +123,13 @@ fn Campaign.orders(campaign: Campaign, places: Places, way: Way) -> publish.live
         is_packing_facts: way.is_packing_facts, is_placed: campaign.is_early, is_over: way.is_over, rhythm: way.rhythm
     }
 }
-/// Does what the end can find done already (`publish.live.LiveWriter.work_ahead`).
-fn Campaign.work_ahead(mut campaign: Campaign, places: Places, way: Way, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
+/// Does what the end can find done already: commits it, or only lays it down (`publish.live.LiveWriter.work_ahead` and `lay_ahead`).
+fn Campaign.work_ahead(mut campaign: Campaign, places: Places, way: Way, commits: bool, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
     if campaign.writer.is_none() || campaign.journal.is_none() { return }
     let orders = campaign.orders(places, way)?
     campaign.fault = .Passing
     let (writer, journal) = campaign.take_writer()?
-    let done = try writer.work_ahead(orders, mut campaign.heard, lent)
+    let done = if commits { try writer.work_ahead(orders, mut campaign.heard, lent) } else { try writer.lay_ahead(lent) }
     let path = writer.wrote.path.clone()
     campaign.put_back(move writer, move journal)
     campaign.tell_news()

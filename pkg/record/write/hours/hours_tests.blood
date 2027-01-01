@@ -22,6 +22,8 @@ priv struct Way {
     budget: u64
     /// As beside a game: between any two steps somebody may rest, and everything is done on one thread.
     in_steps: bool = false
+    /// Every hour is laid down as soon as it came, and the commit only finds it.
+    lays: bool = false
 }
 
 priv fn Way.beside(way: Way, path: str) -> Compactions { Compactions.of(path, way.compacts, way.budget, 0, .ByReader) }
@@ -34,6 +36,7 @@ priv fn write_from(mut writer: HourWriter, mut store: record.columnar.store.Stor
     for hour in from..FIRST + way.hours {
         made_hour(mut store, way.seed, FIRST, hour) catch { why => fail wrong(why) }
         writer.hour_in_steps(mut store, hour, { => way.in_steps })?
+        if way.lays { writer.lay_ahead({ => way.in_steps })? }
         if (hour - FIRST + 1) % way.commits == 0 {
             writer.commit_in_steps(store, CALLER, { => way.in_steps })?
             // Another thread would lay out what the call before returned. Without its image it is done here.
@@ -233,7 +236,8 @@ priv fn ends_the_same(way: Way, whole: [u8]) -> bool needs { record.write.Writin
 test "a recording that stopped at any length goes on as the same file" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         for seed in 0..4u64 {
-            let way = Way { seed, hours: 60, commits: 5, compacts: 0, budget: 0 }
+            // What was laid down and never committed is cut away, and nobody takes it for hours that are there.
+            let way = Way { seed, hours: 60, commits: 5, compacts: 0, budget: 0, lays: seed % 2 == 1 }
             write_whole("whole $seed", way)?
             let whole = std.sys.Fs.read("whole $seed")?
             let dice = Dice.of(seed, 0)
@@ -288,7 +292,7 @@ priv fn pieces_noted() -> Vec<(u64, u64)> needs { std.sys.Fs } {
 test "a power cut that keeps the later sectors and loses the earlier ones leaves a file to go on with" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         for seed in 0..3u64 {
-            let way = Way { seed, hours: 40, commits: 2, compacts: 0, budget: 0 }
+            let way = Way { seed, hours: 40, commits: 2, compacts: 0, budget: 0, lays: seed == 1 }
             provide { Noting } { write_whole("whole", way)? }
             let whole = std.sys.Fs.read("whole")?
             let cuts: u64 = 0
@@ -317,14 +321,15 @@ test "a power cut that keeps the later sectors and loses the earlier ones leaves
 fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .File(error) { error.clone() } else { std.sys.io(.Invalid, why.text()) } }
 
 test "a recorder that stops at any write, or whose computer does, goes on as the same file" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        let way = Way { seed: 3, hours: 5, commits: 1, compacts: 3, budget: 0 }
-        write_whole("whole", way)?
-        let whole = std.sys.Fs.read("whole")?
-        provide { Stopping(way, whole) } {
-            let swept = std.sim.sim_fs_cut_sweep()?
-            assert swept.baseline() && swept.edges() > 20
-            assert swept.passed()
+    for lays in [false, true] {
+        provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+            let way = Way { seed: 3, hours: 5, commits: 1, compacts: 3, budget: 0, lays }
+            write_whole("whole", way)?
+            let whole = std.sys.Fs.read("whole")?
+            provide { Stopping(way, whole) } {
+                let swept = std.sim.sim_fs_cut_sweep()?
+                assert "$lays ${swept.baseline()} ${swept.edges() > 20} ${swept.passed()}" == "$lays true true true"
+            }
         }
     }
 }
@@ -581,35 +586,37 @@ priv fn tries_all(mut writer: HourWriter, way: Way, path: str) -> str needs { re
 }
 
 test "after a write that failed nothing goes on, and what was committed is taken up as the same file" {
-    let way = Way { seed: 3, hours: 12, commits: 2, compacts: 4, budget: 0 }
-    let said = std.bytes.Bytes.new()
-    let whole: Vec<u8> = provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        write_whole("whole", way)?
-        std.sys.Fs.read("whole")?
-    }
-    // Every write, sync and cut once, and a disk that is full at any of these lengths, also in the middle of a compaction. Each
-    // time on a disk of its own, for a disk counts on through all that is done on it. It is over when nothing was refused.
-    let refused: Vec<u64> = [0, 0]
-    for kind in 0..2u64 {
-        loop {
-            let at = refused[kind] + 1
-            let faults = if kind == 0 { std.sim.SimFsFaults { eio_at: at, space: 0 } } else { std.sim.SimFsFaults { eio_at: 0, space: at * whole.len() / 40 } }
-            let still = provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-                std.sim.Disk.faults(faults)
-                let still = goes_on_after("cut", way)
-                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-                // The disk takes everything again.
-                let ended = try ends_the_same(way, whole)
-                if still != NOTHING_FAILED && !(ended is .Ok(true)) { said.push_str("$kind $at does not end the same; ") }
-                still
-            }
-            if still == NOTHING_FAILED { break }
-            if still != "" { said.push_str("$kind $at $still; ") }
-            refused[kind] += 1
+    for lays in [false, true] {
+        let way = Way { seed: 3, hours: 12, commits: 2, compacts: 4, budget: 0, lays }
+        let said = std.bytes.Bytes.new()
+        let whole: Vec<u8> = provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+            write_whole("whole", way)?
+            std.sys.Fs.read("whole")?
         }
+        // Every write, sync and cut once, and a disk that is full at any of these lengths, also in the middle of a compaction. Each
+        // time on a disk of its own, for a disk counts on through all that is done on it. It is over when nothing was refused.
+        let refused: Vec<u64> = [0, 0]
+        for kind in 0..2u64 {
+            loop {
+                let at = refused[kind] + 1
+                let faults = if kind == 0 { std.sim.SimFsFaults { eio_at: at, space: 0 } } else { std.sim.SimFsFaults { eio_at: 0, space: at * whole.len() / 40 } }
+                let still = provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+                    std.sim.Disk.faults(faults)
+                    let still = goes_on_after("cut", way)
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                    // The disk takes everything again.
+                    let ended = try ends_the_same(way, whole)
+                    if still != NOTHING_FAILED && !(ended is .Ok(true)) { said.push_str("$kind $at does not end the same; ") }
+                    still
+                }
+                if still == NOTHING_FAILED { break }
+                if still != "" { said.push_str("$kind $at $still; ") }
+                refused[kind] += 1
+            }
+        }
+        assert std.text.from_utf8_lossy(said.view_of()) == ""
+        assert refused[0] > 40 && refused[1] > 20
     }
-    assert std.text.from_utf8_lossy(said.view_of()) == ""
-    assert refused[0] > 40 && refused[1] > 20
 }
 
 test "a recorder that falls behind commits less often" {

@@ -322,6 +322,9 @@ pub fn HourWriter.commit_in_steps(mut writer: HourWriter, store: record.columnar
     writer.saved = saved_place(told, writer.file.newest)
 }
 
+/// Lays the hours down that no commit has yet, so that the next one finds little to write (`record.write.Writer.lay_ahead`).
+pub fn HourWriter.lay_ahead(mut writer: HourWriter, step: () -> bool) needs { record.write.Writing } fails { record.write.NotWritten } { writer.file.lay_ahead(step)? }
+
 /// Ends the run and commits.
 pub fn HourWriter.finish_run(mut writer: HourWriter, caller: [u8]) needs { record.write.Writing } fails { record.write.NotWritten } {
     writer.file.usable()?

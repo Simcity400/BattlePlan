@@ -146,12 +146,15 @@ pub fn Live.advance(mut live: Live, places: Places, saves: str -> bool, naming: 
 
 /// Once nobody writes hours any more and until the session's end is told: every campaign that is open does what its end can find done already, as long as `go_on` says so. One that can't
 /// is let go of, and its end begins from the last commit.
-pub fn Live.work_ahead(mut live: Live, places: Places, saves: bool, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } {
+pub fn Live.work_ahead(mut live: Live, places: Places, saves: bool, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } { live.each_ahead(places, saves, true, lent, go_on) }
+/// The same without a commit, for an end that is told in a moment.
+pub fn Live.lay_ahead(mut live: Live, places: Places, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } { live.each_ahead(places, false, false, lent, go_on) }
+priv fn Live.each_ahead(mut live: Live, places: Places, saves: bool, commits: bool, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } {
     for at in 0..live.campaigns.len() {
         if !go_on() { return }
         if live.campaigns[at].error.is_some() { continue }
         let way = Way { saves: live.campaigns[at].is_saving || saves, is_over: false, has_names: false, is_packing_facts: live.is_packing_facts, rhythm: live.rhythm }
-        if (try live.campaigns[at].work_ahead(places, way, lent)) is .Err(publish.Failed { why }) {
+        if (try live.campaigns[at].work_ahead(places, way, commits, lent)) is .Err(publish.Failed { why }) {
             warn(retained(places, live.campaigns[at].name, why))
             live.campaigns[at].let_go()
             // `advance` opens it again then and takes the hours once more. A disk that is full stays so for longer than a look.
