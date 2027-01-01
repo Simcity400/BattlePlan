@@ -490,14 +490,17 @@ fn LiveMap.is_over_window(own: LiveMap, at: [f32; 2]) -> bool {
 }
 /// Points of the map's box in pixels of the interface.
 fn LiveMap.to_interface(own: LiveMap, at: [f32; 2]) -> [f32; 2] {
-    [pointer_pixel(at[0], own.scale) / own.ui_scale, pointer_pixel(at[1], own.scale) / own.ui_scale]
+    [own.interface_point(at[0]), own.interface_point(at[1])]
 }
-/// A window pixel divided by the display scale can multiply back to just below the pixel.
-/// Restore it only if the same division gives this point, as an embedded map can have a fractional origin.
-priv fn pointer_pixel(point: f32, scale: f32) -> f32 {
-    let scaled = point * scale
-    let pixel = scaled.round()
-    if pixel / scale == point { pixel } else { scaled }
+/// A window pixel or interface edge can come back just short of itself. At each scale restore a whole
+/// coordinate only when it maps back to the given one, as an embedded map can have a fractional origin.
+priv fn LiveMap.interface_point(own: LiveMap, point: f32) -> f32 {
+    let scaled = point * own.scale
+    let nearest = scaled.round()
+    let pixel = if nearest / own.scale == point { nearest } else { scaled }
+    let position = pixel / own.ui_scale
+    let edge = position.round()
+    if edge * own.ui_scale == pixel { edge } else { position }
 }
 
 /// Moves the map's own camera, by hand and to where the controls send it.
