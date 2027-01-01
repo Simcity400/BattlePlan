@@ -148,7 +148,7 @@ priv fn beside_game() -> App fails { settings.machine.Undone } {
     app
 }
 
-test "reading the game's map speeds changes a chosen level but keeps a rate entered while opening" {
+test "reading the game's map speeds changes a chosen level but keeps a rate entered while opening, and any speed at which time plays" {
     let role = settings.campaigns.Role { number: 0 }
     let levels = settings.play.MapLevels.from_define([1.0, 0.5, 0.25, 0.1, 0.0])
     let .Campaign(_, .Opened(opened)) = event("{\"Campaign\":[0,{\"Opened\":{\"token\":1,\"recording\":$RECORDING}}]}") else { assert false; return }
@@ -176,8 +176,33 @@ test "reading the game's map speeds changes a chosen level but keeps a rate ente
     }
     let app = beside_game()?
     let _ = app.step(.Speeds(.Level(4)))?
-    let _ = app.step(.Campaign(role, .LevelsRead { revision: "v1", levels }))?
+    let _ = app.step(.Campaign(role, .LevelsRead { revision: "v1", levels: levels.clone() }))?
     assert app.playback().speed().hours_per_second() == 10.0
+    // While time plays no speed changes under a hand. The next level that is chosen is the game's.
+    let playing = started()
+    let _ = playing.step(.Load(settings.paths.Path.of("C:/a")))?
+    let _ = playing.step(ready)?
+    let _ = playing.step(.Speeds(.Level(4)))?
+    let _ = playing.step(.Playback(.Seek(0)))?
+    let _ = playing.step(.Playback(.Play))?
+    let speed = playing.playback().speed()
+    // Where the files have none that count, the level stays one: nothing changes by it.
+    let _ = playing.step(.Campaign(role, .LevelsRead { revision: "v1", levels: .Missing("why") }))?
+    let is_level = playing.chosen_speed() is .Level(4) && playing.playback().speed() == speed
+    let _ = playing.step(.Campaign(role, .LevelsRead { revision: "v1", levels: levels.clone() }))?
+    let stays = is_level && playing.playback().speed() == speed
+    let _ = playing.step(.Speeds(.Level(3)))?
+    assert stays && speed.hours_per_second() != 10.0 && playing.playback().speed().hours_per_second() == 4.0
+    // The recorder adds hours while it plays. The file that comes knows no speeds yet, and they are told once more behind it.
+    let .Some(shown) = playing.campaigns().shown() else { assert false; return }
+    let more = shown.recording.to_owned()
+    more.revision = "v2"
+    more.branches[0].extent.last = 30_000
+    more.map_levels = .Unread
+    playing.new_save(more)?
+    let (between, chosen) = (playing.playback().speed().hours_per_second(), playing.chosen_speed())
+    let _ = try playing.step(.Campaign(role, .LevelsRead { revision: "v2", levels }))
+    assert between == 4.0 && chosen is .Level(3) && playing.playback().speed().hours_per_second() == 4.0 && playing.chosen_speed() is .Level(3)
 }
 
 test "changing fog and the map mode behind an export replaces the picture already requested" {

@@ -238,7 +238,11 @@ priv fn App.routed(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { sett
         .Campaign(role, own) => {
             // Its other files go with it.
             let files: Vec<settings.campaigns.Role> = if own is .Close && app.campaigns.shown_role() == .Some(role) { app.other_files() } else { [] }
+            let brings_levels = own is .LevelsRead { .. } && app.playback.sample() is .Some(now) && now.playing
             let effects = app.campaign_event(role, own)?
+            // Whoever watches already goes on at the speed he watches at, and has the game's own from his next choice on.
+            let speed = app.playback.speed()
+            if brings_levels && app.speed_surface() is .Map && app.speed_scale().speed(app.chosen_speed()) != speed { app.speeds.set(.Map, .Speed(speed)) }
             for file in files { add(mut effects, try app.campaign_event(file, .Close)) }
             effects
         }

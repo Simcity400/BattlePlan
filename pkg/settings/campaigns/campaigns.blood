@@ -172,7 +172,10 @@ priv fn Slot.opened(mut slot: Slot, recording: Recording) -> Vec<CampaignEffect>
     if fault.is_none() && open.continued_in(recording, following.hour) is .Some(branch) {
         slot.change { mut own =>
             own.branch = branch
+            // The game's speeds are those of the files, which the new hours change nothing of: who plays on hears of no others meanwhile.
+            let levels = own.recording.map_levels.clone()
             own.recording = recording.clone()
+            if own.recording.map_levels is .Unread { own.recording.map_levels = levels }
             own.following = .None
         }
         return []
