@@ -175,7 +175,7 @@ pub fn parse_file(words: content.script.Vocabulary, bytes: [u8], path: str) -> P
                 _ => .Skip
             }
             .Table => {
-                keys.push(field.key.text.clone())
+                keys.push(field.key.text.to_vec())
                 scalar_categories.push(0)
                 .Object(Node.Body)
             }

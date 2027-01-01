@@ -144,7 +144,7 @@ fn OwnReader.is_event(reader: OwnReader) -> bool { reader is .OperativeEvent | .
 pub struct Shaper {
     address: u64
     reader: OwnReader
-    class: view content.script.native.Token
+    class: content.script.native.Word
     words: view content.script.Vocabulary
     names: Option<view content.script.key_names.KeyNames>
     /// 0 uniform, 1 poisson, 2 binomial.
@@ -153,7 +153,7 @@ pub struct Shaper {
 }
 
 /// The reader of the block of the effect that `class` names; nothing if it is not ported.
-pub fn Shaper.new(address: u64, words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, class: content.script.native.Token) -> Option<Shaper> {
+pub fn Shaper.new(address: u64, words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, class: content.script.native.Word) -> Option<Shaper> from { words, names, class } {
     let .Some(reader) = own_reader(address, class.lookup() ?? class.text[..0]) else { return .None }
     .Some(Shaper { address, reader, class, words, names, distribution: 0, generator_seen: false })
 }
@@ -173,6 +173,32 @@ pub fn Shaper.shape(mut shaper: Shaper, node: Node, field: content.script.native
             shaper.field(address, reader, field)
         }
         .IterationOutput => if !field.fresh && field.opens() { .Skip } else { .One }
+    }
+}
+
+/// On what `shape` hangs for an effect with this reader of its value.
+fn form_hangs_on(value: u64, opens: bool) -> content.script.native.Hangs {
+    match value_form(value) {
+        .Some(.RoleKeys(_)) | .None => .Value
+        .Some(.StringOrKeys(_)) => if opens { .Key } else { .Value }
+        .Some(_) => .Key
+    }
+}
+/// The same for a field of the effect's own block.
+fn Shaper.hangs_on(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Hangs {
+    let key = field.word()
+    let reader = shaper.reader
+    match reader {
+        .Randomize => .Before
+        // A second generator is refused.
+        .Wargoal { .. } => if key == "generator" { .Before } else { .Key }
+        .Promotion => .Value
+        .RemoveRole | .One | .Color | .Localization => .Key
+        _ => {
+            if reader.is_event() && key == "random" && field.opens() { return content.script.effect_keys.hangs_on(shaper.words, field) }
+            if reader.value(key) is .Some(value) { return if value is .Gender | .OperativeState | .Deferred { .Value } else { .Key } }
+            if reader.falls_back_to_effect() { content.script.effect_keys.hangs_on(shaper.words, field) } else { .Key }
+        }
     }
 }
 
@@ -285,12 +311,12 @@ priv fn point_error(mut reader: content.script.native.Reader, message: str) {
     reader.misread(line, "division-template point: $message")
     reader.skip_reported()
 }
-priv fn point_item(move key: Option<Vec<u8>>, token: content.script.native.Token) -> content.parser.Item { content.parser.Item { key, key_quoted: false, operator: .Equals, value: .Scalar(token.text.clone()), kind: token.kind } }
+priv fn point_item(move key: Option<Vec<u8>>, move token: content.script.native.Token) -> content.parser.Item { content.parser.Item { key, key_quoted: false, operator: .Equals, kind: token.kind, value: .Scalar(token.text) } }
 
 /// Reads the place of a battalion: two numbers, or `x = 1 y = 2`.
 pub fn template_point(mut reader: content.script.native.Reader) -> content.parser.Value {
     if reader.value.kind != .Open {
-        let value = reader.value.text.clone()
+        let value = reader.text(reader.value).to_vec()
         point_error(mut reader, "Expected block")
         return .Scalar(value)
     }
@@ -299,7 +325,7 @@ pub fn template_point(mut reader: content.script.native.Reader) -> content.parse
     let component: u64 = 0
     while !reader.is_unsettled() {
         let ends = reader.peek_ends_block()
-        let token = reader.take()
+        let token = reader.take_token()
         if ends || reader.is_unsettled() { break }
         if token.is_number() {
             items.push(point_item(.None, token))
@@ -307,7 +333,7 @@ pub fn template_point(mut reader: content.script.native.Reader) -> content.parse
             continue
         }
         if component >= labels.len() {
-            reader.refuse(token.line, "division-template point for ${content.script.native.lossy(reader.key.c_str())}: nonnumeric component ${content.script.native.lossy(token.c_str())} beyond the initialized x/y/z/w labels; component label is unavailable")
+            reader.refuse(token.line, "division-template point for ${content.script.native.lossy(content.parser.c_string(reader.text(reader.key)))}: nonnumeric component ${content.script.native.lossy(token.c_str())} beyond the initialized x/y/z/w labels; component label is unavailable")
             break
         }
         let label = "${labels[component..component + 1]}"
@@ -315,13 +341,13 @@ pub fn template_point(mut reader: content.script.native.Reader) -> content.parse
             point_error(mut reader, "Expected component $label")
             continue
         }
-        let equals = reader.take()
+        let equals = reader.take_token()
         if reader.is_unsettled() { break }
         if equals.kind != .Equals {
             point_error(mut reader, "Expected '=' after $label")
             continue
         }
-        let number = reader.take()
+        let number = reader.take_token()
         if reader.is_unsettled() { break }
         if !number.is_number() {
             point_error(mut reader, "Expected a number after '='")
@@ -372,7 +398,7 @@ priv fn target_kind(target: content.script.scopes.Scope) -> u32 {
 }
 
 /// The scope that a block of effects with this key is read for.
-pub fn body_scope(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, key: content.script.native.Token, enclosing: Option<u32>) -> Option<u32> {
+pub fn body_scope(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, key: content.script.native.Word, enclosing: Option<u32>) -> Option<u32> {
     if key.lookup() is .Some(word) {
         let known = words.effect(word) catch { content.Refused { .. } => return .None }
         if known is .Some(_) { return enclosing }

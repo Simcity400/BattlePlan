@@ -1,0 +1,50 @@
+/// A beat in which only the clocks of the map go on (`map.view.View.tick`): nobody touches it, nothing has come, and nothing over it moves. The interface stays as it was laid last, and is not asked.
+namespace map.input
+
+/// Draws the ground once more with its clocks gone on. Or says why this turn needs `go` and `draw`, and has changed nothing then.
+pub fn LiveMap.tick(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, card: wgpu.Card, mut ring: wgpu.Ring) -> Option<str> needs { MapTurning } fails { wgpu.CardFault } {
+    if own.needs_more_than_a_tick(given, now) is .Some(why) { return .Some(why) }
+    let nobody = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }
+    let still: map.view.Clocks = own.view_[0].clocks_before() ?? map.view.Clocks { ambient: 0.0f32, gliding: 0.0f32, is_reduced: own.is_reduced }
+    let camera = own.view_[0].camera
+    let turn = map.view.ViewTurn { target: own.eye.motion.target(), radar: own.choices.radar, ..turn_at(now, still, camera, own.choices.options, nobody) }
+    if own.view_[0].needs_more_than_a_tick(given, source, turn) is .Some(why) { return .Some(why) }
+    if own.meets_another_figure(given, source, now) { return .Some("another figure is under the pointer") }
+    own.seconds = now.seconds
+    let clocks = own.clocks(now)
+    own.view_[0].laps.begin(own.laps.is_on())
+    own.view_[0].tick(given, source, map.view.ViewTurn { clocks, ..turn }, mut ring)
+    own.view_[0].make_ready(given.world, card)?
+    let picture = own.view_[0].lend(given)
+    let written = try own.view_[0].write(picture, given, source, card, mut ring)
+    own.view_[0].give_back(move picture)
+    own.laps.join(mut own.view_[0].laps)
+    written?
+    own.is_new = true
+    .None
+}
+priv fn LiveMap.needs_more_than_a_tick(own: LiveMap, given: map.view.MapGiven, now: MapNow) -> Option<str> {
+    if own.over.is_empty() || own.at is .Film(_) || now.at is .Film(_) || own.view_[0].is_away() { return .Some("no live map") }
+    if own.is_busy() { return .Some("something over the map moves or was touched") }
+    if own.pointer_goes_on(now.seconds) { return .Some("the pointer's own picture goes on") }
+    if !own.is_shown_whole || !own.is_whole { return .Some("the map isn't whole") }
+    if own.has_window() || !own.details.is_empty() || own.clicked is .Some(_) || own.selected.outline is .Some(_) { return .Some("a window or a choice is open") }
+    let chosen: view map.counters.base.Chosen = own.selected.chosen
+    if !chosen.units.units().is_empty() || !chosen.fleets.fleets.is_empty() || !chosen.air.wings.is_empty() { return .Some("something is chosen") }
+    if own.eye.is_free() || own.limits.is_wanted || own.limits.tip_due is .Some(_) || own.has_ring { return .Some("somebody walks, flies or reads the report") }
+    if own.view_[0].shape.size != now.size || own.scale != now.scale || now.is_scrubbing || now.is_play_held { return .Some("another size or a held clock") }
+    if own.still != map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_)) { return .Some("a part of the still map has come") }
+    for held in own.refusals { if held.again is .Some(at) && at <= std.perf.now_ns() { return .Some("something is asked for once more") } }
+    .None
+}
+/// Some pointers of the game have several pictures, each for its time. Only a whole turn gives the window another one.
+fn LiveMap.pointer_goes_on(own: LiveMap, seconds: f64) -> bool { own.look_of_pointer_at(seconds).cursor() != own.look_of_pointer().cursor() }
+/// Under a pointer that stands the ground, the counters and the camera stand as well. Near the ground figures move there by themselves: whether it is another one now than when a whole turn looked last. Free where none was looked for.
+priv fn LiveMap.meets_another_figure(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow) -> bool needs { sys.maths.C } {
+    let .Some(at) = own.ear.at else { return false }
+    let pixels = [at[0] * now.scale, at[1] * now.scale]
+    if own.figures.at != pixels || !own.shows_figures(given.world) { return false }
+    let before = map.input.clicks.FiguresMet { figures: own.figures.met.figures.clone(), divisions: own.figures.met.divisions.clone() }
+    own.meet_figures(given, source, pixels)
+    own.figures.met != before
+}

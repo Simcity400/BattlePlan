@@ -40,6 +40,7 @@ test "a focus has its texts, its cost and its picture; a later file takes the pl
 
 test "whoever wants names, picture and cost alone gets the same, whatever stands in the rest of a file" {
     let words = content.script.sample_words()
+    let known = content.script.native.Rulings.nothing()
     for text in [
         "focus_tree = { country = { factor = 1 modifier = { add = 2 tag = GER } } focus = { id = one icon = GFX_a cost = 5 prerequisite = { focus = two } ai_will_do = { factor = 1 modifier = { factor = 2 always = yes } } completion_reward = { add_political_power = 5 } } focus = { id = two text = other } }"
         // A slip of the author changes what follows.
@@ -48,9 +49,14 @@ test "whoever wants names, picture and cost alone gets the same, whatever stands
         "focus_tree = { focus = { id = one completion_reward = { if = { limit = { always = yes } add_political_power = 5 } icon = GFX_a } focus = { id = two cost = 1 } }"
         "focus_tree = { initial_show_position = { focus = one } shortcut = { name = a target = one trigger = { always = yes } } inlay_window = { id = a position = { x = 1 y = 2 } } focus = { id = one offset = { x = 1 trigger = { always = yes } } search_filters = { A B } } }"
         "focus_tree = { focus = { icon = GFX_a completion_reward = { } } }"
+        // A list ends at the first brace that closes, and what stands behind it belongs to the focus.
+        "focus_tree = { focus = { id = one search_filters = { A { B } icon = GFX_a } cost = 5 } focus = { id = two } }"
+        "focus_tree = { focus = { id = one x = { y = 1 } icon = GFX_a } text = other }"
+        "@own = 5 focus_tree = { focus = { id = one cost = @own completion_reward = { add_political_power = @own } available = { @late = 2 always = yes } icon = GFX_a } focus = { id = two cost = @late } }"
+        "focus_tree = { focus = { id = one completion_reward = { if = { limit = { always = yes } limit = { always = no } add_political_power = 5 } nobody_knows_this = { a = 1 } } } focus = { id = two } }"
     ] {
-        let whole = try parse_for(words, text, .National, content.script.sample_names(), false)
-        let some = try parse_for(words, text, .National, content.script.sample_names(), true)
+        let whole = try parse_for(words, text, .National, content.script.sample_names(), false, mut known)
+        let some = try parse_for(words, text, .National, content.script.sample_names(), true, mut known)
         match move whole {
             .Ok(told) => assert some is .Ok(own) && own.0 == told.0 && own.1 == told.1
             .Err(unread) => assert some is .Err(own) && own.kind == unread.kind && own.why == unread.why

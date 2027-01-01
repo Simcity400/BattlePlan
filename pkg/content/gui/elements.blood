@@ -26,14 +26,14 @@ struct Base {
     refused: std.BTreeMap<str, str>
 }
 
-fn Parser.new(words: content.script.Vocabulary, bytes: [u8], unnamed: i32) -> Parser from { words } {
-    Parser { reader: content.gui.reader.Reader.new(words, content.script.native.lex(bytes, .KeepMark)), poison: .None, labels: [Label { parent: .None, text: "" }], unnamed, default_sounds: DefaultSounds.default(), dynamic: .None }
+fn Parser.new(words: content.script.Vocabulary, bytes: [u8], unnamed: i32) -> Parser from { words, bytes } {
+    Parser { reader: content.gui.reader.Reader.new(words, bytes), poison: .None, labels: [Label { parent: .None, text: "" }], unnamed, default_sounds: DefaultSounds.default(), dynamic: .None }
 }
 fn Parser.next(mut p: Parser) -> bool { p.reader.native.next_key() }
 fn Parser.word(mut p: Parser) -> str { p.reader.word() }
-fn Parser.text(p: Parser) -> [u8] from { p } { p.reader.native.value.text }
+fn Parser.text(p: Parser) -> [u8] from { p } { p.reader.native.text(p.reader.native.value) }
 fn Parser.string(p: Parser) -> Vec<u8> { content.gui.reader.read_string(p.text()) }
-fn Parser.value_is(p: Parser, word: str) -> bool { p.reader.native.value.is_keyword(word) }
+fn Parser.value_is(p: Parser, word: str) -> bool { p.reader.native.word(p.reader.native.value).is_keyword(word) }
 fn Parser.set_bool(p: Parser, mut target: bool) { if content.parser.read_bool(p.text()) is .Some(flag) { target = flag } }
 fn Parser.set_i32(p: Parser, mut target: i32) { if content.parser.scan_i32(p.text()).stored() is .Some(value) { target = value } }
 fn Parser.set_u32(p: Parser, mut target: u32) { if content.parser.scan_u32(p.text()).stored() is .Some(value) { target = value } }
@@ -239,7 +239,7 @@ priv fn window_child(word: str) -> Option<Kind> {
 
 /// The key that has just been read, as the file spells it, begins an element.
 priv fn Parser.element(mut p: Parser, kind: Kind, parent: Option<u64>, named: bool) -> Element {
-    let spelled = std.text.from_utf8_lossy(p.reader.native.key.text)
+    let spelled = std.text.from_utf8_lossy(p.reader.native.text(p.reader.native.key))
     p.element_called(kind, spelled, parent, named)
 }
 priv fn Parser.base(mut p: Parser, parent: Option<u64>) -> Base { Base { node: p.label(parent), name: [], hide: false, common: Common.new(), children: [], refusals: [], refused: std.BTreeMap.new() } }
@@ -352,11 +352,11 @@ priv fn Parser.bound_localization(mut p: Parser) -> content.script.localization_
             continue
         }
         let _ = p.reader.native.key_operator_value()
-        if p.reader.native.key.is_keyword("localization_key") {
+        if p.reader.native.word(p.reader.native.key).is_keyword("localization_key") {
             nodes[node].key = formatted(p.text())
             continue
         }
-        let name = p.reader.native.key.c_str().to_vec()
+        let name = content.parser.c_string(p.reader.native.text(p.reader.native.key)).to_vec()
         let value: content.script.localization_binding.BoundValue = .Localization(formatted(p.text()))
         if p.reader.native.value.kind == .Open {
             nodes.push(content.script.localization_binding.BoundNode { key: formatted(b""), arguments: [] })
@@ -423,8 +423,8 @@ priv fn Parser.container_key(mut p: Parser, mut base: Base, mut own: Container) 
             p.size(mut base, word, mut own.peek_check_size)
             own.peek = true
         }
-        "orientation" => { own.orientation = Orientation.from_token(p.reader.native.value) ?? .UpperLeft }
-        "origo" => { own.origo = Orientation.from_token(p.reader.native.value) ?? .UpperLeft }
+        "orientation" => { own.orientation = Orientation.from_token(p.reader.native.word(p.reader.native.value)) ?? .UpperLeft }
+        "origo" => { own.origo = Orientation.from_token(p.reader.native.word(p.reader.native.value)) ?? .UpperLeft }
         "clipping" => { own.clipping = .Some(content.parser.read_bool(p.text()) ?? false) }
         "margin" => p.margin(mut base, word, mut own.margin)
         "background_margin" => p.margin(mut base, word, mut own.background_margin)
@@ -467,9 +467,9 @@ priv fn Parser.container_key(mut p: Parser, mut base: Base, mut own: Container) 
     }
 }
 priv fn Parser.animation(p: Parser) -> Animation { if p.value_is("accelerated") { .Accelerated } else if p.value_is("decelerated") { .Decelerated } else if p.value_is("smoothstep") { .Smoothstep } else if p.value_is("linear") { .Linear } else { .None } }
-priv fn mouse_button(token: content.script.native.Token) -> u8 { if token.is_keyword("left") { 1 } else if token.is_keyword("middle") { 2 } else if token.is_keyword("right") { 4 } else { 0 } }
+priv fn mouse_button(token: content.script.native.Word) -> u8 { if token.is_keyword("left") { 1 } else if token.is_keyword("middle") { 2 } else if token.is_keyword("right") { 4 } else { 0 } }
 priv fn Parser.drag_scroll(mut p: Parser) -> u8 {
-    if p.reader.native.value.kind != .Open { return mouse_button(p.reader.native.value) }
+    if p.reader.native.value.kind != .Open { return mouse_button(p.reader.native.word(p.reader.native.value)) }
     let buttons: u8 = 0
     loop {
         if p.reader.ends_block() {
@@ -478,7 +478,7 @@ priv fn Parser.drag_scroll(mut p: Parser) -> u8 {
         }
         let token = p.reader.take()
         if !p.reader.read_ok { return buttons }
-        buttons = buttons | mouse_button(token)
+        buttons = buttons | mouse_button(token.word())
     }
 }
 
@@ -949,8 +949,8 @@ priv fn Parser.extended_scrollbar(mut p: Parser, mut base: Base) -> ExtendedScro
             "position" => p.position(mut base, word, mut own.position)
             "size" => p.size(mut base, word, mut own.size)
             "tilesize" => p.size(mut base, word, mut own.tile_size)
-            "orientation" => { own.orientation = Orientation.from_token(p.reader.native.value) ?? .UpperLeft }
-            "origo" => { own.origo = Orientation.from_token(p.reader.native.value) ?? .UpperLeft }
+            "orientation" => { own.orientation = Orientation.from_token(p.reader.native.word(p.reader.native.value)) ?? .UpperLeft }
+            "origo" => { own.origo = Orientation.from_token(p.reader.native.word(p.reader.native.value)) ?? .UpperLeft }
             "maxvalue" => p.set_fixed(mut own.max_value)
             "minvalue" => p.set_fixed(mut own.min_value)
             "stepsize" => p.set_fixed(mut own.step_size)
@@ -1200,7 +1200,7 @@ fn Parser.axis_components(mut p: Parser) -> (Vec<(u64, u32)>, Option<str>) {
 }
 /// Three parts of 255 or of 1 and perhaps a fourth, or a packed hexadecimal number.
 fn Parser.color(mut p: Parser, mut color: [f32; 4]) {
-    let first = p.reader.native.current.clone()
+    let first = p.reader.native.token(p.reader.native.current)
     if first.is_number() {
         let packed: u32 = 0
         match content.parser.scan_x32(first.text) { .Stored(value) => { packed = value }, .End => {}, .NoMatch => return }

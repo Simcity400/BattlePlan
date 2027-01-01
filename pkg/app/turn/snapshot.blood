@@ -4,11 +4,11 @@
 /// Left out, because nothing here counts them: `intents`, `repaintCauses`, `dueFor`, `heldWhilePlaying`, `colourUsage`, `meter`, `filesTouchedOnFrame`, and of `resources` what Rust's readers count of their own caches.
 namespace app.turn
 
-/// How often things have happened since the app began. `frames`: turns that showed something. `idle`: turns with nothing to draw. `hidden`: turns while nobody could see the window. `maps`: how often
+/// How often things have happened since the app began. `frames`: turns that showed something. `ticks`: those of them in which only the clocks of the map went on (tick.blood). `idle`: turns with nothing to draw. `hidden`: turns while nobody could see the window. `maps`: how often
 /// the state has had a map made, brought back and taken away. `opened`, `released`, `stale`: campaigns, and those that came when nobody waited for them any more. `lists`: of the library's folder,
 /// `heard`: those that the system's word about it began. `losses`: of the card, with the last reason. `built`: widgets in the last turn. `asked_countries`: how often a campaign was asked for the
 /// countries of a history.
-struct Counted { frames: u64 = 0, idle: u64 = 0, hidden: u64 = 0, maps: MapsCounted = MapsCounted {}, opened: u64 = 0, released: u64 = 0, stale: u64 = 0, lists: u64 = 0, heard: u64 = 0, losses: u64 = 0, last_loss: Option<str> = .None, built: u64 = 0, asked_countries: u64 = 0, traced: Traced = Traced {} }
+struct Counted { frames: u64 = 0, ticks: u64 = 0, idle: u64 = 0, hidden: u64 = 0, maps: MapsCounted = MapsCounted {}, opened: u64 = 0, released: u64 = 0, stale: u64 = 0, lists: u64 = 0, heard: u64 = 0, losses: u64 = 0, last_loss: Option<str> = .None, built: u64 = 0, asked_countries: u64 = 0, traced: Traced = Traced {} }
 /// What was done, in its order, only in a run without a window: nobody asks a window for it. `keys`: who was given each key that went down. `presses`, `releases`: the widgets under a button. `pages`:
 /// what the pages were asked for.
 struct Traced { keys: Vec<str> = [], presses: Vec<u32> = [], releases: Vec<u32> = [], pages: Vec<str> = [] }
@@ -83,7 +83,7 @@ fn App.known_here(a: App, inbox: Inbox, still: MapStill, has_heading: bool) -> V
 priv fn App.frames_snapshot(a: App) -> std.json.Value {
     let own: view Counted = a.counted
     game.json.object([
-        ("drawn", game.json.of_u64(own.frames)), ("hidden", game.json.of_u64(own.hidden)), ("idle", game.json.of_u64(own.idle)), ("deviceLosses", game.json.of_u64(own.losses)), ("lastLoss", text_or_null(own.last_loss.clone()))
+        ("drawn", game.json.of_u64(own.frames)), ("ticks", game.json.of_u64(own.ticks)), ("hidden", game.json.of_u64(own.hidden)), ("idle", game.json.of_u64(own.idle)), ("deviceLosses", game.json.of_u64(own.losses)), ("lastLoss", text_or_null(own.last_loss.clone()))
         ("seconds", game.json.of_f64(a.clock.now)),
     ])
 }

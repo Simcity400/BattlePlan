@@ -86,11 +86,15 @@ fn LiveMap.in_window(own: LiveMap, rect: [f32; 4]) -> draw.marks.Rect {
     let by = own.ui_scale / own.scale
     draw.marks.Rect.from_size(own.area.x0 + rect[0] * by, own.area.y0 + rect[1] * by, rect[2] * by, rect[3] * by)
 }
+/// Whether somebody touches the map, or something over it or the camera is on its way.
+fn LiveMap.is_busy(own: LiveMap) -> bool {
+    own.is_restless || own.eye.is_view_moving() || own.over[0].is_running() || own.is_revealing() || own.over[0].controls.is_going() || (own.over[0].has_windows && own.over[0].controls.is_changing()) || !own.ear.keys.is_empty() || !own.ear.edits.is_empty() || !own.ear.changes.is_empty() || !own.ear.lines.is_empty()
+        // The place where the camera has come to rest is told a turn later.
+        || own.resting is .Some(_) && own.resting != own.placed
+}
 /// In how many seconds it looks different by itself: the ground, the camera, windows, and the tooltip that comes or goes.
 fn LiveMap.next_due(own: LiveMap) -> Option<f32> {
-    if own.is_restless || own.eye.is_view_moving() || own.over[0].is_running() || own.is_revealing() || own.over[0].controls.is_going() || (own.over[0].has_windows && own.over[0].controls.is_changing()) || !own.ear.keys.is_empty() || !own.ear.edits.is_empty() || !own.ear.changes.is_empty() || !own.ear.lines.is_empty() { return .Some(0.0f32) }
-    // The place where the camera has come to rest is told a turn later.
-    if own.resting is .Some(_) && own.resting != own.placed { return .Some(0.0f32) }
+    if own.is_busy() { return .Some(0.0f32) }
     let due = own.view_[0].next_due()
     if own.look_of_pointer() is .Game { next: .Some(left), .. } {
         let seconds = left.to_f32()
@@ -240,12 +244,13 @@ pub fn LiveMap.wants_compare(own: LiveMap) -> bool {
 /// A part that could not be read has come as well.
 fn has_come(parts: map.world.Parts, first: [map.world.Step], without_passes: [map.world.Step]) -> bool { parts.awaits(first).is_empty() && !std.slice.any(without_passes, { step => std.slice.any(first, { own => own == step }) }) }
 
-fn LiveMap.look_of_pointer(own: LiveMap) -> PointerLook from { own } {
+fn LiveMap.look_of_pointer(own: LiveMap) -> PointerLook from { own } { own.look_of_pointer_at(own.seconds) }
+fn LiveMap.look_of_pointer_at(own: LiveMap, seconds: f64) -> PointerLook from { own } {
     if own.steering.is_captured() { return .Plain(.None) }
     if own.ear.at is .None || own.cursors.is_empty() { return .Plain(.Default) }
     let wanted = own.pointer_state().cursor()
     for one in [wanted, map.units.MapCursor.Normal] {
-        let now = own.cursors[0].at(one, own.seconds) catch { _ => continue }
+        let now = own.cursors[0].at(one, seconds) catch { _ => continue }
         let cursor = window.Cursor.Picture { source: own.number, index: std.arena.Ordinal.index(one), frame: now.picture }
         return .Game { cursor, picture: own.cursors[0].picture(one, now.picture), next: now.next }
     }

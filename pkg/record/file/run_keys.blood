@@ -1,0 +1,21 @@
+/// The keys of a table in a run, decoded, and at last the order of its rows by them. They stay the same as long as the run goes on, and the large tables have some 300,000 of them, so they are made once for all who read through one hand on the recording.
+namespace record.file
+
+pub const KEYS_A_SPAN: u64 = 64
+pub struct TableKeys {
+    pub table: TableId
+    pub run: u32
+    /// Where the file has them, with their checksums: as long as these are the same, so are the keys.
+    pub blocks: Vec<KeyBlock>
+    /// By the number of the row.
+    pub keys: Vec<Key>
+    /// Whether they rise by themselves.
+    pub rises: bool
+    /// The numbers of the rows by their keys, once they were asked often enough (`questions`): to sort them takes as long as to go through them some thirty times.
+    pub order: Vec<u32> = []
+    /// Where they don't rise: the smallest and the largest of each `KEYS_A_SPAN`. Rows come in batches whose keys lie close together, so whoever looks for a few passes over most of them.
+    pub spans: Vec<(Key, Key)> = []
+    pub questions: u64 = 0
+    /// Whether somebody asked since keys of this table were made last, of any run. Where one run goes over into the next both are asked by turns, and both stay.
+    pub is_used: bool = true
+}

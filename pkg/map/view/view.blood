@@ -443,7 +443,11 @@ pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: 
         options: view_.on_screen[0], camera: view_.heights_of(was.camera, was.target), ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held && !source.held.is_holding_deferred()
         plays: .Some(Plays { speed: 0.0, position: wish.hour.to_f64(), is_sought: true }), jumps: true, grounds: wish.pace.jumps() || view_.slot.has_ground_alone(), is_aided: true, coming: view_.way.coming()
     }
-    view_.next.drop_foreseen()
+    let slot: view HourSlot = view_.slot
+    view_.next.keep_sought(wish, { own =>
+        !source.knows_next(own.at.at.run) && (try map.hour.Moment.of(source.line, wish.hour)).ok() == .Some(own.at) &&
+            own.serves_picture(slot, source.held.history, given.world, ask.options) && !slot.layers.shows_more_than(own.slot.layers)
+    })
     view_.next.asks(view_.slot, source, ask, false, away)
 }
 /// The hour to which the next picture can go as a whole: what was worked out for the clock at `wish` or before it. None: it stays where it is.
@@ -516,7 +520,7 @@ fn View.stands_for(view_: View, given: MapGiven, source: Source, turn: ViewTurn)
 }
 
 /// Whether everything but the hour, the camera, the clocks, the person's own figure and what is marked is as in the picture before.
-priv fn View.is_asked_alike(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool { view_.asked.len() == 1 && view_.asked[0].world == given.world.version() && view_.is_asked_like(source, turn) }
+fn View.is_asked_alike(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool { view_.asked.len() == 1 && view_.asked[0].world == given.world.version() && view_.is_asked_like(source, turn) }
 
 fn scripts_stamp(held: ScriptsHeld) -> (u64, u64) { (held.version, held.offers.version) }
 
@@ -543,6 +547,8 @@ priv fn past_of(source: Source, hour: i32) -> [u64; 3] {
     [past.marks.stands(moment.at), past.straits.stands(moment.at), past.raids.stands(moment.at)]
 }
 
+/// The clocks of the last picture.
+pub fn View.clocks_before(view_: View) -> Option<Clocks> { if view_.before is .Some((clocks, _)) { .Some(clocks) } else { .None } }
 fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn) {
     if !view_.is_asked_alike(given, source, turn) {
         view_.is_due_anew = false
@@ -590,7 +596,7 @@ priv fn View.turn_slot(mut view_: View, given: MapGiven, source: Source, turn: V
 }
 
 /// How the hour that the slot shows now follows the one that the view showed.
-priv fn View.follow_hour(mut view_: View, source: Source, turn: ViewTurn, times: Times) -> HourStep {
+fn View.follow_hour(mut view_: View, source: Source, turn: ViewTurn, times: Times) -> HourStep {
     let .Some(now) = view_.slot.shown else { return HourStep { is_other: true, goes_on: false, time: times.ambient } }
     view_.went = went(view_.shown, now, times.begins_anew(view_.shown, now), source.line)
     HourStep { is_other: view_.shown != .Some(now), goes_on: view_.went != .Anew, time: times.ambient }
@@ -598,7 +604,7 @@ priv fn View.follow_hour(mut view_: View, source: Source, turn: ViewTurn, times:
 
 /// The light of the hour. While the campaign plays it glides from hour to hour (app.rs, `frame_light`). Behind a jump or a gap, and when another country
 /// looks, it is there at once (`present_continuity`).
-priv fn View.light_of_hour(mut view_: View, turn: ViewTurn, step: HourStep, times: Times, shows: Shows) -> (DayNight, bool) {
+fn View.light_of_hour(mut view_: View, turn: ViewTurn, step: HourStep, times: Times, shows: Shows) -> (DayNight, bool) {
     let rate = turn.pace.rate()
     let is_shown = if view_.speeds is .Some(speeds) { speeds.shows_cycle(rate is .Some(_), rate ?? 0.0) } else { rate is .None }
     if rate is .Some(own) && own > 0.0 { view_.rate = own }
@@ -731,7 +737,7 @@ priv fn View.game_speed(mut view_: View, pace: Pace) -> Option<u64> {
 }
 
 /// Moves everything that stands on the ground, and what glides. Near the ground most of that is left to whoever draws, who has another thread for it (`LentPicture`); of a far picture the table has moved already.
-priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, shows: Shows, flat: bool) needs { ViewWork } {
+fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, shows: Shows, flat: bool) needs { ViewWork } {
     let (speeds, turn_speed): ([f32; 2], f32) = if given.world.parts.figures.is_empty() { ([0.0f32; 2], 0.0f32) } else {
         let rules = given.world.parts.figures[0].defines
         (rules.speeds, rules.turn_speed)
