@@ -113,25 +113,25 @@ priv fn Sky.show_summary(sky: Sky, mut out: map.windows.land_combat.host.Binding
     let sides = try Sides.read(desk)
     sky.show_weather(mut out)
     let figures = Figures.read(desk, sky.area, wings, sides)
-    sky.show_sides(mut out, figures, sides)
+    sky.show_sides(mut out, mut speech.names, figures, sides)
     sky.show_power(mut out, mut speech.names, wings)
     sky.show_cipher(mut out, mut speech.names, wings)
 }
-priv fn Sky.show_sides(sky: Sky, mut out: map.windows.land_combat.host.Bindings, figures: Figures, sides: Result<Sides, content.Refused>) {
+priv fn Sky.show_sides(sky: Sky, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords, figures: Figures, sides: Result<Sides, content.Refused>) {
     let rows = sky.desk.rows()
     let regional = map.cards.RegionalDetection.read(rows, sky.area, { province => rows.updated_clock(province) }) catch { content.Refused { why } => {
         let nothing = Detections { read: .None, why, known: Map.new() }
-        sky.show_both(mut out, figures, sides, mut nothing)
+        sky.show_both(mut out, mut names, figures, sides, mut nothing)
         return
     } }
     let detections = Detections { read: .Some(regional), why: "", known: Map.new() }
-    sky.show_both(mut out, figures, sides, mut detections)
+    sky.show_both(mut out, mut names, figures, sides, mut detections)
 }
-priv fn Sky.show_both(sky: Sky, mut out: map.windows.land_combat.host.Bindings, figures: Figures, sides: Result<Sides, content.Refused>, mut detections: Detections) {
+priv fn Sky.show_both(sky: Sky, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords, figures: Figures, sides: Result<Sides, content.Refused>, mut detections: Detections) {
     for side in 0..2u64 {
         let name = if side == 0 { "left" } else { "right" }
-        sky.show_planes(mut out, figures, side, name)
-        sky.show_guns(mut out, sides, side, name)
+        let guns = try sky.guns(sides, side)
+        sky.show_counts(mut out, mut names, figures.counts[side], guns, side, name)
         let seen = try sky.best_detection(mut detections, sides, side)
         sky.show_detection(mut out, mut detections, seen, side, name)
         sky.show_efficiency(mut out, figures.efficiency[side], side, name)
@@ -175,38 +175,40 @@ priv fn Sky.weather(sky: Sky) -> str fails { content.Refused } {
     "weather_$kind${if mean > 49_999 { "_night" } else { "" }}"
 }
 
-/// Fighters, bombers and transport planes. On our side a sign says that not all of them are ours.
-priv fn Sky.show_planes(sky: Sky, mut out: map.windows.land_combat.host.Bindings, figures: Figures, side: u64, name: str) {
-    let counts: view Result<[i32; 3], content.Refused> = figures.counts[side + 1]
+/// The icon and number share a heading and a delayed list of the contributing countries.
+priv fn Sky.show_counts(sky: Sky, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords, planes: Result<[AirCount; 3], content.Refused>, guns: Result<AirCount, content.Refused>, side: u64, name: str) {
     for kind in 0..4u64 {
+        let count: Result<view AirCount, content.Refused> = if kind == 3 { try read_of(guns) } else {
+            match planes { .Ok(all) => .Ok(all[kind]), .Err(why) => .Err(why.clone()) }
+        }
         let hover = try air_text(sky.desk, "AIR_SUPERIORITY_${if side == 0 { "" } else { "ENEMY_" }}TYPE_${kind + 1}", [])
-        out.bind_hover("wing_type_${name}_${kind + 1}", hover.clone(), .Ok(""))
-        out.bind_hover("wing_type_${name}_text_${kind + 1}", hover, .Ok(""))
-        if kind == 3 { continue }
-        let text: Result<str, content.Refused> = match counts { .Ok(own) => .Ok("${own[kind]}"), .Err(refusal) => .Err(refusal.clone()) }
+        let later: Result<str, content.Refused> = if count is .Ok(own) { try sky.origins(mut names, own) } else { .Ok("") }
+        out.bind_hover("wing_type_${name}_${kind + 1}", hover.clone(), later.clone())
+        out.bind_hover("wing_type_${name}_text_${kind + 1}", hover, later)
+        let text: Result<str, content.Refused> = match count { .Ok(own) => .Ok("${own.total}"), .Err(refusal) => .Err(refusal.clone()) }
         out.bind("wing_type_${name}_text_${kind + 1}", .Text(text))
         if side == 0 {
-            let has_friends = figures.counts[0] is .Ok(own) && counts is .Ok(all) && own[kind] < all[kind]
+            let has_friends = count is .Ok(own) && own.has_friends(sky.ours())
             out.values.change("wing_type_friendly_left_${kind + 1}", { mut widget => widget.hidden = !has_friends })
         }
     }
 }
-priv fn Sky.show_guns(sky: Sky, mut out: map.windows.land_combat.host.Bindings, sides: Result<Sides, content.Refused>, side: u64, name: str) {
-    let guns = try sky.side_guns(sides, side)
-    let text: Result<str, content.Refused> = match guns { .Ok(own) => .Ok("$own"), .Err(refusal) => .Err(refusal.clone()) }
-    out.bind("wing_type_${name}_text_4", .Text(text))
-    if side != 0 { return }
-    let own = try sky.guns([sky.ours()])
-    let has_friends = own is .Ok(mine) && guns is .Ok(all) && mine < all
-    out.values.change("wing_type_friendly_left_4", { mut widget => widget.hidden = !has_friends })
+priv fn Sky.origins(sky: Sky, mut names: map.cards.CountryWords, count: AirCount) -> str fails { content.Refused } {
+    let lines: Vec<str> = []
+    for (slot, amount) in count.origins {
+        let country = names.definite(sky.desk.frame, sky.desk.words.texts, slot)?
+        let line = air_text(sky.desk, "AIR_COUNT_ORIGIN", [("COUNT", .Int32(amount)), ("COUNTRY", .Text(country))])?
+        lines.push("- $line")
+    }
+    std.text.join(lines, "\n")
 }
-priv fn side_of(sides: Result<Sides, content.Refused>, side: u64) -> [u32] from { sides } fails { content.Refused } {
+fn side_of(sides: Result<Sides, content.Refused>, side: u64) -> [u32] from { sides } fails { content.Refused } {
     let own = read_of(sides)?
     if side == 0 { own.ours } else { own.theirs }
 }
-priv fn Sky.side_guns(sky: Sky, sides: Result<Sides, content.Refused>, side: u64) -> i32 fails { content.Refused } { sky.guns(side_of(sides, side)?)? }
 /// The levels of the guns against planes that some countries have in the states of the region, each by how much of its state lies here and how much of it they hold.
-priv fn Sky.guns(sky: Sky, countries: [u32]) -> i32 fails { content.Refused } {
+priv fn Sky.guns(sky: Sky, sides: Result<Sides, content.Refused>, side: u64) -> AirCount fails { content.Refused } {
+    let countries = side_of(sides, side)?
     let (desk, frame) = (sky.desk, sky.desk.frame)
     let rows = desk.rows()
     let states: view content.map.states.States = desk.world.basis().states
@@ -224,11 +226,11 @@ priv fn Sky.guns(sky: Sky, countries: [u32]) -> i32 fails { content.Refused } {
     }
     let parts: Vec<(u32, u8)> = []
     overlaps.for_each { state, count => parts.push((state, count)) }
-    let total = 0i32
+    let amounts = Vec.filled(countries.len(), 0i32)
     for (id, overlap) in parts {
         let state = map.cards.present(map.cards.told(try frame.find_by<record.tables.domains.world.StateRow>(id.to_u64()))?, "air region state is unavailable")?
         let owner = guns_slot(desk.links, state.controller)?
-        if countries.find_index({ country => country == owner }) is .None { continue }
+        let .Some(at) = countries.find_index({ country => country == owner }) else { continue }
         let .Some(known) = states.get(id) else { fail map.cards.refused("state content membership is unavailable") }
         let controlled = 0i64
         for member in known.provinces {
@@ -240,10 +242,12 @@ priv fn Sky.guns(sky: Sky, countries: [u32]) -> i32 fails { content.Refused } {
         let share = here.wrapping_mul(held) / 100_000
         for building in map.cards.told(try map.cards.state_buildings(frame, id))? {
             let kind = map.cards.building_of(rows, building.building_type, "air defence building definition is unavailable")?
-            if kind.anti_air { total = total.wrapping_add(content.tables.fixed_round(building.healthy_level.to_i64().wrapping_mul(share)).to_i32()) }
+            if kind.anti_air { amounts[at] = amounts[at].wrapping_add(content.tables.fixed_round(building.healthy_level.to_i64().wrapping_mul(share)).to_i32()) }
         }
     }
-    total
+    let guns = AirCount.empty()
+    for at in 0..countries.len() { guns.add(countries[at], amounts[at]) }
+    guns
 }
 priv fn guns_slot(links: record.derive.Links, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { map.cards.present(links.slot(raw), "air region controller is unresolved")? } }
 

@@ -203,7 +203,11 @@ priv fn Aircraft.show_planes(
     for at in 0..room {
         let icon = "${path}_equipment_icon${if at == 0 { "" } else { "_${at + 1}" }}"
         match pictures {
-            .Ok(own) => if own[at] is .Some(sprite) { out.bind(icon, .Sprite(.Ok(sprite.clone()))) } else { out.values.hide(icon) }
+            .Ok(own) => if own[at] is .Some(sprite) {
+                out.bind(icon, .Sprite(.Ok(sprite.clone())))
+                // All the pictures take the pointer, but only the first lists the planes.
+                out.values.change(icon, { mut widget => widget.blocks_hover = true })
+            } else { out.values.hide(icon) }
             .Err(refusal) => out.withhold([icon.clone()], refusal.why)
         }
     }
