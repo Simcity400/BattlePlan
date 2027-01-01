@@ -12,7 +12,7 @@ pub struct Earlier { pub at: record.file.RunHour, pub entry: Option<u64> }
 /// that asks had no time left (`answers_among`). `of_part`: a part of a finding told it (`PartHeld`), identified by line and part number.
 pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, lists: Vec<Vec<u32>>, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer, book: facts.kit.NameBook, kept: AnswerKept, of_part: Option<(u64, u64)> = .None, pub is_new: bool = false, pub is_waiting: bool = false }
 /// What a dataset keeps for itself from question to question, to work out anew only what has changed. One that does so is a case here, in a box.
-pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>), AirSides(Box<facts.air.SidesKept>), IdeaNames(Box<facts.politics.IdeaNamesKept>) }
+pub enum AnswerKept { Nothing, Templates(Box<facts.land.TemplatesKept>), AirSides(Box<facts.air.SidesKept>), IdeaNames(Box<facts.politics.IdeaNamesKept>), Reworks(Box<facts.production.ReworksKept>) }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
 fn Given.answers(given: Given, ask: Ask, found: [Found]) -> bool {
     given.answer.version > 0 && given.dataset == ask.dataset && given.which == ask.which && given.lists == ask.lists && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour) && given.of_part == answering_part(found, ask)
@@ -468,7 +468,10 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         }
         .ProductionSpending { scope, refits } => {
             let .ProductionSpent(totals) = entries[place].brought else { return not_ready(ask) }
-            facts.production.spending(tables, desk, ask.at, totals.view(), scope, refits, ask.which)
+            let own = reworks_kept(std.mem.replace(mut kept, .Nothing))
+            let made = facts.production.spending(tables, desk, ask.at, totals.view(), scope, refits, ask.which, mut own)
+            kept = .Reworks(Box.new(move own))
+            made
         }
         .ConstructionSpending => {
             let .ConstructionSpent(totals) = entries[place].brought else { return not_ready(ask) }
@@ -511,7 +514,10 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
         }
         .ProducedModels => {
             let .ModelsProduced(totals) = entries[place].brought else { return not_ready(ask) }
-            facts.production.produced_models(tables, desk, ask.at, totals.view(), ask.which)
+            let own = reworks_kept(std.mem.replace(mut kept, .Nothing))
+            let made = facts.production.produced_models(tables, desk, ask.at, totals.view(), ask.which, mut own)
+            kept = .Reworks(Box.new(move own))
+            made
         }
         .EquipmentStockpile => facts.production.stockpile(tables, desk, ask.at, ask.which)
         .EquipmentLost { source } => {
@@ -653,6 +659,16 @@ priv fn templates_kept(move kept: AnswerKept) -> facts.land.TemplatesKept {
             held.take()
         }
         _ => facts.land.TemplatesKept.nothing()
+    }
+}
+/// Which designs were made out of which, as the answer at this place kept it, or nothing yet.
+priv fn reworks_kept(move kept: AnswerKept) -> facts.production.ReworksKept {
+    match move kept {
+        .Reworks(boxed) => {
+            let held = move boxed
+            held.take()
+        }
+        _ => facts.production.ReworksKept.nothing()
     }
 }
 /// What `air.superiority-sides` kept when it was asked at this place before, or nothing yet.

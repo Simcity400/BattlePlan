@@ -208,7 +208,8 @@ fn spending_blind(tables: facts.kit.Tables) -> (Option<str>, record.hour.Held) {
 /// Some 3,000 rows of all countries, 60 of one, which is what every widget but an agent's asks: reading its 100 lines, adding them up and
 /// writing the words of the parts come to some 20 us. The totals move in every hour in which a factory works, so a drag asks it anew each
 /// time.
-pub fn spending(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: SpendingTotals, scope: SpendingScope, refits: bool, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+pub fn spending(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: SpendingTotals, scope: SpendingScope, refits: bool, which: facts.kit.Which, mut lineage: ReworksKept) -> facts.kit.Answer needs { facts.kit.Content } {
+    lineage.go_to(at)
     if spending_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, SPENT_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, SPENT_DECIMALS)
     let (blind, held) = spending_blind(tables)
@@ -216,13 +217,12 @@ pub fn spending(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
     count_unplaced(tables, desk, before, mut answer)
     let whys = Whys.none()
     let reworks: Map<u32, (i64, u16)> = Map.new()
-    let targets: Vec<ReworkTargets> = []
     let numbers = desk.countries(tables)
     for slot in asked_slots(desk, which) {
         let tree = PartTree.new()
         let told = country_tree(tables, before, numbers.of(slot), scope, refits || scope.splits_purposes(), blind, mut tree, mut whys)
         if told is .Nobody { continue }
-        push_tree(tables, slot, tree, told, before.lacks(), mut answer, mut whys, mut reworks, mut targets)
+        push_tree(tables, slot, tree, told, before.lacks(), mut answer, mut whys, mut reworks, mut lineage)
     }
     answer
 }
@@ -319,7 +319,7 @@ fn archetype_of(definitions: facts.kit.TableAt, recorded: u32, variant: u64) -> 
 }
 
 /// Puts the rows of one country into the answer. `lacks`: why hours are missing in all sums.
-priv fn push_tree(tables: facts.kit.Tables, slot: u32, tree: PartTree, told: WholeTold, lacks: Option<str>, mut answer: facts.kit.Answer, mut whys: Whys, mut reworks: Map<u32, (i64, u16)>, mut targets: Vec<ReworkTargets>) needs { facts.kit.Content } {
+priv fn push_tree(tables: facts.kit.Tables, slot: u32, tree: PartTree, told: WholeTold, lacks: Option<str>, mut answer: facts.kit.Answer, mut whys: Whys, mut reworks: Map<u32, (i64, u16)>, mut lineage: ReworksKept) needs { facts.kit.Content } {
     if told is .Not(why) {
         let said = whys.of(why)
         push_whole_row(mut answer, slot, said, mut whys)
@@ -341,7 +341,7 @@ priv fn push_tree(tables: facts.kit.Tables, slot: u32, tree: PartTree, told: Who
         if name & TYPE_MARK == 0 { answer.push_said(REWORKS, 0, facts.kit.NOTHING); continue }
         let token = name.to_u32()
         if reworks.get_cloned(token) is .Some(known) { answer.push_said(REWORKS, known.0, known.1); continue }
-        answer.push(REWORKS, can_be_reworked(tables, token, mut targets))
+        answer.push(REWORKS, can_be_reworked(tables, token, mut lineage))
         let last = answer.figures[REWORKS].units.len() - 1
         reworks.insert(token, (answer.figures[REWORKS].units[last], answer.figures[REWORKS].said[last]))
     }
