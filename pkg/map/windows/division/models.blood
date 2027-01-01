@@ -143,6 +143,20 @@ priv fn ModelList.gather<S: map.windows.equipment.DesignSource>(mut models: Mode
     let labels: Vec<Result<Vec<u8>, str>> = [.Ok(std.bytes.of_str(row.label).to_vec()) for row in models.rows]
     let selected = map.units.second_row(std.bytes.of_str(default), labels) catch { content.Refused { why } => return .Err(why) }
     if selected is .Some(at) { models.automatic = .Some(models.rows[at].entity.clone()) }
+    models.join_labels(default)?
+    .Ok(())
+}
+/// The finished list once more: what is called alike moves up behind the first of its name, and repeats are numbered over the whole list, also those
+/// that the list of one design has numbered already. The game counts the names in one byte. `default` stands before all rows.
+fn ModelList.join_labels(mut models: ModelList, default: str) -> Result<(), str> {
+    let places: Map<str, u8> = Map.new()
+    places.insert(default.clone(), 0)
+    for row in models.rows { if !places.contains(row.label) { places.insert(row.label.clone(), (places.len() % 256).to_u8()) } }
+    models.rows.sort_by { a, b => (places.get_cloned(a.label) ?? 0).cmp(places.get_cloned(b.label) ?? 0) }
+    let names: Vec<Result<Vec<u8>, str>> = [.Ok(std.bytes.of_str(default).to_vec())]
+    for row in models.rows { names.push(.Ok(std.bytes.of_str(row.label).to_vec())) }
+    map.units.number_repeats_with(mut names, { count => content.texts.division_names.roman(count) })
+    for at in 0..models.rows.len() { models.rows[at].label = std.text.from_utf8_lossy(names[at + 1].clone()?) }
     .Ok(())
 }
 
