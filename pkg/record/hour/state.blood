@@ -46,6 +46,8 @@ fn Kept.in_state(kept: Kept, on: record.file.Recording, at: record.file.RunHour,
         }
     }
 }
+/// Whether it is the whole state of just this hour.
+pub fn Kept.stands_at(kept: Kept, on: record.file.Recording, at: record.file.RunHour) -> bool { !kept.state.is_empty() && kept.state[0].at == at && kept.state[0].is_whole && kept.state[0].digest == on.container.digest }
 /// Whether it has all of these at this very hour, so that whoever reads them asks no file. What the recording has nowhere counts as there.
 pub fn Kept.has_hour(kept: Kept, on: record.file.Recording, at: record.file.RunHour, columns: [record.file.Column]) -> bool {
     if kept.state.is_empty() || kept.state[0].at != at { return false }
@@ -381,6 +383,20 @@ pub fn StateShelf.has_any(shelf: StateShelf, on: record.file.Recording) -> bool 
     shelf.lay_back(move held)
     is_made
 }
+/// Whether nearly all of the state lies there from hours at most so far away, in the same run: then that of this hour is it with what changed in between. Not whether it is whole, for the map lays what it has read for a new hour into the one before (`lay`).
+pub fn StateShelf.is_near(shelf: StateShelf, on: record.file.Recording, at: record.file.RunHour, hours: i64) -> bool {
+    let held = shelf.take()
+    let is_there = !held.now.is_empty() && held.now[0].with { kept =>
+        if kept.state.is_empty() || kept.state[0].digest != on.container.digest || kept.state[0].at.run != at.run || (kept.state[0].at.hour.to_i64() - at.hour.to_i64()).abs() > hours { return false }
+        let lacking: u64 = 0
+        for table in 0..shelf.wishes.len() { if !kept.state[0].planes[table].is_of(shelf.wishes[table], at.run) { lacking += 1 } }
+        lacking * LACKS_ONE_IN < shelf.wishes.len()
+    }
+    let is_made = held.making.any({ one => one.of == StateOf { digest: on.container.digest, at } })
+    shelf.lay_back(move held)
+    is_there || is_made
+}
+priv const LACKS_ONE_IN: u64 = 20
 /// Whether the state of just this hour is there, so that nobody waits who looks at it.
 pub fn StateShelf.has(shelf: StateShelf, on: record.file.Recording, at: record.file.RunHour) -> bool {
     match move shelf.find(StateOf { digest: on.container.digest, at }, false) {

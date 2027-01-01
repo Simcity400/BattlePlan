@@ -1,6 +1,7 @@
 /// The cards of divisions and of battles, which the room of the windows makes (`map.windows.land_combat.host.WindowRoom`), those of missions, raiders and wings (`CardRoom.naval`), of the terrain, and those with lines of trade routes.
 ///
 /// `battles .. RECORDING HOUR HOW MANY STEP,.. COUNT`: as `played`: one room makes the cards of all of them in every hour, and back to the first hour at the end. Each is made out of whole tables too, in a room that does nothing else (`only_whole`).
+/// `battles-state ..`: the same with the state of the hour in the memory, as in the app.
 /// Divisions that fight come first, for their cards tell most.
 ///
 /// `battles-others ..` and `battles-damaged-others ..`: the cards that aren't of battles.
@@ -191,6 +192,8 @@ priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGi
     let bench = of.bench
     let count = whole_number(bench.args[9]) ?? 1
     let (apart, fallen, unsaid): (u64, u64, u64) = (0, 0, 0)
+    // The state of the hour lies in the memory of the app, and the cards read out of it (`battles-state`).
+    let shelf = map.input.state_shelf()
     for word in bench.args[8].split(",") {
         let step = (whole_number(word) ?? 1).to_i32()
         let (room, other) = (Rooms.new(false), Rooms.new(true))
@@ -199,9 +202,10 @@ priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGi
             let known = try map.hour.Moment.of(of.line, of.moment.at.hour + step * (at % count).to_i32())
             let .Ok(moment) = known else { continue }
             let given = map.windows.land_combat.host.WindowGiven { moment, settled: record.hour.Held.at(moment.at.hour), ..all }
+            if bench.args[0] == "battles-state" { let _ = shelf.look(of.on, moment.at, true) { kept => kept.state_bytes() } }
             for place in 0..asks.len() {
                 let since = begun()
-                let made = asks[place].make(mut room, given, scripts)
+                let made = shelf.look(of.on, moment.at, false) { kept => asks[place].make(mut room, map.windows.land_combat.host.WindowGiven { kept, ..given }, scripts) }
                 if at == 0 { spent_on[place].once = spent(since) } else if at < count {
                     spent_on[place].first.push(spent(since))
                     spent_on[place].writings += room.writings()
@@ -245,6 +249,7 @@ priv fn battles_played(of: WholeHour, all: map.windows.land_combat.host.WindowGi
         }
         for place in 0..asks.len() { std.sys.Stdio.eprintln("${asks[place].name()} step $step: ${spent_on[place].told()}") }
     }
+    shelf.close()
     std.sys.Stdio.eprintln("${asks.len()} cards of divisions and battles: $apart differ from those of whole tables, $fallen were made of whole tables")
     // Two cards that say nothing are equal, and show nothing.
     if unsaid > 0 { fail Broken { why: "$unsaid cards say nothing at all" } }

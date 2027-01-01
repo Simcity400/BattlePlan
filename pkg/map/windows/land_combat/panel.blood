@@ -29,6 +29,64 @@ fn Land.whole_row<T: record.rows.Row + record.derive.Tabled>(land: Land, number:
     own
 }
 
+// The rows that it asks for
+
+/// Small tables that it goes through.
+priv const GONE_THROUGH: [record.tables.Table; 8] = [.WarRelations, .RaidAirScores, .WeatherRegions, .FactionMembers, .Subjects, .RelationLinks, .CountryWars, .WarOwnedRelations]
+/// Asks for what the card of a division asks for, as far as the rows that are there lead, and writes nothing. In a frame that notes what it lacks (`record.derive.Frame.noting`) each call gets a link further, from the division to its battle and its place, to those who fight there and to the
+/// state, and the card is then written once. What is forgotten here the card asks for itself.
+pub fn ask_for_division(frame: record.derive.Frame, links: record.derive.Links, id: u64) {
+    for table in GONE_THROUGH { let _ = frame.table(table) }
+    for event in (try frame.between<record.tables.domains.land.DivisionHistoryRow>(career_key(id, 0), career_key(id, 0x3_ffff_ffff))).ok() ?? [] { for province in event.provinces { ask_town(frame, province) } }
+    ask_source(frame, 6, id)
+    // What it holds, and for each piece what that gives on each ground.
+    for piece in (try frame.between<record.tables.domains.land.DivisionPanelSourceRow>(source_key(5, id, 0), source_key(5, id, std.u32.MAX))).ok() ?? [] {
+        if piece.ordinal != 0 && piece.node is .Some(node) && !node.values.is_empty() { ask_source(frame, 3, node.values[0].raw.to_u64()) }
+    }
+    for one in [record.tables.Table.DivisionLandInputs, .DivisionPanelStats] { let _ = frame.spot(one, number_key(id)) }
+    let (found, known, moves) = (try frame.find_by<record.tables.domains.land.DivisionRow>(id), try frame.find_by<record.tables.domains.land.DivisionStatusRow>(id), try frame.find_by<record.tables.domains.land.DivisionMovementRow>(id))
+    let (.Ok(.Some(unit)), .Ok(.Some(status)), .Ok(.Some(movement))) = (found, known, moves) else { return }
+    let owner = if unit.expeditionary_owner.to_i32() > 0 { unit.expeditionary_owner } else { unit.roster_owner }
+    if status.known_panel_source() is .Some(selected) {
+        ask_source(frame, 0, selected[0])
+        if selected[2] != 0 && selected[1] != std.u64.MAX { ask_source(frame, selected[1].to_u8(), selected[2]) }
+    }
+    if unit.orders_group != 0 { let _ = frame.spot(.OrdersGroupCounterInputs, number_key(unit.orders_group)) }
+    if links.slot(owner) is .Some(slot) && frame.table(.Countries) is .Some(countries) && (try countries.column(frame.hour, "canonical_slot")) is .Ok(slots) {
+        for at in 0..slots.len() { if slots.number(at) == slot.to_i64() { let _ = frame.spot(.CountryCounterInputs, slots.keys()[at]) } }
+    }
+    if (try frame.find_by<record.tables.domains.presentation.DivisionTemplateIconRow>(unit.template)) is .Ok(.Some(template)) && template.speed_keys is .Value(.Some(keys)) {
+        for key in keys { let _ = frame.spot(.CountryUnitSpeedEntries, number_key(owner.to_u64() << 32 | key.to_u64())) }
+    }
+    for province in [unit.province, if movement.path.is_empty() { 0 } else { movement.path[0] }] {
+        if province == 0 { continue }
+        let _ = frame.spot(.ProvinceNames, number_key(province.to_u64()))
+        let _ = frame.spot(.WeatherProvinces, number_key(province.to_u64()))
+        let .Some(place) = frame.spot(.Provinces, number_key(province.to_u64())) else { continue }
+        let state = place.number(PROVINCE_STATE).to_u64()
+        if state == 0 { continue }
+        for one in [record.tables.Table.States, .StateFlags] { let _ = frame.spot(one, number_key(state)) }
+        for country in [unit.roster_owner, unit.logical_owner] { ask_source(frame, 4, state << 32 | country.to_u64()) }
+        let _ = frame.spot(.MovementStateTerms, record.file.Key { high: state, low: unit.roster_owner.to_u64() << 32 | owner.to_u64() })
+    }
+    if movement.combat_references is .Value(.Some(references)) { for own in references.entries { ask_battle(frame, own.combat) } }
+}
+priv const PROVINCE_STATE: u64 = record.derive.column_at(.Provinces, "state")
+priv fn ask_source(frame: record.derive.Frame, kind: u8, owner: u64) { let _ = try frame.between<record.tables.domains.land.DivisionPanelSourceRow>(source_key(kind, owner, 0), source_key(kind, owner, std.u32.MAX)) }
+/// The name of a place hangs on who holds its state.
+priv fn ask_town(frame: record.derive.Frame, province: u32) {
+    let _ = frame.spot(.ProvinceNames, number_key(province.to_u64()))
+    let .Some(place) = frame.spot(.Provinces, number_key(province.to_u64())) else { return }
+    let .Some(state) = frame.spot(.States, number_key(place.number(PROVINCE_STATE).to_u64())) else { return }
+    for column in STATE_HOLDERS { let _ = frame.spot(.CountryAppearance, number_key(state.number(column).to_u64())) }
+}
+priv const STATE_HOLDERS: [u64; 2] = [record.derive.column_at(.States, "owner"), record.derive.column_at(.States, "controller")]
+priv fn ask_battle(frame: record.derive.Frame, combat: u64) {
+    let Result.Ok(battle) = (try Battle.read(frame, combat)) else { return }
+    for own in battle.combats { ask_town(frame, own.province) }
+    for member in battle.members.rows { for one in [record.tables.Table.DivisionStatus, .DivisionPanelStats, .DivisionMovement] { let _ = frame.spot(one, number_key(member.division)) } }
+}
+
 // Experience and template
 
 @overflow(wrap)
