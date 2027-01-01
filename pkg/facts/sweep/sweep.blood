@@ -606,7 +606,7 @@ priv fn Naming.is_in(naming: Naming, list: [u8]) -> bool {
 /// The keys of a table in a run, by row; none where the run hasn't got it, and nothing when they are damaged.
 pub fn keys_in(container: record.file.Container, run: record.file.Run, table: facts.kit.Table, mut unpacker: record.file.Unpacker) -> Option<Vec<record.file.Key>> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(directory) = run.directory.table(.Recorded(table.id)) else { return .Some([]) }
-    let sections = container.sections_near([block.section.extent for block in directory.key_blocks], mut unpacker)
+    let sections = container.key_sections(directory.key_blocks, mut unpacker)
     keys_of(sections, directory)?
 }
 /// The epochs of a column that begin in a year of a run, without those that are over before the hour `from`. In the year of that hour the one that
@@ -671,9 +671,9 @@ fn year_start(first: i32, year: u32) -> i32 { (first.to_i64() + year.to_i64() * 
 fn starting_tables(container: record.file.Container, run: record.file.Run, tables: [facts.kit.Wanted], count: u64, few: [bool], mut unpacker: record.file.Unpacker) -> (Vec<facts.kit.TableAt>, Vec<bool>) needs { record.file.Reading } fails { record.file.Refused } {
     let starting: Vec<facts.kit.TableAt> = []
     let keyed: Vec<bool> = []
-    let blocks: Vec<record.file.Extent> = []
-    for at in 0..count { if !few[at] && run.directory.table(.Recorded(tables[at].table)) is .Some(there) { for block in there.key_blocks { blocks.push(block.section.extent) } } }
-    let keys_read = container.sections_near(move blocks, mut unpacker)
+    let blocks: Vec<record.file.KeyBlock> = []
+    for at in 0..count { if !few[at] && run.directory.table(.Recorded(tables[at].table)) is .Some(there) { blocks.append_copy(there.key_blocks) } }
+    let keys_read = container.key_sections(blocks, mut unpacker)
     for at in 0..tables.len() {
         let wanted: view facts.kit.Wanted = tables[at]
         if at >= count && run.directory.table(.Recorded(wanted.table)) is .Some(_) {

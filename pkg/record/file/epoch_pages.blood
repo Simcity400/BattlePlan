@@ -24,15 +24,17 @@ struct EpochPages {
 }
 /// The pages of a state with what was read of the campaign's words so far (`Words`), one for each session that somebody has been in. The words have a lock, and it lies beside the pages: a recording that shares something
 /// with a lock inside could not be read by several threads.
-struct HeldPages { pages: Shared<EpochPages>, words: Shared<std.sync.Mutex<Vec<Words>>> }
-fn HeldPages.of(move pages: EpochPages) -> HeldPages { HeldPages { pages: Shared.new(move pages), words: Shared.new_mutex<Vec<Words>>([]) } }
-fn HeldPages.share(held: HeldPages) -> HeldPages { HeldPages { pages: held.pages.share(), words: held.words.share() } }
-fn HeldPages.bytes(held: HeldPages) -> u64 { held.pages.with({ pages => pages.bytes() }) + Shared.with_mutex(held.words) { mut all => all.fold(0u64, { sum, own => sum + own.bytes() }) } }
+/// `keys`: the packs of row keys that were asked for while a page is made (`Container.hold_keys`).
+struct HeldPages { pages: Shared<EpochPages>, words: Shared<std.sync.Mutex<Vec<Words>>>, keys: Shared<std.sync.Mutex<KeyPacks>> }
+fn HeldPages.of(move pages: EpochPages) -> HeldPages { HeldPages { pages: Shared.new(move pages), words: Shared.new_mutex<Vec<Words>>([]), keys: Shared.new_mutex<KeyPacks>(KeyPacks { is_held: false, packs: Shelf.empty() }) } }
+fn HeldPages.share(held: HeldPages) -> HeldPages { HeldPages { pages: held.pages.share(), words: held.words.share(), keys: held.keys.share() } }
+fn HeldPages.bytes(held: HeldPages) -> u64 { held.pages.with({ pages => pages.bytes() }) + Shared.with_mutex(held.words) { mut all => all.fold(0u64, { sum, own => sum + own.bytes() }) } + Shared.with_mutex(held.keys) { mut own => own.packs.raw_bytes() } }
 /// Whoever has them needs them no more. With the last one they go.
 fn let_go(move held: HeldPages) {
-    let HeldPages { pages, words } = move held
+    let HeldPages { pages, words, keys } = move held
     pages.release()
     Shared.release_mutex(move words)
+    Shared.release_mutex(move keys)
 }
 /// Whether each could be read. Those that were damaged may be right the next time: a file that is being copied, a drive that lies once.
 priv fn EpochPages.is_whole(pages: EpochPages) -> bool { pages.unread.is_empty() && pages.refused.is_empty() }
