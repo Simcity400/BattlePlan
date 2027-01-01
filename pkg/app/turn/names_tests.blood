@@ -1792,9 +1792,17 @@ test "names of the new files belong to their first share and requests for the ol
             own.hand(token, .OtherFiles { than_recorded: true })
             let is_read_again = own.own.maps.load == load + 3
             own.own.maps.watches_mods = false
+            // A map that stands is told once to be read again beside itself. If a save takes its place first, the next one still owes it.
+            own.own.maps.asks_again = true
+            let owes = own.own.maps.owes_second_reading()
+            own.own.maps.asked_again = .Some(own.own.maps.load)
+            let is_told = !own.own.maps.owes_second_reading()
+            own.own.maps.load += 1
+            let still_owes = own.own.maps.owes_second_reading()
             own.close()
             assert first && second && third && is_named && stays && is_anew && renewed
             assert is_in_place && is_read_again
+            assert owes && is_told && still_owes
             assert refused_early && after && more.is_empty()
         } }
         host.close()
