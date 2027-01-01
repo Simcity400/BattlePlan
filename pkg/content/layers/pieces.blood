@@ -214,9 +214,7 @@ priv fn Layers.kept_with<T: content.kept.Keep>(layers: Layers, name: str, form: 
     if layers.mount.failed_reads() != failed { return (value, layers.laid_down(tables)) }
     if layers.settle_piece(name, after, asked, words) is .Some(ground) {
         let tail = tail_with(notes, value, tables)
-        let holds = digest_of(tail)
-        layers.mount.pieces.held.with { mut held => held.holds.insert(name.clone(), holds) }
-        layers.mount.wait(Waiting { path, key, file: piece_of(ground, words, holds, content.kept.Packed.of(tail)), rests: ground.rests, leaves: [] })
+        layers.lay_by(name, path, key, move ground, words, digest_of(tail), content.kept.Packed.of(tail))
     }
     (value, layers.laid_down(tables))
 }
@@ -248,6 +246,11 @@ priv fn Layers.made_for_later<T>(layers: Layers, name: str, place: Option<(str, 
 }
 /// What a piece rests on: what it is made of besides, its own answers, and both for a recording, whose pieces are looked at once more before they are written.
 priv struct Ground { before: Vec<Answered>, rows: Vec<Answered>, rests: Vec<Answered> }
+/// A piece that may be kept waits to be written, and those that are made of it learn what it holds.
+priv fn Layers.lay_by(layers: Layers, name: str, path: str, key: [u8; 32], move ground: Ground, words: Vec<u32>, holds: [u8; 32], move tail: content.kept.Packed) needs { content.Reading } {
+    layers.mount.pieces.held.with { mut held => held.holds.insert(name.clone(), holds) }
+    layers.mount.wait(Waiting { path: path.clone(), key, file: piece_of(ground, words, holds, move tail), rests: ground.rests, leaves: [] })
+}
 /// Answers the questions of a piece that was made, for those that are made of it. None if it may not be kept.
 priv fn Layers.settle_piece(layers: Layers, name: str, after: [str], asked: [Asked], words: [u32]) -> Option<Ground> needs { content.Reading } {
     // What it is made of besides is not wholly known: nobody may take what it asked for itself for all that it rests on.
@@ -280,7 +283,7 @@ priv fn Mount.settle_deferred(mount: Mount) needs { content.Reading } {
                 let .Some(words) = mount.words_of(asked, mut known) else { continue }
                 let layers = Layers { sees, strict, ..mount.layers().for_load() }
                 if place is .Some((path, key)) {
-                    if layers.settle_piece(name, after, asked, words) is .Some(ground) { mount.wait(Waiting { path: path.clone(), key, file: piece_of(ground, words, digest_of(tail.whole()), move tail), rests: ground.rests, leaves: [] }) }
+                    if layers.settle_piece(name, after, asked, words) is .Some(ground) { layers.lay_by(name, path, key, move ground, words, digest_of(tail.whole()), move tail) }
                 } else if mount.beside(after) is .Some(before) {
                     mount.remember(name, layers.answers(asked, words), .Some(before), .None)
                 }
