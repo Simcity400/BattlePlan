@@ -2,7 +2,8 @@
 /// `controlled_provinces`).
 ///
 /// Planes come and go every hour, so an ordinary hour only adds them up. Which bases stand in which state, which wings lie on which base and which
-/// states have a radar is worked out again when one of the columns behind it changed.
+/// states have a radar is worked out again when one of the columns behind it changed, and who may use a base and whose wings it has only for the bases
+/// of which something changed.
 namespace map.counters.naval
 
 /// What is known of the planes on a site. A `None` says that the recording does not tell.
@@ -62,11 +63,23 @@ priv struct SiteRoom {
     wings_of: Option<(u64, [map.hour.LastChange; 2])>
     base_of_wing: Vec<u32>
     by_code: Vec<u32>
+    /// What `base_of_wing` was before.
+    by_row: Vec<u32>
     /// By row of AirBases what its registrations say, as bits, and who lies there: a row of AirBases and one of AirWings.
     registered_of: Option<(u64, u32, [map.hour.LastChange; 5])>
     steady: Vec<u8>
     listed: Vec<(u32, u32)>
     located: Vec<u64>
+    /// The hour and the country that `steady` and `listed` are of, where the changes since then can be told row by row, and how far those were gone through.
+    registered_at: Option<(map.hour.RowsHour, u32)>
+    reads: [map.hour.RowsRead; 3]
+    changed: Vec<u32>
+    /// By row of AirBaseRegistrations the row of its base.
+    base_of_registration: Vec<u32>
+    /// The bases that wings have left or come to since, and by row of AirBases whether it is looked at again.
+    moved: Vec<u32>
+    is_marked: Vec<bool>
+    is_wing_other: Vec<bool>
     /// By row of AirBases, for this hour.
     standing: Vec<i64>
     is_occupied: Vec<bool>
@@ -74,6 +87,9 @@ priv struct SiteRoom {
     /// The provinces with an icon of a site, and the version of the world that they were taken from.
     icons_of: Option<u64>
     icon_provinces: Vec<u32>
+    /// Side by side with them the rows of Provinces, as it numbers them there.
+    icon_rows: Vec<u32>
+    icon_rows_of: Option<map.hour.RowNumbers>
     radar_of: Option<(u64, u32, [map.hour.LastChange; 5])>
 }
 
@@ -110,8 +126,9 @@ pub fn AirSites.nothing() -> AirSites {
     AirSites {
         sites: [], first_of: [], bases: [], radars: [], radar_notes: [], unheld: [], untold: [], all_bases: false, all_wings: false
         room: SiteRoom {
-            rows: [], bytes: [], slots: [], links_of: .None, placed_of: .None, placed: [], wings_of: .None, base_of_wing: [], by_code: [], registered_of: .None, steady: [], listed: [], located: []
-            standing: [], is_occupied: [], held_of: .None, icons_of: .None, icon_provinces: [], radar_of: .None
+            rows: [], bytes: [], slots: [], links_of: .None, placed_of: .None, placed: [], wings_of: .None, base_of_wing: [], by_code: [], by_row: [], registered_of: .None, steady: [], listed: [], located: [], registered_at: .None
+            reads: [map.hour.RowsRead.nothing(), map.hour.RowsRead.nothing(), map.hour.RowsRead.nothing()], changed: [], base_of_registration: [], moved: [], is_marked: [], is_wing_other: []
+            standing: [], is_occupied: [], held_of: .None, icons_of: .None, icon_provinces: [], icon_rows: [], icon_rows_of: .None, radar_of: .None
         }
     }
 }
@@ -128,6 +145,12 @@ pub fn AirSites.reads() -> Vec<record.file.Column> {
 /// Needs the layer `Vision`.
 pub fn AirSites.build(mut out: AirSites, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let (hour, ours, still) = (given.hour, given.vision()?.seen.ours, given.world.counters()?)
+    out.read_bases(hour, ours)?
+    out.find_holders(hour, still, given.world.version())?
+    out.find_radars(hour, ours)?
+}
+/// What the hour alone tells of the bases.
+fn AirSites.read_bases(mut out: AirSites, hour: map.hour.Hour, ours: u32) fails { map.hour.Withheld } {
     out.sites.clear()
     out.first_of.clear()
     out.bases.clear()
@@ -136,10 +159,12 @@ pub fn AirSites.build(mut out: AirSites, given: map.layers.run.LayerGiven) needs
     out.room.read_links(hour)?
     if recorded(hour, .AirBases)? is .Some(bases) { out.count(hour, bases, ours)? }
     out.note_states()
-    out.find_holders(hour, still, given.world.version())?
-    out.find_radars(hour, ours)?
 }
 
+/// Whether both show the same.
+pub fn AirSites.shows_like(made: AirSites, other: AirSites) -> bool {
+    made.sites == other.sites && made.bases == other.bases && made.radars == other.radars && made.radar_notes == other.radar_notes && made.unheld == other.unheld && made.untold == other.untold && made.all_bases == other.all_bases && made.all_wings == other.all_wings
+}
 /// The site of a kind in a state.
 pub fn AirSites.find(made: AirSites, state: u32, kind: map.base.SiteKind) -> Option<AirSite> {
     let number = state.to_u64()
@@ -167,6 +192,7 @@ priv fn SiteRoom.read_links(mut room: SiteRoom, hour: map.hour.Hour) fails { map
     room.links_of = made
     // Whatever was worked out with the slots before is made again.
     room.registered_of = .None
+    room.registered_at = .None
     room.radar_of = .None
     room.slots.clear()
     let slots = links.numbers(LINK_SLOT)?
@@ -205,6 +231,8 @@ priv fn AirSites.count(mut out: AirSites, hour: map.hour.Hour, bases: map.hour.T
     }
     if registrations is .Some(table) { out.room.read_registrations(hour, bases, wings, table, ours)? } else {
         out.room.registered_of = .None
+        out.room.registered_at = .None
+        out.room.moved.clear()
         out.room.listed.clear()
         empty(mut out.room.steady, bases.count, 0u8)
     }
@@ -302,7 +330,7 @@ priv fn SiteRoom.place_wings(mut room: SiteRoom, hour: map.hour.Hour, bases: map
     // While somebody still records, a run gets more rows, and the lists are as long as it has rows.
     if made is .Some(_) && made == room.wings_of && room.base_of_wing.len() == wings.count { return }
     room.wings_of = made
-    room.registered_of = .None
+    std.mem.swap(mut room.base_of_wing, mut room.by_row)
     empty(mut room.base_of_wing, wings.count, NOWHERE)
     let (homes, moved) = (wings.numbers(WING_BASE)?, wings.numbers(WING_MOVED)?)
     // Many wings share a base, and then the same code stands for it: it is looked up once.
@@ -318,10 +346,48 @@ priv fn SiteRoom.place_wings(mut room: SiteRoom, hour: map.hour.Hour, bases: map
             room.base_of_wing[at] = room.by_code[code]
         } else { room.base_of_wing[at] = row_of(bases, if other != 0 { other } else { cell(homes, at).to_u64() }) }
     }
+    for at in 0..wings.count {
+        let (before, now) = (if at < room.by_row.len() { room.by_row[at] } else { NOWHERE }, room.base_of_wing[at])
+        if before != now { for base in [before, now] { if base != NOWHERE { room.moved.push(base) } } }
+    }
 }
 priv const UNASKED: u32 = 0xffff_fffe
 
 priv fn row_of(table: map.hour.TableAt, number: u64) -> u32 { if table.find(key_of(number)) is .Some(row) { row.to_u32() } else { NOWHERE } }
+
+/// Marks the bases of which something changed since the hour that `steady` and `listed` are of: a registration, a wing that lies there or is listed there, or where a wing lies. False when nobody can tell it base by base.
+priv fn SiteRoom.mark_changes(mut room: SiteRoom, bases: map.hour.TableAt, wings: Option<map.hour.TableAt>, registrations: map.hour.TableAt, ours: u32) -> bool fails { map.hour.Withheld } {
+    empty(mut room.is_marked, bases.count, false)
+    let (.Some((since, whose)), .Some(table)) = (room.registered_at, wings) else { return false }
+    if whose != ours || room.steady.len() != bases.count || room.base_of_registration.len() != registrations.count { return false }
+    // A base that came or went has registrations that stood there before it or stay behind it. That is rare.
+    room.changed.clear()
+    if !bases.rows_changed([], since, bases.count, mut room.reads[0], mut room.changed)? || !room.changed.is_empty() { return false }
+    if !registrations.rows_changed([OPEN_CAPACITY.column, LISTED_WINGS.column], since, registrations.count, mut room.reads[1], mut room.changed)? { return false }
+    for at in 0..room.changed.len() {
+        let row = room.changed[at].to_u64()
+        let before = room.base_of_registration[row]
+        if before != NOWHERE { room.is_marked[before.to_u64()] = true }
+        let now = if registrations.holds(row) { registered_base(bases, registrations.key(row)) } else { NOWHERE }
+        if now != NOWHERE { room.is_marked[now.to_u64()] = true }
+        room.base_of_registration[row] = now
+    }
+    for at in 0..room.moved.len() { if room.moved[at].to_u64() < bases.count { room.is_marked[room.moved[at].to_u64()] = true } }
+    room.changed.clear()
+    if !table.rows_changed([WING_OWNER.column, WING_COUNTRY.column], since, table.count, mut room.reads[2], mut room.changed)? { return false }
+    if room.changed.is_empty() { return true }
+    empty(mut room.is_wing_other, table.count, false)
+    for at in 0..room.changed.len() {
+        let row = room.changed[at].to_u64()
+        room.is_wing_other[row] = true
+        if room.base_of_wing[row] != NOWHERE { room.is_marked[room.base_of_wing[row].to_u64()] = true }
+    }
+    // One that is listed may have come or gone: then a list names somebody who wasn't there before, or nobody any more.
+    for at in 0..room.listed.len() { if room.listed[at].1.to_u64() < table.count && room.is_wing_other[room.listed[at].1.to_u64()] { room.is_marked[room.listed[at].0.to_u64()] = true } }
+    for base in 0..room.steady.len() { if room.steady[base] & LACKS_WINGS != 0 { room.is_marked[base] = true } }
+    true
+}
+priv fn registered_base(bases: map.hour.TableAt, key: record.file.Key) -> u32 { row_of(bases, key.high << 32 | key.low >> 32) }
 
 /// Who may use each base and whose wings lie there.
 priv fn SiteRoom.read_registrations(mut room: SiteRoom, hour: map.hour.Hour, bases: map.hour.TableAt, wings: Option<map.hour.TableAt>, registrations: map.hour.TableAt, ours: u32) fails { map.hour.Withheld } {
@@ -333,15 +399,28 @@ priv fn SiteRoom.read_registrations(mut room: SiteRoom, hour: map.hour.Hour, bas
     }
     if made is .Some(_) && made == room.registered_of && room.steady.len() == bases.count { return }
     room.registered_of = made
+    if room.mark_changes(bases, wings, registrations, ours)? {
+        for base in 0..bases.count { if room.is_marked[base] { room.steady[base] = 0 } }
+        let marked = std.mem.replace(mut room.is_marked, [])
+        room.listed.retain { pair => !marked[pair.0.to_u64()] }
+        room.is_marked = marked
+    } else {
+        empty(mut room.is_marked, bases.count, true)
+        empty(mut room.steady, bases.count, 0u8)
+        room.listed.clear()
+        empty(mut room.base_of_registration, registrations.count, NOWHERE)
+        for row in registrations.there(mut room.rows) { room.base_of_registration[row.to_u64()] = registered_base(bases, registrations.key(row.to_u64())) }
+    }
+    room.moved.clear()
+    // Until all of it is read nobody goes on from it.
+    room.registered_at = .None
     room.locate(wings)?
-    empty(mut room.steady, bases.count, 0u8)
-    room.listed.clear()
     let (capacities, lists) = (registrations.numbers(OPEN_CAPACITY)?, registrations.bytes(LISTED_WINGS)?)
-    for row in registrations.there(mut room.rows) {
-        let key = registrations.key(row.to_u64())
-        let (base, slot) = (row_of(bases, key.high << 32 | key.low >> 32), key.low.to_u32())
-        if base == NOWHERE { continue }
-        let list: [u8] = lists.value(row.to_u64(), mut room.bytes) ?? []
+    for row in 0..registrations.count {
+        let base = room.base_of_registration[row]
+        if base == NOWHERE || !room.is_marked[base.to_u64()] { continue }
+        let slot = registrations.key(row).low.to_u32()
+        let list: [u8] = lists.value(row, mut room.bytes) ?? []
         let bits: u8 = 0
         for at in 0..list.len() / 8 {
             let unit = std.bytes.load_u64_le(list, 8 * at)
@@ -351,14 +430,15 @@ priv fn SiteRoom.read_registrations(mut room: SiteRoom, hour: map.hour.Hour, bas
         let has_wings = !list.is_empty() || is_located(room.located, base, slot)
         if slot == ours {
             bits = bits | OURS_LISTED
-            if cell(capacities, row.to_u64()) > 0 { bits = bits | ACCESS }
+            if cell(capacities, row) > 0 { bits = bits | ACCESS }
             if has_wings { bits = bits | STATIONED }
         } else if has_wings { bits = bits | FOREIGN }
         room.steady[base.to_u64()] = room.steady[base.to_u64()] | bits
     }
+    if made is .Some(_) && hour.rows_hour() is .Some(now) { room.registered_at = .Some((now, ours)) }
 }
 
-/// Notes on which base wings of which country lie, for registrations that do not list any.
+/// Notes on which of the marked bases wings of which country lie, for registrations that do not list any.
 priv fn SiteRoom.locate(mut room: SiteRoom, wings: Option<map.hour.TableAt>) fails { map.hour.Withheld } {
     room.located.clear()
     let .Some(table) = wings else { return }
@@ -367,7 +447,7 @@ priv fn SiteRoom.locate(mut room: SiteRoom, wings: Option<map.hour.TableAt>) fai
     for row in table.there(mut room.rows) {
         let at = row.to_u64()
         let base = room.base_of_wing[at]
-        if base == NOWHERE { continue }
+        if base == NOWHERE || !room.is_marked[base.to_u64()] { continue }
         let other = cell(lent, at)
         let slot = slot_among(room.slots, (if other > 0 { other } else { cell(owners, at) }).to_u32())
         if slot == map.reads.NO_SLOT { continue }
@@ -394,6 +474,7 @@ priv fn AirSites.find_holders(mut out: AirSites, hour: map.hour.Hour, still: map
         found.sort_by { a, b => a.cmp(b) }
         for province in found { if out.room.icon_provinces.is_empty() || out.room.icon_provinces[out.room.icon_provinces.len() - 1] != province { out.room.icon_provinces.push(province) } }
         out.room.held_of = .None
+        out.room.icon_rows_of = .None
     }
     let .Some(provinces) = recorded(hour, .Provinces)? else {
         out.room.held_of = .None
@@ -407,11 +488,17 @@ priv fn AirSites.find_holders(mut out: AirSites, hour: map.hour.Hour, still: map
     out.room.held_of = made
     out.unheld.clear()
     out.untold.clear()
-    let controllers = provinces.numbers(PROVINCE_CONTROLLER)?
-    for province in out.room.icon_provinces {
-        if provinces.find(key_of(province.to_u64())) is .Some(row) {
-            if cell(controllers, row) == 0 { out.unheld.push(province) }
-        } else { out.untold.push(province) }
+    let (controllers, numbers) = (provinces.numbers(PROVINCE_CONTROLLER)?, provinces.row_numbers())
+    if numbers is .None || numbers != out.room.icon_rows_of {
+        out.room.icon_rows_of = numbers
+        out.room.icon_rows.clear()
+        for province in out.room.icon_provinces { out.room.icon_rows.push(row_of(provinces, province.to_u64())) }
+    }
+    for at in 0..out.room.icon_provinces.len() {
+        let (province, row) = (out.room.icon_provinces[at], out.room.icon_rows[at])
+        // One that had no row when the others were looked up may have got one.
+        if row == NOWHERE { row = row_of(provinces, province.to_u64()) }
+        if row == NOWHERE || !provinces.holds(row.to_u64()) { out.untold.push(province) } else if cell(controllers, row.to_u64()) == 0 { out.unheld.push(province) }
     }
 }
 

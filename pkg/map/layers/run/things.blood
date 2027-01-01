@@ -96,8 +96,8 @@ pub fn LayerCheck.of(word: str) -> LayerCheck { if word == "count" { .Counted } 
 
 /// What the layers of an hour showed, by their number, each thing by its mark, rising.
 pub struct ThingsBefore { priv marks: Vec<Vec<u64>> = [] }
-/// `NAME#ALL/SEEN/SAME@MICROSECONDS` for each layer that is listed above: how many things it shows, how many of them lie on the ground, how many were there alike in the hour that this asked about before, and how long it took when it was built last.
-pub fn Layers.things_told(layers: Layers, basis: map.world.Basis, ground: Ground, mut before: ThingsBefore) -> str {
+/// `NAME#ALL/SEEN/SAME@MICROSECONDS` for each layer that is listed above: how many things it shows, how many of them lie on the ground, how many were there alike in the hour that this asked about before, and how long it took to build, 0 where it stood since this asked before.
+pub fn Layers.things_told(mut layers: Layers, basis: map.world.Basis, ground: Ground, mut before: ThingsBefore) -> str {
     while before.marks.len() < LAYER_COUNT { before.marks.push([]) }
     let all: Vec<str> = []
     for wave in layers.waves { for slot in wave {
@@ -114,8 +114,9 @@ pub fn Layers.things_told(layers: Layers, basis: map.world.Basis, ground: Ground
                 at += 1
             }
         }
-        all.push("${slot.layer.name()}#${things.len()}/$seen/$same@${slot.took / 1000}")
+        all.push("${slot.layer.name()}#${things.len()}/$seen/$same@${if layers.built >> slot.layer.index() & 1 != 0 { slot.took / 1000 } else { 0 }}")
         before.marks[slot.layer.index()] = marks
     } }
+    layers.built = 0
     std.text.join(all, " ")
 }

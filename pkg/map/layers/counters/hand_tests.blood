@@ -5,18 +5,21 @@ struct HandTable { table: record.tables.Table, keys: Vec<record.file.Key>, colum
 /// A cell without a number or a value is one that nobody recorded.
 struct HandColumn { column: record.file.Column, numbers: Vec<Option<i64>>, values: Vec<Option<Vec<u8>>>, holds_bytes: bool }
 
-/// A cell that gets another number in an hour, or a row that goes then, which gets none.
-@derive(Copy)
-struct HandMove { column: record.file.Column, row: u64, hour: i32, number: Option<i64> }
+/// A cell that gets another number or value in an hour, or a row that goes then, which gets none.
+struct HandMove { column: record.file.Column, row: u64, hour: i32, number: Option<i64>, value: Option<Vec<u8>> }
 
 struct HandHour { tables: Vec<HandTable>, moves: Vec<HandMove>, history: map.hour.History, shown: map.hour.HourColumns }
 
 fn HandHour.new() -> HandHour { HandHour { tables: [], moves: [], history: map.hour.History.nothing(), shown: map.hour.HourColumns.nothing() } }
 
 /// From this hour on the cell has another number. The moves are told column by column, row by row and hour by hour.
-fn HandHour.moves_to(mut hand: HandHour, table: record.tables.Table, field: str, row: u64, hour: i32, number: i64) { hand.moves.push(HandMove { column: map.hour.column(table, field), row, hour, number: .Some(number) }) }
+fn HandHour.moves_to(mut hand: HandHour, table: record.tables.Table, field: str, row: u64, hour: i32, number: i64) { hand.moves.push(HandMove { column: map.hour.column(table, field), row, hour, number: .Some(number), value: .None }) }
+/// The same of a column of bytes.
+fn HandHour.becomes(mut hand: HandHour, table: record.tables.Table, field: str, row: u64, hour: i32, move value: Vec<u8>) { hand.moves.push(HandMove { column: map.hour.column(table, field), row, hour, number: .None, value: .Some(value) }) }
+/// The row is there from this hour on.
+fn HandHour.comes(mut hand: HandHour, table: record.tables.Table, row: u64, hour: i32) { hand.moves.push(HandMove { column: record.file.Column { table: .Recorded(table.id()), field: .Alive }, row, hour, number: .Some(1), value: .None }) }
 /// From this hour on the row is not there.
-fn HandHour.leaves(mut hand: HandHour, table: record.tables.Table, row: u64, hour: i32) { hand.moves.push(HandMove { column: record.file.Column { table: .Recorded(table.id()), field: .Alive }, row, hour, number: .None }) }
+fn HandHour.leaves(mut hand: HandHour, table: record.tables.Table, row: u64, hour: i32) { hand.moves.push(HandMove { column: record.file.Column { table: .Recorded(table.id()), field: .Alive }, row, hour, number: .None, value: .None }) }
 
 /// Shows another hour of the run, as the map goes from one to the next.
 fn HandHour.go(mut hand: HandHour, hour: i32) needs { record.file.Reading } {
@@ -126,7 +129,7 @@ priv fn HandHour.told(hand: HandHour, cells: record.file.Plane, column: record.f
     trace.opened(cells, 100)
     for one in hand.moves {
         if one.column != column { continue }
-        if one.number is .Some(number) { trace.number(one.row, one.hour, number) } else { trace.emptied(one.row, one.hour, .Absent, 0) }
+        if one.number is .Some(number) { trace.number(one.row, one.hour, number) } else if one.value is .Some(value) { trace.bytes(one.row, one.hour, value) } else { trace.emptied(one.row, one.hour, .Absent, 0) }
     }
     let origin = record.held.Origin { first: 100, last: 200, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }
     let press = record.held.Press.new()

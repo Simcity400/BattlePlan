@@ -345,3 +345,26 @@ test "a kept province neighbour table and shapes round-trip identically" {
         assert back == near
     }
 }
+
+test "labels go by changed holders only while states and the looks of countries are whole, for a gap says in the names why it is there" {
+    for cut in 0..3u64 {
+        let hand = map.layers.counters.HandHour.new()
+        hand.three_countries()
+        hand.table(.Provinces, [10, 11])
+        for field in ["state", "victory_points", "controller"] { hand.all(.Provinces, field, 1) }
+        hand.table(.States, [1])
+        for field in ["owner", "controller"] { hand.all(.States, field, 7) }
+        hand.table(.Politics, [7])
+        hand.all(.Politics, "capital", 1)
+        hand.table(.CountryAppearance, [7])
+        hand.all(.CountryAppearance, "original_tag_reference", 0)
+        hand.unread(.CountryAppearance, "original_tag", true)
+        hand.table(.ProvinceNames, [])
+        hand.bytes(.ProvinceNames, "name", [])
+        for table in mut hand.tables { if cut == 1 && table.table == .States || cut == 2 && table.table == .CountryAppearance { table.missing = 1 } }
+        provide { std.sys.MemFs, codec.zstd.Library } { hand.done()? }
+        let hour = hand.look()
+        let (provinces, countries, states) = (hour.whole(.Provinces)?, hour.whole(.Countries)?, rows_of(hour, .States)?)
+        assert tables_of(hour, provinces, countries, states)?.is_some() == (cut == 0)
+    }
+}

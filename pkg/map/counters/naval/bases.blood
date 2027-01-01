@@ -99,6 +99,7 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
         out.world_of = .Some(given.world.version())
         out.buildings.states.clear()
         out.buildings.now = 0
+        out.buildings.asked_at = .None
         out.buildings.words_of = .None
         out.places.made_of = .None
     }
@@ -433,6 +434,10 @@ struct BuildingRoom {
     priv may_be: Vec<bool> = []
     priv word_rows: Vec<u32> = []
     priv has_word_rows: bool = false
+    /// The hour that `now` was asked for, where the changes since can be told row by row, and how far those were gone through.
+    priv asked_at: Option<map.hour.RowsHour> = .None
+    priv words_read: map.hour.RowsRead = map.hour.RowsRead.nothing()
+    priv changed: Vec<u32> = []
 }
 fn BuildingRoom.nothing() -> BuildingRoom { BuildingRoom { rows: [], bytes: [], states: [], now: 0, turn: 0, sites: [], sites_of: .None, sites_for: [], asked: [], marked: [], marked_of: .None } }
 
@@ -441,6 +446,8 @@ struct TokenState {
     /// None where nobody can say when the words changed. Then the tokens hold for one hour alone.
     of: Option<(u64, map.hour.LastChange)>
     tokens: PlaceTokens
+    /// The rows of the words that they are, where the history numbers those.
+    rows: Vec<u32>
     /// The turn in which it was asked for last.
     used: u64
 }
@@ -466,13 +473,40 @@ fn spelling_in(bytes: [u8]) -> Option<str> {
     if read is .Ok(text) { .Some(text.clone()) } else { .None }
 }
 
-/// Finds the tokens of the hour. Answers whether they are of another state than those before. The game has tens of thousands of words, and every few hours one more: where the history holds them all
+/// Whether no word that is another one than when `now` was asked for is a building's, or was.
+priv fn BuildingRoom.keeps_tokens(mut room: BuildingRoom, words: map.hour.TableAt, places: BuildingPlaces) -> bool fails { map.hour.Withheld } {
+    let .Some(since) = room.asked_at else { return false }
+    if room.now >= room.states.len() || room.states[room.now].of is .None { return false }
+    room.changed.clear()
+    if !words.rows_changed([WORDS.column], since, MOST_NEW_WORDS, mut room.words_read, mut room.changed)? { return false }
+    let literals = words.bytes(WORDS)?
+    for at in 0..room.changed.len() {
+        let row = room.changed[at]
+        if room.states[room.now].rows.contains(row) { return false }
+        if !words.holds(row.to_u64()) { continue }
+        let .Some(bytes) = literals.value(row.to_u64(), mut room.bytes) else { continue }
+        if places.may_be(bytes) && places.keys.has(bytes) { return false }
+    }
+    true
+}
+/// With more of them all words are looked through.
+priv const MOST_NEW_WORDS: u64 = 1_000
+
+/// Finds the tokens of the hour. Answers whether they are of another state than those before. The game has tens of thousands of words, and every few hours one more, which is hardly ever a building's: then the tokens stay. Else, where the history holds the words, all
 /// are looked through once for an era, and in its hours only those that may be a building's.
 fn BuildingRoom.read_tokens(mut room: BuildingRoom, hour: map.hour.Hour, places: BuildingPlaces) -> bool fails { map.hour.Withheld } {
     let table = recorded(hour, .LexicalTokens)?
     let made: Option<(u64, map.hour.LastChange)> = .None
     if table is .Some(words) && words.last_change([WORDS.column])? is .Some(change) { made = .Some((hour.recording(), change)) }
     room.turn += 1
+    let here: Option<map.hour.RowsHour> = if made is .Some(_) { hour.rows_hour() } else { .None }
+    let keeps = if table is .Some(words) { room.keeps_tokens(words, places)? } else { false }
+    room.asked_at = here
+    if keeps && here is .Some(_) {
+        room.states[room.now].of = made
+        room.states[room.now].used = room.turn
+        return false
+    }
     if made is .Some(_) {
         let known = room.states.find_index({ own => own.of == made })
         if known is .Some(at) {
@@ -482,7 +516,7 @@ fn BuildingRoom.read_tokens(mut room: BuildingRoom, hour: map.hour.Hour, places:
             return is_other
         }
     }
-    let spelled: Vec<(u32, str)> = []
+    let (spelled, named): (Vec<(u32, str)>, Vec<u32>) = ([], [])
     if table is .Some(words) {
         let literals = words.bytes(WORDS)?
         let coded = literals.coded()
@@ -508,11 +542,12 @@ fn BuildingRoom.read_tokens(mut room: BuildingRoom, hour: map.hour.Hour, places:
             if !places.may_be(bytes) || !places.keys.has(bytes) || !words.holds(row.to_u64()) { continue }
             let token = words.key(row.to_u64()).low.to_u32()
             if token == 0 { continue }
+            named.push(row)
             if spelling_in(bytes) is .Some(text) { spelled.push((token, text)) }
         }
         spelled.sort_by { a, b => a.0.cmp(b.0) }
     }
-    let state = TokenState { of: made, tokens: PlaceTokens.find(places, spelled), used: room.turn }
+    let state = TokenState { of: made, tokens: PlaceTokens.find(places, spelled), rows: named, used: room.turn }
     let place = room.free_place()
     if place == room.states.len() { room.states.push(state) } else { room.states[place] = state }
     room.now = place

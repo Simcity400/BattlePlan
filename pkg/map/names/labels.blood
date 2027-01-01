@@ -27,6 +27,11 @@ pub struct Labels {
     priv recording: u64
     priv world: u64
     priv is_whole: bool
+    /// The hour that it is of and what else it was made of, where the provinces that somebody else holds since can be told one by one.
+    priv made_at: Option<map.hour.RowsHour> = .None
+    priv tables: Vec<Option<map.hour.LastChange>> = []
+    priv enemies: Vec<u32> = []
+    priv read: map.hour.RowsRead = map.hour.RowsRead.nothing()
     priv room: LabelsRoom
 }
 
@@ -107,7 +112,7 @@ pub fn Labels.nothing() -> Labels {
     Labels { ours: 0, tag: "", places: [], version: first_version(), names: [], withheld: [], unreadable: [], made_of: [], name_of: [], tags: [], refusals: Map.new(), of_slots: [], overrides: [], overridden: 0, recording: 0, world: 0, is_whole: false, room }
 }
 
-/// It goes over the provinces once for those with points, and over the states for the capitals.
+/// It goes over the provinces once for those with points, and over the states for the capitals. Where only provinces have other holders than in the hour before, it goes over those alone.
 pub fn Labels.build(mut out: Labels, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let hour = given.hour
     let viewer = given.viewer()?
@@ -119,8 +124,15 @@ pub fn Labels.build(mut out: Labels, given: map.layers.run.LayerGiven) needs { m
     let provinces = core_table(hour, .Provinces)?
     let countries = core_table(hour, .Countries)?
     let states = rows_of(hour, .States)?
-    out.read_overrides(hour)?
     out.read_enemies(hour, viewer)?
+    let tables = tables_of(hour, provinces, countries, states)?
+    let are_as_before = if tables is .Some(own) { own == out.tables } else { false }
+    if !changed && are_as_before && out.enemies == out.room.enemies && out.follow_holders(hour, provinces, viewer)? {
+        out.is_whole = true
+        return
+    }
+    out.made_at = .None
+    out.read_overrides(hour)?
     out.read_states(hour, states, countries, viewer)?
     out.read_places(provinces, viewer)?
     out.room.withheld.clear()
@@ -137,6 +149,55 @@ pub fn Labels.build(mut out: Labels, given: map.layers.run.LayerGiven) needs { m
     out.recording = hour.recording()
     out.world = given.world.version()
     out.is_whole = true
+    out.enemies.clear()
+    out.enemies.append_copy(out.room.enemies)
+    out.made_at = if tables is .Some(_) { hour.rows_hour() } else { .None }
+    out.tables = (move tables) ?? []
+}
+
+/// When each table that labels are made of changed last, but for who holds a province. None where nobody can say it, and within it for a table without rows to believe. None too while states or the looks of countries have a gap: a name that is missing for it says why,
+/// and that may be another reason in the next hour.
+fn tables_of(hour: map.hour.Hour, provinces: map.hour.TableAt, countries: map.hour.TableAt, states: Option<map.hour.TableAt>) -> Option<Vec<Option<map.hour.LastChange>>> fails { map.hour.Withheld } {
+    if hour.seen(.States)? != .Complete || hour.seen(.CountryAppearance)? != .Complete { return .None }
+    let out: Vec<Option<map.hour.LastChange>> = [
+        provinces.last_change([STATE_OF.column, POINTS.column])?, countries.last_change([COUNTRY_SLOT.column, COUNTRY_TAG.column])?, hour.whole(.CountryLinks)?.last_change([LINK_SLOT.column])?
+    ]
+    if out.any({ one => one is .None }) { return .None }
+    let (politics, appearance, names) = (rows_of(hour, .Politics)?, rows_of(hour, .CountryAppearance)?, rows_of(hour, .ProvinceNames)?)
+    if inside(states) is .Some(own) { out.push(own.last_change([STATE_OWNER.column, STATE_CONTROLLER.column])?) } else { out.push(.None) }
+    if inside(politics) is .Some(own) { out.push(own.last_change([CAPITAL.column])?) } else { out.push(.None) }
+    if inside(appearance) is .Some(own) { out.push(own.last_change([ORIGINAL_TAG.column, ORIGINAL_REFERENCE.column])?) } else { out.push(.None) }
+    if inside(names) is .Some(own) { out.push(own.last_change([PROVINCE_NAME.column])?) } else { out.push(.None) }
+    .Some(out)
+}
+
+/// Gives the labels of the provinces that somebody else holds since the last look their side. False when nobody can tell which those are.
+priv fn Labels.follow_holders(mut out: Labels, hour: map.hour.Hour, provinces: map.hour.TableAt, viewer: map.reads.Viewer) -> bool fails { map.hour.Withheld } {
+    let (.Some(since), .Some(now)) = (out.made_at, hour.rows_hour()) else { return false }
+    out.room.rows.clear()
+    if !provinces.rows_changed([CONTROLLER.column], since, provinces.count, mut out.read, mut out.room.rows)? { return false }
+    let controllers = provinces.numbers(CONTROLLER)?
+    let is_other = false
+    for at in 0..out.room.rows.len() {
+        let row = out.room.rows[at].to_u64()
+        let province = provinces.key(row).low.to_u32()
+        let place = std.slice.partition_point(out.places, { place => place.province < province })
+        if place == out.places.len() || out.places[place].province != province { continue }
+        let side = out.side_of(viewer, controllers.value(row))
+        if side != out.places[place].side {
+            out.places[place].side = side
+            is_other = true
+        }
+    }
+    out.made_at = .Some(now)
+    if is_other { out.version += 1 }
+    true
+}
+
+/// How whoever holds a province stands to the country that looks.
+priv fn Labels.side_of(out: Labels, viewer: map.reads.Viewer, controller: Option<i64>) -> map.base.sight.Allegiance {
+    let .Some(slot) = viewer.slot((controller ?? 0).to_u32()) else { return .Other }
+    if slot == viewer.ours { .Ours } else if out.room.enemies.contains(slot) { .Enemy } else { .Other }
 }
 
 priv fn Labels.forget(mut out: Labels) {
@@ -343,8 +404,7 @@ priv fn Labels.read_places(mut out: Labels, provinces: map.hour.TableAt, viewer:
             let star = out.room.star_of[state].to_u64() - 1
             if points[at] > out.room.stars[star].points { out.room.stars[star] = Star { state: state.to_u32(), points: points[at], province, is_tied: false } } else if points[at] == out.room.stars[star].points { out.room.stars[star].is_tied = true }
         }
-        let holder = viewer.slot((controllers.value(row) ?? 0).to_u32())
-        let side: map.base.sight.Allegiance = if holder is .Some(slot) { if slot == viewer.ours { .Ours } else if out.room.enemies.contains(slot) { .Enemy } else { .Other } } else { .Other }
+        let side = out.side_of(viewer, controllers.value(row))
         if province < last { is_rising = false }
         last = province
         // The state stands here until the name is known.
@@ -411,6 +471,15 @@ priv fn Labels.name_for(out: Labels, texts: content.texts.localisation.Localisat
     }
 }
 
+/// Whether both show the same. Each has its names in an order of its own.
+pub fn Labels.shows_like(labels: Labels, other: Labels) -> bool {
+    if labels.ours != other.ours || labels.tag != other.tag || labels.places.len() != other.places.len() || labels.withheld != other.withheld || labels.unreadable != other.unreadable { return false }
+    for at in 0..labels.places.len() {
+        let (one, two) = (labels.places[at], other.places[at])
+        if one.province != two.province || one.victory_points != two.victory_points || one.capital != two.capital || one.side != two.side || labels.name(one) != other.name(two) { return false }
+    }
+    true
+}
 /// What a label is called.
 ///
 ///     for place in labels.places { if place.victory_points >= 1 && labels.name(place) is .Text(text) { index.add(text, place.province) } }
