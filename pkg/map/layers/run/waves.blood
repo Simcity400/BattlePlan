@@ -908,6 +908,8 @@ pub fn Layers.against_nothing(layers: Layers, scene: Scene, borders: u64, mut ed
     let wanted: Vec<(Edge, Vec<u64>)> = []
     let hour = (scene.hour.hour() ?? 0).unsigned_abs().to_u64()
     for layer in CHECKED_IN_VIEW {
+        // Ships lie beside their force, which is asked for by its province. The room around the picture is for that, and a border through one of them has none.
+        if layer == .Ships { continue }
         let .Some(own) = fresh.slot(layer) else { continue }
         let things = own.out.things(layer, scene.world.basis(), scene.ground) ?? []
         if things.is_empty() { continue }
@@ -926,7 +928,7 @@ pub fn Layers.against_nothing(layers: Layers, scene: Scene, borders: u64, mut ed
     out
 }
 /// The same of a picture with this scene, once for each hour and ground in view. One in which a layer still waits or shows the picture before is left out: the next ones have it.
-pub fn Layers.check_picture(layers: Layers, scene: Scene, mut check: PictureCheck) needs { Building } {
+pub fn Layers.check_picture(layers: Layers, scene: Scene, mut check: CheckNotes) needs { Building } {
     let hour = scene.hour.hour() ?? 0
     if scene.world.held is .None || check.of == .Some((hour, scene.ground)) || layers.waits() || layers.renews() || layers.is_late() { return }
     check.of = .Some((hour, scene.ground))

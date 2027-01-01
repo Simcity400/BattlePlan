@@ -397,7 +397,7 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn
 /// From now on the marks say of each hour that is made ahead what this asks (`map.layers.run.LayerCheck`), and with it of the pictures until then.
 pub fn View.check_layers(mut view_: View, check: map.layers.run.LayerCheck) {
     view_.next.check = check
-    view_.slot.picture_check = if check == .Twice { .Some(map.layers.run.PictureCheck {}) } else { .None }
+    view_.slot.picture_check = if check == .Twice { .Some(map.layers.run.CheckNotes {}) } else { .None }
 }
 
 /// The picture has gone to its hour. `hand`: the one that was asked for.

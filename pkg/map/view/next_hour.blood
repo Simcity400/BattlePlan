@@ -108,10 +108,10 @@ pub struct NextHour {
     /// What is told of its hour in the marks, and that: of the hour that it made last.
     check: map.layers.run.LayerCheck = .Nothing
     checked: str = ""
-    pictures: Option<map.layers.run.PictureCheck> = .None
+    pictures: Option<map.layers.run.CheckNotes> = .None
     /// The ground that the picture itself showed when this was asked for, without the room around it, and what the hour before had on it.
     seen_ground: map.layers.run.Ground = map.layers.run.Ground { west: 0.0f32, east: 0.0f32, south: 0.0f32, north: 0.0f32 }
-    things: map.layers.run.ThingsBefore = map.layers.run.ThingsBefore {}
+    things: map.layers.run.CheckNotes = map.layers.run.CheckNotes {}
     /// One whose room no longer fits. It holds an hour with all of its layers, so whoever works drops it.
     gone: Vec<NextHour> = []
 }

@@ -108,13 +108,11 @@ pub enum LayerCheck { Nothing, Twice, Counted }
 /// By the word that somebody has set.
 pub fn LayerCheck.of(word: str) -> LayerCheck { if word == "count" { .Counted } else { .Twice } }
 
-/// What the pictures themselves have shown, of those in which nothing was still to come: how many, how many others, and of each that showed something else its hour and the layers.
-pub struct PictureCheck { pub alike: u64 = 0, pub others: Vec<(i32, str)> = [], of: Option<(i32, Ground)> = .None }
-
-/// What the layers of an hour showed, by their number, each thing by its mark, rising.
-pub struct ThingsBefore { priv marks: Vec<Vec<u64>> = [] }
+/// What a check remembers. `marks`: what the layers of the hour before showed, by their number, each thing by its mark, rising. Of the pictures themselves, those in which nothing was still to come: how many were as they have to be, and of each other one its hour and the
+/// layers; `of` is the last one that was looked at.
+pub struct CheckNotes { priv marks: Vec<Vec<u64>> = [], pub alike: u64 = 0, pub others: Vec<(i32, str)> = [], of: Option<(i32, Ground)> = .None }
 /// `NAME#ALL/SEEN/SAME@MICROSECONDS` for each layer that is listed above: how many things it shows, how many of them lie on the ground, how many were there alike in the hour that this asked about before, and how long it took to build, 0 where it stood since this asked before.
-pub fn Layers.things_told(mut layers: Layers, basis: map.world.Basis, ground: Ground, mut before: ThingsBefore) -> str {
+pub fn Layers.things_told(mut layers: Layers, basis: map.world.Basis, ground: Ground, mut before: CheckNotes) -> str {
     while before.marks.len() < LAYER_COUNT { before.marks.push([]) }
     let all: Vec<str> = []
     for wave in layers.waves { for slot in wave {

@@ -202,35 +202,24 @@ fn rosters_since(hour: map.hour.Hour, words: WordMemory) -> Since {
 fn Since.counts_like(before: Since, now: Since) -> bool { before.is_known && now.is_known && before.recording == now.recording && before.words == now.words && before.changes[3] == now.changes[3] && before.changes[4] == now.changes[4] }
 
 /// The countries whose lists have another design since an hour, and the designs of which something is another, rising.
-struct RosterChanges {
-    at: Option<map.hour.RowsHour> = .None
-    priv slots: Vec<u32> = []
-    priv designs: Vec<u64> = []
-    priv rows: Vec<u32> = []
-    priv reads: [map.hour.RowsRead; 3] = [map.hour.RowsRead.nothing(), map.hour.RowsRead.nothing(), map.hour.RowsRead.nothing()]
-}
-fn RosterChanges.new() -> RosterChanges { RosterChanges {} }
-/// Reads them since `at`. False when nobody can tell them.
-fn RosterChanges.read(mut changes: RosterChanges, tables: ChoiceTables) -> bool { (try changes.read_rows(tables)).ok() ?? false }
-priv fn RosterChanges.read_rows(mut changes: RosterChanges, tables: ChoiceTables) -> bool fails { map.hour.Withheld } {
-    let .Some(since) = changes.at else { return false }
+struct RosterChanges { slots: Vec<u32>, designs: Vec<u64> }
+/// None when nobody can tell them.
+fn RosterChanges.since(tables: ChoiceTables, at: map.hour.RowsHour, mut reads: [map.hour.RowsRead; 3]) -> Option<RosterChanges> fails { map.hour.Withheld } {
     let (available, definitions, upgrades) = (tables.hour.whole(.AvailableEquipmentVariants)?, tables.hour.whole(.VariantDefinitions)?, tables.hour.whole(.VariantUpgrades)?)
-    changes.slots.clear()
-    changes.designs.clear()
-    changes.rows.clear()
-    if !available.rows_changed([HAS_DESIGN.column], since, MOST_CHANGES, mut changes.reads[0], mut changes.rows)? { return false }
-    for row in changes.rows {
+    let (out, rows): (RosterChanges, Vec<u32>) = (RosterChanges { slots: [], designs: [] }, [])
+    if !available.rows_changed([HAS_DESIGN.column], at, MOST_CHANGES, mut reads[0], mut rows)? { return .None }
+    for row in rows {
         let key = available.key(row.to_u64())
-        if tables.viewer.slot((key.high << 30 | key.low >> 34).to_u32()) is .Some(slot) { changes.slots.push(slot) }
+        if tables.viewer.slot((key.high << 30 | key.low >> 34).to_u32()) is .Some(slot) { out.slots.push(slot) }
     }
-    changes.rows.clear()
-    if !definitions.rows_changed([ARM_TOKEN.column, CREATOR.column], since, MOST_CHANGES, mut changes.reads[1], mut changes.rows)? { return false }
-    for row in changes.rows { changes.designs.push(definitions.key(row.to_u64()).low) }
-    changes.rows.clear()
-    if !upgrades.rows_changed([UPGRADE_LEVEL.column], since, MOST_CHANGES, mut changes.reads[2], mut changes.rows)? { return false }
-    for row in changes.rows { changes.designs.push(map.reads.upper_unit(upgrades.key(row.to_u64()))) }
-    changes.designs.sort()
-    true
+    rows.clear()
+    if !definitions.rows_changed([ARM_TOKEN.column, CREATOR.column], at, MOST_CHANGES, mut reads[1], mut rows)? { return .None }
+    for row in rows { out.designs.push(definitions.key(row.to_u64()).low) }
+    rows.clear()
+    if !upgrades.rows_changed([UPGRADE_LEVEL.column], at, MOST_CHANGES, mut reads[2], mut rows)? { return .None }
+    for row in rows { out.designs.push(map.reads.upper_unit(upgrades.key(row.to_u64()))) }
+    out.designs.sort()
+    .Some(out)
 }
 /// With more of them all lists are read anew.
 priv const MOST_CHANGES: u64 = 2_000

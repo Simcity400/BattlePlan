@@ -62,7 +62,7 @@ pub struct HourSlot {
     /// Whether the hour that was worked out ahead in it was read from the file (`fill_ahead`).
     was_read: bool = false
     /// Where somebody checks what the pictures show (`View.check_layers`).
-    picture_check: Option<map.layers.run.PictureCheck> = .None
+    picture_check: Option<map.layers.run.CheckNotes> = .None
     /// The ground that its layers are made for (`ground_ahead.blood`).
     ground: Option<map.layers.run.Ground> = .None
     /// Whether layers that the camera newly comes near are left to whoever works beside the pictures (`HourSlot.turn_on`).
