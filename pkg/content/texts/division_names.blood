@@ -12,7 +12,7 @@ pub struct Database {
     /// Groups that the campaign may have had otherwise than the files of today.
     priv doubts: content.layers.reach.Catalogue
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 priv struct Group {
     table: Table
     ordered: std.BTreeMap<i32, Vec<u8>>
@@ -43,7 +43,7 @@ pub enum Unresolved {
     NotTheCampaigns(str)
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Table {
     Army
     Ship
@@ -325,7 +325,17 @@ priv fn file_of(layers: content.layers.Layers, file: [u8], names: content.script
     let bytes = layers.read(file)?
     FileRead.of(layers.words(), bytes, names)
 }
+/// What the files say by themselves, whatever the recording's campaign had.
+@derive(content.kept.Keep)
+priv struct Lists { groups: std.BTreeMap<Vec<u8>, Group>, refused: Vec<Vec<u8>>, railway_only: std.BTreeMap<Vec<u8>, Vec<u8>>, warnings: Vec<content.parser.Diagnostic> }
+/// Six parts of the app name units by them, each for itself. The 191 files are read and taken apart by the first one that ever asks, and what came of it is kept with the other pieces of the installation until one of them changes.
 pub fn read_directories(layers: content.layers.Layers, directories: [str], names: content.script.key_names.KeyNames) -> (Database, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
+    let Lists { groups, refused, railway_only, warnings } = layers.kept_after("name-lists", "1 ${std.text.join(directories.to_vec(), " ")}", [content.names.key_name_products.KEY_NAMES], { stack => try read_lists(stack, directories, names) })?
+    let out = Database { groups, refused: std.BTreeSet.new(), railway_only, doubts: layers.name_doubts().catalogue(directories) }
+    for name in refused { let _ = out.refused.insert(name.clone()) }
+    (out, warnings)
+}
+priv fn read_lists(layers: content.layers.Layers, directories: [str], names: content.script.key_names.KeyNames) -> Lists needs { content.Reading } fails { content.Failure } {
     let files: Vec<Vec<u8>> = []
     for directory in directories { for file in content.layers.script_files(layers, directory, ".txt")? { files.push(file.clone()) } }
     let database = Database.new()
@@ -339,7 +349,7 @@ pub fn read_directories(layers: content.layers.Layers, directories: [str], names
         for own in notes { note(mut warnings, own.kind, "Name groups in $path: ${own.text}.") }
         if refusal is .Some(why) { note(mut warnings, .Unsettled, "Name groups refused in $path: $why") }
     }
-    database.doubts = layers.name_doubts().catalogue(directories)
     database.railway_only.for_each { _, key => note(mut warnings, .Refused, Unresolved.RailwayGunNamesUnavailable(key.clone()).why()) }
-    (database, warnings)
+    let Database { groups, refused, railway_only, .. } = move database
+    Lists { groups, refused: refused.to_vec_cloned(), railway_only, warnings }
 }
