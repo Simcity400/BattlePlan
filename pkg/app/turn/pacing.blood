@@ -98,7 +98,7 @@ fn App.rest(mut a: App, inbox: Inbox, next: Option<f64>) needs { std.sys.Clock }
     a.clock.pace.due = 0
     if a.is_answering() && next is .Some(own) && own > 0.0 && a.holds_picture() != 0 { return a.wait_for_row(inbox, next, true) }
     if !is_held_back(a.is_paced(), a.moves(), a.is_answering(), next) {
-        let _ = inbox.wait(next)
+        let _ = inbox.wait(a.rest_while_waiting(next))
         return
     }
     // Only a picture for what fades is held back; a turn that will draw nothing is not.
@@ -108,6 +108,17 @@ fn App.rest(mut a: App, inbox: Inbox, next: Option<f64>) needs { std.sys.Clock }
         let is_awaited = inbox.wait_out(left)
         a.clock.pace.begin(is_awaited, now + left)
     }
+}
+/// The same as `next`, but for a picture that the screen doesn't hold back, with vertical sync off or without a window: while something is missing and nothing has come for it, the next one waits for the end of its beat. Else the
+/// wheel of a waiting map is drawn some thousand times a second, by the thread that goes before all others, and on few cores that takes the processor from whoever works for what is missing. Whatever comes ends the sleep.
+fn App.rest_while_waiting(a: App, next: Option<f64>) -> Option<f64> {
+    let is_measured = !a.own.screen.is_empty() && a.own.screen[0].is_unpaced
+    if a.is_paced() || is_measured || a.clock.is_due || !a.lacks_something() && !a.waits_for_map() { return next }
+    rest_of_beat(next, std.perf.now_ns().saturating_sub(a.clock.begun), a.shell.rate())
+}
+/// `passed`: since the turn began, in nanoseconds. What is due later than at once keeps its time.
+fn rest_of_beat(next: Option<f64>, passed: u64, rate: Option<f64>) -> Option<f64> {
+    if next is .Some(own) && own <= 0.0 { .Some((1.0 / (rate ?? app.base.UNKNOWN_RATE) - passed.to_f64() / SECOND).max(0.0)) } else { next }
 }
 /// Sleeps while the last picture waits for its beat, at most so many seconds. What somebody has made ends it, for it may bring work for others; the pointer alone doesn't: it brings nothing that the picture of this beat won't show.
 fn App.wait_for_row(a: App, inbox: Inbox, most: Option<f64>, heeds_bell: bool) needs { std.sys.Clock } {
