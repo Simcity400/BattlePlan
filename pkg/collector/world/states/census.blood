@@ -19,6 +19,9 @@ struct Census {
     went: engine.memory.Outcome
     /// The states whose marks may be other ones. `.None`: all.
     marked: Option<Vec<u64>>
+    /// On a carried list, which rows need another note besides counting their people. Empty asks for all notes.
+    recheck: Vec<bool>
+    was_told: bool
     /// Goes up whenever a row may be another one.
     number: u64
     priv game: u64
@@ -40,7 +43,7 @@ struct Census {
 priv struct Roots { plans: Option<engine.world.StateBuildingPlans>, header: Option<[u8; 16]>, globals: Option<engine.world.StateGlobals>, slots: Vec<u64> }
 fn Census.new() -> Census {
     Census {
-        sources: [], rows: [], names: [], fractions: [], listed: .Unavailable(NOT_YET), went: .Unavailable(NOT_YET), marked: .None, number: 0, game: 0, look: 0
+        sources: [], rows: [], names: [], fractions: [], listed: .Unavailable(NOT_YET), went: .Unavailable(NOT_YET), marked: .None, recheck: [], was_told: false, number: 0, game: 0, look: 0
         picture: collector.raw.Picture.new("States"), roots: .None, counted: [], places: Map.new(), categories: [], tokens: Map.new(), infrastructure: [], cache: engine.world.StateInfrastructureMapCache.new(), panel: Panel.new()
     }
 }
@@ -123,7 +126,9 @@ fn Census.read(mut census: Census, at: collector.projection.At, maps: collector.
     let touched: Vec<u64> = []
     census.counted.clear()
     census.marked = .Some([])
-    let stands = census.look_at_roots(at.game) && !at.is_forced && census.game == at.game && census.went is .Rows(_)
+    census.recheck.clear()
+    let stands = census.look_at_roots(at.game) && !at.is_forced && census.was_told && census.game == at.game && census.went is .Rows(_)
+    census.was_told = false
     // When nobody can say who was touched, everybody was: what the pictures don't have is read of every state.
     if stands && !collector.observe.changes.territory.STATES.touched(census.look, mut touched) { touched = [source.id.to_u64() for source in census.sources] }
     let is_carried = stands && (try census.carry(at.game, maps, touched)).is_ok()
@@ -136,7 +141,10 @@ fn Census.read(mut census: Census, at: collector.projection.At, maps: collector.
         census.keep_pieces(at.game)
     }
     if census.went is .Rows(_) && census.roots is .Some(roots) {
-        if census.panel.read(at.game, roots.plans, census.sources) { census.number += 1 }
+        if census.panel.read(at.game, roots.plans, census.sources) {
+            census.recheck.clear()
+            census.number += 1
+        }
     } else { census.panel.rows.clear() }
     census.game = at.game
     census.look = at.look
@@ -286,8 +294,17 @@ priv fn Census.carry(mut census: Census, game: u64, maps: collector.core.Scripte
         } else { next = (try census.cache.fresh(pointer)).ok() }
         census.infrastructure[place] = next
         census.take_infrastructure(place)
-        if census.rows[place].infrastructure != before { is_other = true }
+        if census.rows[place].infrastructure != before {
+            was_read[place] = true
+            is_other = true
+        }
         census.keep_queue(place)
+    }
+    // A shared token may have changed every category. Otherwise only a walked state,
+    // a hook or a change of infrastructure can have changed more than the three counts.
+    if !has_tokens {
+        for place in marked { was_read[place] = true }
+        census.recheck = move was_read
     }
     census.marked = .Some(move marked)
     if is_other { census.number += 1 }
@@ -347,14 +364,20 @@ priv fn Census.place_of(census: Census, id: u64) -> Option<u64> {
     if low < census.sources.len() && census.sources[low].id.to_u64() == id { .Some(low) } else { .None }
 }
 /// Once the gate is open: the people of the states whose bytes were copied.
-fn Census.count_people(mut census: Census) fails { engine.memory.Refused } {
+fn Census.count_people(mut census: Census) -> Vec<bool> fails { engine.memory.Refused } {
+    let only_people = Vec.filled(census.recheck.len(), false)
     let counted = std.mem.take(mut census.counted)
     for place in counted {
+        if !census.recheck.is_empty() {
+            only_people[place] = !census.recheck[place]
+            census.recheck[place] = true
+        }
         let bytes = census.picture.bytes(census.sources[place].pointer | STATE)?
         census.rows[place].manpower_available = std.bytes.load_i32_le(bytes, PEOPLE_AT)
         census.rows[place].manpower_locked = std.bytes.load_i32_le(bytes, PEOPLE_AT + 4)
         census.rows[place].population = std.bytes.load_i32_le(bytes, PEOPLE_AT + 8)
     }
+    only_people
 }
 
 priv fn Census.read_all(mut census: Census, game: u64, maps: collector.core.ScriptedMaps) needs { engine.memory.Game } {
