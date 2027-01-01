@@ -263,6 +263,13 @@ pub fn ConversionTotals.handed_on(before: ConversionTotals, tables: facts.kit.Ta
     let made = before.runs_at(tables, found, over.at.hour, mut texts)
     ConversionTotals { made, texts }
 }
+/// The same for the first run of a recording that goes on from this one, and how many have no place there. Lines and designs keep their numbers, for these stand in the save.
+pub fn ConversionTotals.over_save(before: ConversionTotals, numbers: facts.kit.Numbers) -> (ConversionTotals, u64) {
+    let left: u64 = 0
+    let made: Vec<Conversion> = []
+    for run in before.made { if numbers.country(run.country) is .Some(country) { made.push(Conversion { country, ..run }) } else { left += 1 } }
+    (ConversionTotals { made, texts: before.texts.clone() }, left)
+}
 /// Every conversion that was read by an hour, as it was read last.
 priv fn ConversionTotals.runs_at(before: ConversionTotals, tables: facts.kit.Tables, found: ConversionsFound, hour: i32, mut texts: Vec<Vec<u8>>) -> Vec<Conversion> {
     let runs: std.BTreeMap<(i32, u64, u32), Conversion> = std.BTreeMap.new()

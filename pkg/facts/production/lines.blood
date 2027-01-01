@@ -89,6 +89,9 @@ pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, _over:
     LineTotals { made: totals }
 }
 
+/// For the first run of a recording that goes on from this one: a line keeps its number, for that stands in the save.
+pub fn LineTotals.over_save(before: LineTotals) -> LineTotals { LineTotals { made: before.made.clone() } }
+
 const UNPLACED: str = "Some production lines could not be placed on a country because no tag holds their country at this hour"
 
 /// Why the lines cannot be told at the hour of the tables.

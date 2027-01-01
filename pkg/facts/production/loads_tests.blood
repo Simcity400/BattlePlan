@@ -94,3 +94,17 @@ test "a country known before a load lacks repairs only once it holds a slot agai
     assert entry.repairer_at(reloaded, 4, 169).gap is .None
     assert entry.repairer_at(reloaded, 4, 170).gap == .Some(SPENDING_NOT_RECORDED)
 }
+
+test "what was spent goes over a save by the country's number there, and what nobody finds again is counted" {
+    let numbers = facts.kit.Numbers.nothing()
+    numbers.countries.insert(1, 8)
+    numbers.countries.insert(2, 5)
+    numbers.words.insert(70, 71)
+    let line = SpentLine { country: 1, variant: 9, purpose: 0, spent: .Some(40), code: 0, unproven: false, archetype: 70 }
+    let spent = SpendingTotals { lines: [line, SpentLine { country: 2, archetype: 90, ..line }, SpentLine { country: 3, ..line }], wholes: [SpentWhole { country: 1, all: .Some(40), without: .Some(30) }, SpentWhole { country: 2, all: .Some(40), without: .None }, SpentWhole { country: 3, all: .Some(40), without: .None }, SpentWhole { country: 4, all: .Some(0), without: .Some(0) }], ..SpendingTotals.nothing() }
+    let (there, left) = spent.over_save(numbers)
+    // In the order of the numbers there. A type whose word nobody finds is looked up by its design.
+    assert left == 1 && [(one.country, one.archetype) for one in there.lines] == [(5u32, 0u32), (8, 71)] && [(one.country, one.without) for one in there.wholes] == [(5u32, Option<i64>.None), (8, .Some(30))]
+    let (mended, lost) = RepairEntry { from: 100, before: [RepairedBefore { country: 1, design: 9, sum: wide(7) }, RepairedBefore { country: 3, design: 9, sum: wide(7) }], known: [RepairerBefore { country: 1, gap: .None, split: true }] }.over_save(numbers)
+    assert lost == 1 && mended.before.len() == 1 && mended.before[0].country == 8 && mended.known.len() == 1 && mended.known[0].country == 8 && mended.known[0].split
+}
