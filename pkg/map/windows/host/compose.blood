@@ -249,29 +249,30 @@ priv fn Form.gather_seen(mut form: Form, given: map.gui.files.Given<map.gui.spri
     }
     ranked.sort_by { a, b => if a.slot != b.slot { a.slot.cmp(b.slot) } else { a.rank.cmp(b.rank) } }
     let covers = form.covers()
-    for own in move ranked { if !is_covered(covers, own.slot, own.own.at.rect) { form.whole.seen.push(own.own) } }
+    for own in move ranked { if !is_covered(covers, own.slot * 2 + own.rank, own.own.at.rect) { form.whole.seen.push(own.own) } }
 }
 priv fn plain_region(path: map.gui.files.Spot, rect: [f32; 4], is_disabled: bool) -> map.gui.files.Region { map.gui.files.Region { path, owner: .None, background: .None, scroll: .None, slide: .None, rect, clip: .None, disabled: is_disabled, hit: .None } }
 
-/// Above which part menus lie, and where.
+/// Where menus lie, and in the painting as `is_covered` counts it: twice the place of a part of the window and one more, and for a row, which comes
+/// before a part, twice that part's place. So a menu hides the rows that come right before it too.
 priv fn Form.covers(form: Form) -> Vec<(u32, [f32; 4])> {
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     let layout: view map.gui.files.Layout = form.instance[0].laid.layout
     let out: Vec<(u32, [f32; 4])> = []
     for spot in form.now.covers {
         if spot == window.root() {
-            out.push((layout.own.parts.to_u32(), form.rect_of(spot) ?? [0.0, 0.0, layout.size[0].to_f32(), layout.size[1].to_f32()]))
+            out.push((layout.own.parts.to_u32() * 2, form.rect_of(spot) ?? [0.0, 0.0, layout.size[0].to_f32(), layout.size[1].to_f32()]))
             continue
         }
         let first: Option<u64> = .None
         for at in 0..layout.own.parts { if first is .None && lies_in(window, layout.parts[at].path, spot) { first = .Some(at) } }
-        if first is .Some(above) && form.rect_of(spot) is .Some(rect) { out.push((above.to_u32(), rect)) }
+        if first is .Some(above) && form.rect_of(spot) is .Some(rect) { out.push((above.to_u32() * 2 + 1, rect)) }
     }
     for own in form.rows {
         if own.stands.is_over && own.stands.place is .Some(place) && own.form.is_laid {
             let (holder, size) = (own.stands.holder, own.form.instance[0].laid.layout.size)
             // As it is painted (`turns`): with an element taken out the window has fewer parts, and a menu must not cover its own rows.
-            out.push((std.num.min(holder.before, layout.own.parts.to_u32()), [holder.origin[0] + holder.scale * place[0].to_f32(), holder.origin[1] + holder.scale * place[1].to_f32(), size[0].to_f32() * holder.scale, size[1].to_f32() * holder.scale]))
+            out.push((std.num.min(holder.before, layout.own.parts.to_u32()) * 2, [holder.origin[0] + holder.scale * place[0].to_f32(), holder.origin[1] + holder.scale * place[1].to_f32(), size[0].to_f32() * holder.scale, size[1].to_f32() * holder.scale]))
         }
     }
     out
@@ -390,7 +391,7 @@ priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sp
             })
             .Picture { path, hover } => if form.place(given, path) is .Some(rect) { form.whole.extras.push(Seen { path: path.clone(), at: plain_region(root, rect, false), hover: hover.clone() }) }
         }
-        if !covers.is_empty() { form.drop_covered(covers, from, form.slot_of(own)) }
+        if !covers.is_empty() { form.drop_covered(covers, from, form.slot_of(own) * 2 + 1) }
     }
     for own in form.now.missing {
         form.whole.art.push(own.path.clone())
@@ -415,7 +416,7 @@ priv fn Form.gather_extras(mut form: Form, given: map.gui.files.Given<map.gui.sp
             if stands.is_over { raised.is_over = true }
             form.whole.extras.push(raised)
         }
-        if !covers.is_empty() { form.drop_covered(covers, from, stands.holder.before) }
+        if !covers.is_empty() { form.drop_covered(covers, from, std.num.min(stands.holder.before, form.instance[0].laid.layout.own.parts.to_u32()) * 2) }
         for own in form.rows[row].form.whole.pictures { form.whole.pictures.push(Over { rect: raised_rect(stands.holder, place, own.rect), path: "${form.rows[row].prefix()}${own.path}", ..own.clone() }) }
         for own in form.rows[row].form.whole.art { form.whole.art.push("${form.rows[row].prefix()}$own") }
         for own in form.rows[row].form.whole.placeholders { form.whole.placeholders.push(Placeholder { path: "${form.rows[row].prefix()}${own.path}", rect: raised_rect(stands.holder, place, own.rect), label: own.label.clone() }) }
