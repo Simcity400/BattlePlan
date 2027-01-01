@@ -118,11 +118,13 @@ fn loop_threads(ask: MemoryAsk, kinds: [app.film.encoder.LoopKind], size: [u32; 
     }
     threads
 }
-/// The size in which it has room: its own, or the largest that is offered.
+/// The size in which it has room: its own, or the largest that is offered. Where none has, the smallest: `admit` says behind it whether that can be made.
 fn fitting(ask: MemoryAsk, fits: (u64) -> bool) -> [u32; 2] {
     for taken in ask.taken {
         if over(ask, taken, false, fits) is .None { return ask.size }
         if suggested(ask, taken, fits) is .Some(size) { return size }
     }
-    ask.size
+    let least = ask.size
+    for size in ask.sizes { if pixels_of(size) != 0 && pixels_of(size) < pixels_of(least) { least = size } }
+    least
 }

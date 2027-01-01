@@ -9,7 +9,7 @@ fn job_for(move media: app.agent.Media) -> app.agent.Film {
     }
 }
 
-priv fn check_preview(job: settings.export.Job, lent: AppLent, source: content.settings.map_settings.Game, setting: settings.choices.Switch, on: bool) needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+priv fn check_preview(job: settings.export.Job, lent: AppLent, source: content.settings.map_settings.Game, setting: settings.choices.Switch, on: bool) needs { sys.maths.C64, sys.process.Native } fails { app.agent.NotFilmed } {
     let preview = Recipe.shown(job, lent)?
     let .Some(dialog) = lent.app.export().configuring() else { assert false; return }
     let film = dialog.job.clone()
@@ -32,7 +32,7 @@ priv fn check_preview(job: settings.export.Job, lent: AppLent, source: content.s
 }
 
 test "the first preview after either pop-out switch draws with the graphics of the film" {
-    provide { sys.maths.C64 } {
+    provide { sys.maths.C64, sys.process.Native } {
         let (own, _) = settings.app.App.new(settings.app.Start {
             catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, simulator: .Missing, updates_off: .None, content_ready: true, launch: .None
             session: settings.choices.Folders.none(), set_aside: settings.choices.Folders.none(), paths: .Windows

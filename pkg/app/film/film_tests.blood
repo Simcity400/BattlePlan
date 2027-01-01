@@ -136,6 +136,7 @@ test "where nothing has room the first reason is told, and a size that fits" {
     let ask = an_ask([3840, 2160], [.Video(.Ffmpeg)], 2)
     assert (try admit(ask, false, in_a_gigabyte)) is .Err(refused) && refused.why.starts_with("A 3840 × 2160 export through FFmpeg")
     assert fitting(ask, in_a_gigabyte) == [2560, 1440] && fitting(ask.at([1280, 720]), in_a_gigabyte) == [1280, 720] && fitting(ask, { _ => true }) == [3840, 2160]
+    assert fitting(ask, { _ => false }) == [1280, 720]
 }
 test "smaller sizes keep the shape and are even" {
     assert smaller([3840, 2160]) == [[2560, 1440], [1920, 1080], [1280, 720]]
