@@ -1139,12 +1139,13 @@ fn App.may_unpack(a: App) -> bool {
     !a.wants_held_steps() && a.may_hold_hours() && !a.own.maps.live.is_empty() && a.own.maps.box is .Some(_) && !a.own.maps.is_parked && !a.shell.is_down && a.own.maps.moved_at < a.clock.now && !a.awaits_click() && a.has_room_ahead()
 }
 /// The hour on the screen, until a state of the recording was made: the first is dear, and the first click would wait for it. Behind a jump nobody needs it beforehand: a click then reads what differs from the state before with all threads, measured as
-/// quick, and jumps in a row would only pay for hours that nobody clicks into.
+/// quick, and jumps in a row would only pay for hours that nobody clicks into. But where a window stands open it is written for every hour of a play that goes on from there, and a play takes the state along that lies there when it begins.
 priv fn App.unpacks_at(a: App, given: map.view.MapGiven, source: map.view.Source, looks: [PastDue]) -> Option<record.file.RunHour> {
     if !a.may_unpack() { return .None }
     let own = looks.find_index({ look => look.moves == .Rests })?
     let shelf = given.state?
-    if shelf.has_any(source.on) { .None } else { .Some(looks[own].at) }
+    let has_enough = shelf.has_any(source.on) && (!a.own.maps.live[0].has_window() || shelf.is_near(source.on, looks[own].at, map.input.PLAYED_FROM_STATE.to_i64()))
+    if has_enough { .None } else { .Some(looks[own].at) }
 }
 /// Begins what is due of the hours besides. False: nothing.
 priv fn App.begin_due_step(mut a: App, still: MapStill, signs: MapSigns, steps: std.sync.Channel<HoursDue>, source: map.view.Source, looks: Vec<PastDue>, asks: [map.view.PastAsk], is_passing: bool, wants_steps: bool, is_filled: bool) -> bool {

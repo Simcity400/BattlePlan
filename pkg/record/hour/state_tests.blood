@@ -187,6 +187,27 @@ test "what somebody has read for himself lies in the state, and only the rest is
         }
     }
 }
+/// Behind a jump one table of the new hour lies in the state of the old one. That doesn't make it the state of an hour close by: who believed it built all others anew.
+test "a state is near for the hours of its tables and not for the one that was laid into it last" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = state_opened()?
+        defer on.close()
+        let (wishes, run) = (all_of(on), 1u32)
+        let shelf = StateShelf.new(wishes.clone())
+        defer shelf.close()
+        let (before, later) = (record.file.RunHour { run, hour: 1_490 }, record.file.RunHour { run, hour: 6_002 })
+        assert !shelf.is_near(on, before, 24)
+        shelf.look(on, before, true) { _ => () }
+        assert shelf.is_near(on, before, 24) && shelf.is_near(on, record.file.RunHour { run, hour: 1_491 }, 24) && !shelf.is_near(on, later, 24)
+        shelf.lay(on, later, read(on, Kept.nothing(), [wishes[0].clone()], [later]))
+        assert !shelf.is_near(on, later, 24)
+        shelf.look(on, later, true) { _ => () }
+        assert shelf.is_near(on, later, 24) && !shelf.is_near(on, before, 24)
+    }
+}
+
 test "some rows come out of the state as they come out of the file" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {

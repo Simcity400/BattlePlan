@@ -188,7 +188,7 @@ pub fn Flags.resolve(flags: Flags, keys: [str]) -> Option<(u32, [f32; 4])> {
 priv fn Flags.ask(flags: Flags, at: u64) { note_bit(flags.asked[at / 32], 1u32 << (at % 32).to_u32()) }
 
 /// Whether somebody asked for a flag that was not read yet.
-fn Flags.is_asked(flags: Flags) -> bool { has_bits(flags.asked) }
+pub fn Flags.is_asked(flags: Flags) -> bool { has_bits(flags.asked) }
 
 /// Asks for flags that will be shown.
 pub fn Flags.want(flags: Flags, keys: [str]) { for key in keys { if flags.place(key) is .Some(at) && flags.cells[at] == WANTED { flags.ask(at) } } }

@@ -49,6 +49,16 @@ fn Bindings.lacks_parts(bindings: Bindings, ask: WindowAsk, interface: map.gui.f
     }
     if is_whole { .None } else { .Some(more) }
 }
+/// The keys of all flags in it, those in its rows with them.
+fn Bindings.flag_keys(bindings: Bindings, selection: map.reads.combat.Selection) -> Vec<str> {
+    let keys: Vec<str> = []
+    gather_flags(bindings.lent(selection), mut keys)
+    keys
+}
+priv fn gather_flags(all: Lent, mut keys: Vec<str>) {
+    all.own.each({ _, widget => if widget.flag is .Some(key) && !keys.contains(key) { keys.push(key.clone()) } })
+    for group in all.rows() { for at in group.rows { gather_flags(Lent.of(all.values(at)), mut keys) } }
+}
 priv fn gather_names(all: Lent, mut names: Vec<str>) {
     for group in all.rows() {
         for at in group.rows {
