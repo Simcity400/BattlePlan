@@ -801,6 +801,55 @@ test "whoever clicks while the first hours of a play are being made and then pre
     assert asked[0] != 0 && asked[1] == asked[0]
 }
 
+test "while somebody opens what a play needs the map goes on through the hours that lie ready, in ever smaller steps, and waits for nobody once he is through" {
+    let lane = NextLane.new()
+    // Nobody knows yet how far anything reaches.
+    assert lane.within(1_000, 1_300, 1_500) == .Some(1_300)
+    lane.reach = .Some(1_024)
+    assert lane.within(1_000, 1_300, 1_500) == .Some(1_300)
+    lane.is_reading = true
+    let (shown, seen): (i32, Vec<i32>) = (1_000, [])
+    while lane.within(shown, 1_300, 1_500) is .Some(next) {
+        assert next > shown && next <= 1_024 && seen.len() < 30
+        seen.push(next - shown)
+        shown = next
+    }
+    assert shown == 1_024 && seen.len() > 20 && seen[0] == 2 && seen[seen.len() - 1] == 1
+    // The clock itself is never passed, and far from the end nothing holds it back.
+    assert lane.within(1_000, 1_001, 1_500) == .Some(1_001) && lane.within(1_000, 1_020, 1_024) == .Some(1_020)
+    lane.is_reading = false
+    assert lane.within(1_024, 1_300, 1_500) == .Some(1_300)
+}
+
+test "at rest the second hour for Play waits until what it needs is open, is then the one that it always is, and none before the first is made in its place" {
+    let asked: Vec<i32> = []
+    for reads in [false, true] {
+        let lane = NextLane.new()
+        for at in 0..5u64 { lane.follow(Plays { speed: 1_440.0, position: at.to_f64() * 24.0 }) }
+        let first = start_from(mut lane, 1_000, 1_440.0, 0, 9_000)
+        comes(mut lane, first)
+        if reads {
+            lane.reach = .Some(1_030)
+            lane.is_reading = true
+            for _ in 0..3u64 {
+                lane.rest(at_hour(1_000), 1)
+                assert start_from(mut lane, 1_000, 1_440.0, 0, 9_000) == 0
+            }
+            lane.receive(NextHour { reads: true, ..made(1_000, 7, 0.01) })
+        }
+        let second = start_from(mut lane, 1_000, 1_440.0, 0, 9_000)
+        assert second > first && lane.starts == 2
+        asked.push(second)
+    }
+    assert asked[0] == asked[1]
+    // At a day a second it lies among those that are ready, and waits for nobody.
+    let slow = NextLane.new()
+    comes(mut slow, start_from(mut slow, 1_000, 24.0, 0, 9_000))
+    slow.reach = .Some(1_023)
+    slow.is_reading = true
+    assert start_from(mut slow, 1_000, 24.0, 0, 9_000) == 1_002
+}
+
 test "hours made ahead go when time stands somewhere else or another speed is set, and none lies behind the end of the recording" {
     let lane = NextLane.new()
     assert start_from(mut lane, 1_047, 60.0, 0, 1_048) == 1_048

@@ -54,6 +54,15 @@ pub fn Kept.has_hour(kept: Kept, on: record.file.Recording, at: record.file.RunH
 }
 /// Whether all rows of the table were recorded at the hour of the state. Which of them were read then says nothing, and nobody reads it (`Planes.read`).
 priv fn Kept.is_complete(kept: Kept, table: record.file.TableId) -> bool { kept.state[0].planes.any({ own => own.table == table && own.standing == .Complete }) }
+/// The first hour of which it says nothing any more.
+fn Kept.known_until(kept: Kept, place: StatePlace) -> i32 {
+    let own: view Planes = kept.state[0].planes[place.table]
+    match place.column {
+        .Alive => own.alive.known_until()
+        .Read => if own.read is .Some(read) { read.known_until() } else { std.i32.MAX }
+        .Value(at) => own.columns[at].known_until()
+    }
+}
 /// A copy of it as it is in an hour for which it answers, of all rows or of these.
 fn Kept.of_state(kept: Kept, place: StatePlace, hour: i32, listed: Option<Vec<u32>>) -> record.file.Plane fails { record.file.Refused } {
     let own: view Planes = kept.state[0].planes[place.table]

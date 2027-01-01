@@ -14,9 +14,95 @@ pub fn Lately.open(lately: Lately) -> u64 { lately.walk.open() }
 pub fn Lately.bytes(lately: Lately) -> u64 { lately.shelf.raw_bytes() + lately.walk.memory() + lately.looks.memory() }
 
 /// `revision`: of which state of the file. In another one an epoch may lie elsewhere.
-pub struct Walk { run: u32 = 0, revision: Option<record.file.RevisionPlace> = .None, columns: Vec<WalkColumn> = [], opens_at_once: bool = false }
+pub struct Walk { run: u32 = 0, revision: Option<record.file.RevisionPlace> = .None, columns: Vec<WalkColumn> = [], opens_at_once: bool = false, ends: Vec<RunsOut> = [], opened_here: u64 = 0 }
 /// `eras`: the epoch, or nothing as long as it was asked for once only, or can't be laid open (`never`). `plane`: its cells at the hour that was asked for last.
-priv struct WalkColumn { column: record.file.Column, place: record.file.EpochPlace, eras: Vec<record.held.Era> = [], plane: record.file.Plane, never: bool = false, was_asked: bool = true, is_due: bool = false, is_right: bool = false }
+priv struct WalkColumn { column: record.file.Column, place: record.file.EpochPlace, eras: Vec<record.held.Era> = [], plane: record.file.Plane, never: bool = false, was_asked: bool = true, is_due: bool = false, is_right: bool = false, behind: Vec<ReadOn> = [] }
+/// From which hour on a column has to be read again by whoever goes on: behind its open epoch, or behind what the state of an hour knows of it.
+struct RunsOut { until: i32, column: record.file.Column, rows: u64, kind: record.file.ColumnKind }
+/// An epoch that somebody has laid open beside the hours of a play (`read_on`).
+struct ReadOn { column: record.file.Column, kind: record.file.ColumnKind, place: record.file.EpochPlace, eras: Vec<record.held.Era> }
+/// When each column runs out behind an hour of a play, the first one first. Of which session, and of which state of the file: what was opened of another one says nothing here, for sessions may have the same hours, and in another state an epoch may lie elsewhere.
+pub struct PlayEnds { priv run: u32, priv revision: Option<record.file.RevisionPlace>, priv ends: Vec<RunsOut> }
+/// Epochs that somebody has laid open beside the hours of a play, or only which they were (`reached`), for whoever has given them away.
+pub struct OpenedAhead { priv run: u32, priv revision: Option<record.file.RevisionPlace>, priv epochs: Vec<ReadOn> }
+pub fn PlayEnds.nothing() -> PlayEnds { PlayEnds { run: 0, revision: .None, ends: [] } }
+pub fn PlayEnds.is_empty(ends: PlayEnds) -> bool { ends.ends.is_empty() }
+/// The last hour that none of them runs out in. None: nothing does.
+pub fn PlayEnds.reach(ends: PlayEnds) -> Option<i32> { if ends.ends.is_empty() { .None } else { .Some(ends.ends[0].until - 1) } }
+/// As they are with what was opened since somebody told them.
+pub fn PlayEnds.follow(mut ends: PlayEnds, reached: [OpenedAhead]) {
+    for opened in reached {
+        if opened.run != ends.run || opened.revision != ends.revision { continue }
+        for own in opened.epochs {
+            let (first, last) = (own.place.entry.first, own.place.entry.last)
+            if ends.ends.find_index({ end => end.column == own.column }) is .Some(at) && first <= ends.ends[at].until && ends.ends[at].until <= last { ends.ends[at].until = last.saturating_add(1) }
+        }
+    }
+    ends.ends.sort_by { a, b => a.until.cmp(b.until) }
+}
+/// Only those of these columns that run out behind this hour. Of all others the hours come from elsewhere by now.
+pub fn PlayEnds.keep(mut ends: PlayEnds, columns: Vec<record.file.Column>, hour: i32) { ends.ends.retain { end => end.until > hour && columns.any({ own => own == end.column }) } }
+pub fn OpenedAhead.nothing() -> OpenedAhead { OpenedAhead { run: 0, revision: .None, epochs: [] } }
+pub fn OpenedAhead.reached(opened: OpenedAhead) -> OpenedAhead { OpenedAhead { run: opened.run, revision: opened.revision, epochs: [ReadOn { column: own.column, kind: own.kind, place: own.place.clone(), eras: [] } for own in opened.epochs] } }
+/// Whether the hour lies in front of the end of any of them.
+pub fn OpenedAhead.goes_to(opened: OpenedAhead, hour: i32) -> bool { opened.epochs.any({ own => hour <= own.place.entry.last }) }
+pub fn Lately.runs_out(lately: Lately) -> PlayEnds {
+    let out = PlayEnds { run: lately.walk.run, revision: lately.walk.revision, ends: lately.walk.ends.clone() }
+    out.ends.sort_by { a, b => a.until.cmp(b.until) }
+    out
+}
+/// Opens the epochs that `ends` come to first, in their order, as long as they weigh no more than `weight` together and are needed before the hour `soon`, but one at least, and takes them out of `ends`. Of one that can't be read whoever needs it learns why.
+pub fn read_on(on: record.file.Recording, mut ends: PlayEnds, weight: u64, soon: i32) -> OpenedAhead needs { record.file.Reading, std.tasks.Tasks } {
+    let (out, wanted): (OpenedAhead, Vec<record.held.Wanted>) = (OpenedAhead { run: ends.run, revision: ends.revision, epochs: [] }, [])
+    let held = on.run(ends.run)
+    if held is .None || ends.revision != .Some(on.container.revision()) {
+        ends.ends = []
+        return out
+    }
+    let Option.Some(run) = held else { return out }
+    let (done, sum): (u64, u64) = (0, 0)
+    let unpacker = on.container.unpacker()
+    for own in ends.ends {
+        if done > 0 && (sum >= weight || own.until > soon) { break }
+        done += 1
+        // Behind the end of the session nothing of it is needed.
+        if own.until > run.directory.through { continue }
+        let Option.Some(table) = run.directory.table(own.column.table) else { continue }
+        let Option.Some(column) = table.column(own.column.field) else { continue }
+        let found = try on.container.epoch_at(column, run.directory.first, own.until, mut unpacker)
+        let .Ok(.Some(place)) = move found else { continue }
+        sum += place.entry.changes.to_u64() + place.entry.keys.to_u64()
+        wanted.push(record.held.Wanted { place: place.clone(), rows: own.rows, share: OPEN_SHARE })
+        out.epochs.push(ReadOn { column: own.column, kind: own.kind, place, eras: [] })
+    }
+    unpacker.close()
+    ends.ends = ends.ends[done..].to_vec()
+    if wanted.is_empty() { return out }
+    let number: u64 = 0
+    for made in move record.held.eras_in(on, wanted, []) {
+        if move made is .Ok(eras) { out.epochs[number].eras = eras }
+        number += 1
+    }
+    out.epochs.retain { own => !own.eras.is_empty() }
+    out
+}
+/// How many epochs the last hour had to open itself.
+pub fn Lately.opened_here(lately: Lately) -> u64 { lately.walk.opened_here }
+/// Takes in what was opened beside it, unless it is of another session or state of the file. An epoch behind the open one waits until the play comes there.
+pub fn Lately.take_on(mut lately: Lately, move opened: OpenedAhead) {
+    if lately.walk.run != opened.run || lately.walk.revision != opened.revision { return }
+    for own in move opened.epochs {
+        let until = own.place.entry.last.saturating_add(1)
+        if lately.walk.ends.find_index({ end => end.column == own.column }) is .Some(at) { lately.walk.ends[at].until = std.num.max(lately.walk.ends[at].until, until) }
+        if lately.walk.columns.find_index({ one => one.column == own.column }) is .Some(at) && !lately.walk.columns[at].eras.is_empty() {
+            lately.walk.columns[at].behind.push(own)
+            continue
+        }
+        let plane = record.file.Plane.with_capacity(own.kind, 0)
+        let column = WalkColumn { column: own.column, place: own.place.clone(), eras: own.eras, plane }
+        if lately.walk.columns.find_index({ one => one.column == own.column }) is .Some(at) { lately.walk.columns[at] = column } else { lately.walk.columns.push(column) }
+    }
+}
 pub fn Walk.nothing() -> Walk { Walk {} }
 pub fn Walk.open(walk: Walk) -> u64 { walk.columns.count({ own => !own.eras.is_empty() }) }
 pub fn Walk.memory(walk: Walk) -> u64 {
@@ -56,7 +142,7 @@ priv fn WalkAsk.seen(ask: WalkAsk) -> WalkColumn { WalkColumn { column: ask.colu
 /// Goes on to the hour in every column whose epoch lies open or is to be laid open now. By the asks where their columns stand now (`plane_of`, until the next hour); `UNTOLD` for one that is read whole.
 fn Walk.go(mut walk: Walk, on: record.file.Recording, hour: i32, asks: Vec<WalkAsk>) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks } {
     // One that nobody asked for the last time goes when its epoch is over. One that has just ended is still here, for whoever goes on from it.
-    walk.columns.retain { own => own.was_asked || own.place.entry.first <= hour && hour <= own.place.entry.last }
+    walk.columns.retain { own => own.was_asked || hour <= own.place.entry.last || !own.behind.is_empty() }
     for own in mut walk.columns {
         own.is_due = false
         own.was_asked = false
@@ -74,11 +160,13 @@ fn Walk.go(mut walk: Walk, on: record.file.Recording, hour: i32, asks: Vec<WalkA
         }
         walk.columns[place].was_asked = true
         let origin = asks[number].origin()
+        walk.columns[place].go_behind(origin)
         if walk.columns[place].lies_open(origin) { walk.columns[place].is_due = true } else if walk.columns[place].leads_to(origin) { anew.push(number) } else if walk.columns[place].origin() != origin {
             walk.columns[place] = asks[number].seen()
             if walk.opens_at_once { anew.push(number) }
         }
     }
+    walk.opened_here = anew.len()
     if !anew.is_empty() {
         let wanted: Vec<record.held.Wanted> = [record.held.Wanted { place: asks[at].place.clone(), rows: asks[at].rows, share: OPEN_SHARE } for at in anew]
         let laid = record.held.eras_in(on, wanted, [])
@@ -98,6 +186,47 @@ fn Walk.go(mut walk: Walk, on: record.file.Recording, hour: i32, asks: Vec<WalkA
     [if walk.columns[at].is_due && walk.columns[at].is_right { at } else { UNTOLD } for at in places]
 }
 const UNTOLD: u64 = std.u64.MAX
+/// Turns to an epoch that was opened ahead, if it is this one. Those before it are over.
+priv fn WalkColumn.go_behind(mut own: WalkColumn, origin: record.held.Origin) {
+    if own.origin() == origin || own.behind.is_empty() { return }
+    let Option.Some(at) = own.behind.find_index({ one => record.held.Origin.of(one.place) == origin }) else { return }
+    let all = std.mem.replace(mut own.behind, [])
+    let number: u64 = 0
+    for one in move all {
+        if number == at {
+            own.place = one.place
+            own.eras = one.eras
+            own.plane = record.file.Plane.with_capacity(one.kind, 0)
+        } else if number > at { own.behind.push(one) }
+        number += 1
+    }
+}
+/// Notes until when a column that was asked for is known.
+fn Walk.note_end(mut walk: Walk, column: record.file.Column, rows: u64, kind: record.file.ColumnKind, until: i32, mut next: u64) {
+    let count = walk.ends.len()
+    for step in 0..count {
+        let at = (next + step) % count
+        if walk.ends[at].column != column { continue }
+        next = at + 1
+        walk.ends[at].until = until
+        walk.ends[at].rows = rows
+        return
+    }
+    walk.ends.push(RunsOut { until, column, rows, kind })
+}
+/// Until when a column is known that somebody else knows until then: where an epoch lies open that has that hour, until its end.
+fn Walk.known_from(walk: Walk, column: record.file.Column, until: i32, mut next: u64) -> i32 {
+    let Option.Some(at) = walk.find(column, mut next) else { return until }
+    let own: view WalkColumn = walk.columns[at]
+    if own.eras.is_empty() || until < own.place.entry.first || until.to_i64() > own.place.entry.last.to_i64() + 1 { return until }
+    std.num.max(until, walk.reaches(at))
+}
+/// Until when the open epochs of a column reach, one behind the other.
+fn Walk.reaches(walk: Walk, place: u64) -> i32 {
+    let out = walk.columns[place].place.entry.last
+    for own in walk.columns[place].behind { if own.place.entry.first.to_i64() <= out.to_i64() + 1 { out = std.num.max(out, own.place.entry.last) } }
+    out.saturating_add(1)
+}
 /// The cells of a column that `go` has told.
 fn Walk.plane_of(walk: Walk, place: u64) -> view record.file.Plane from { walk } { walk.columns[place].plane }
 priv fn WalkColumn.origin(own: WalkColumn) -> record.held.Origin { record.held.Origin.of(own.place) }

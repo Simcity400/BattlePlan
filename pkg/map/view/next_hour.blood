@@ -100,6 +100,14 @@ pub struct NextHour {
     passed: PassedHours
     /// Whether that is all that is asked for: nobody waits for another hour, and the picture owes texts.
     is_texts: bool = false
+    /// Whether it makes no hour: it opens epochs that the next hours come to, beside them (`NextLane.asks_reader`).
+    reads: bool = false
+    /// When each column runs out behind this hour, or for the reader those that he looks through, and up to which hour he reads.
+    ends: record.hour.PlayEnds = record.hour.PlayEnds.nothing()
+    reached: Vec<record.hour.OpenedAhead> = []
+    soon: i32 = 0
+    /// What the reader has opened, and what an hour takes in before it is made.
+    opened: Vec<record.hour.OpenedAhead> = []
     /// Whether its hour still has no room for its columns: whoever works it out makes that, for eight hundred columns take milliseconds.
     is_bare: bool = false
     /// Its part for each view that is led (beside.blood), and whether something of those was read from the file.
@@ -116,6 +124,16 @@ pub struct NextLane {
     taken: Vec<NextHour>
     /// The hour that was asked for last.
     asked: Option<map.hour.Moment>
+    /// When each column runs out behind the last hour that was made for a play, what was opened since and no hour has taken in yet, and how far all of that reaches.
+    ends: record.hour.PlayEnds = record.hour.PlayEnds.nothing()
+    reached: Vec<record.hour.OpenedAhead> = []
+    opened_ahead: Vec<record.hour.OpenedAhead> = []
+    reach: Option<i32> = .None
+    /// The hour that has told it, and on which line.
+    ends_from: Option<(map.hour.Moment, u64)> = .None
+    /// Whether somebody opens the next epochs. And whether he does it for a place that the play has left: then he holds nobody up, and what he brings is of no use.
+    is_reading: bool = false
+    reads_elsewhere: bool = false
     /// How many are under way.
     away: u64 = 0
     /// How many of those that are under way somebody has gone to. One at most.
@@ -247,8 +265,27 @@ fn NextLane.leaves(mut lane: NextLane) {
     lane.lay_back()
     lane.starts_for = .None
     lane.stores = []
+    lane.forgets_ends()
 }
+/// What was opened for the next hours, and what runs out behind them, is of another place.
+priv fn NextLane.forgets_ends(mut lane: NextLane) {
+    lane.ends = record.hour.PlayEnds.nothing()
+    lane.reached = []
+    lane.opened_ahead = []
+    lane.reach = .None
+    lane.ends_from = .None
+    lane.reads_elsewhere = lane.is_reading
+}
+/// Whether the map has gone elsewhere since an hour told how far all of it reaches. While a play goes on that never lies before the shown hour. Another session lies behind it, as at a border that the play comes to, or it was left.
+priv fn NextLane.has_left(lane: NextLane, shown: map.hour.Moment, line: u64) -> bool {
+    let (.Some((from, on)), .Some(reach)) = (lane.ends_from, lane.reach) else { return false }
+    on != line || reach < shown.at.hour || from.at.run != shown.at.run && from.at.hour <= shown.at.hour
+}
+/// Whether somebody opens what the next hours from here need.
+fn NextLane.is_opening(lane: NextLane) -> bool { lane.is_reading && !lane.reads_elsewhere }
 
+/// Whether it makes an hour, and doesn't only open what the next ones come to.
+pub fn NextHour.makes_hour(next: NextHour) -> bool { !next.reads }
 /// Whether a picture sleeps until it is there (`SoughtWait`): then it goes before everything else, as the picture itself does.
 pub fn NextHour.is_awaited(next: NextHour) -> bool { next.is_sought }
 /// Works it out, on a task beside the pictures. All threads help.
@@ -262,6 +299,7 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     let (plays, source) = (source, next.source_of(source))
     next.texts.clear()
     next.gone.clear()
+    if next.reads { return next.read_on(source) }
     next.make_room(source)
     if next.is_texts {
         next.work_texts(source, given)
@@ -275,9 +313,14 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     // Once the memory has the run nobody needs it any more.
     if source.held.history.run_reaching(next.at.at) is .Some(_) { next.known = .None }
     if next.known is .Some(known) { next.slot.pair.is_told(known) }
+    for own in move std.mem.replace(mut next.opened, []) { next.slot.pair.take_on(own) }
     let started = std.perf.now_ns()
     next.is_made = go_by_state(mut next.slot, source, next.at, ask, limits_in(given.world, source.held), next.without, next.lacks_own, next.is_awaited(), if next.fills { given.state } else { .None })
     if next.slot.pair.tells(source.held.history, next.known) is .Some(known) { next.known = .Some(known) }
+    if next.fills {
+        next.ends = next.slot.pair.runs_out()
+        next.ends.follow(next.reached)
+    }
     if next.opens {
         next.is_made = false
         next.made_ns = std.perf.now_ns()
@@ -302,6 +345,13 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
 priv fn go_by_state(mut slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk, limits: map.layers.run.Limits, without: [map.layers.run.Layer], lacks_own: bool, is_awaited: bool, state: Option<view record.hour.StateShelf>) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(shelf) = state else { return slot.go_ahead(source, at, ask, limits, without, lacks_own, is_awaited) }
     shelf.look(source.on, at.at, false) { kept => slot.go_ahead(Source { stands: .Some(kept), ..source }, at, ask, limits, without, lacks_own, is_awaited) }
+}
+/// How much the epochs of one piece weigh together: some 80 million cycles, two pictures of one thread.
+priv const PIECE: u64 = 400_000
+fn NextHour.read_on(mut next: NextHour, source: Source) needs { record.file.Reading, std.tasks.Tasks } {
+    next.ends.follow(next.reached)
+    next.opened = [record.hour.read_on(source.on, mut next.ends, PIECE, next.soon)]
+    next.made_ns = std.perf.now_ns()
 }
 fn NextHour.make_room(mut next: NextHour, source: Source) {
     defer next.slot.pair.keep_sections()
@@ -379,10 +429,20 @@ fn scene_beside(pair: map.hour.Pair, source: Source, ask: HourAsk, is_awaited: b
 ///
 /// Where none is, the hours are asked for whose texts the picture owes.
 pub fn NextLane.asks(mut lane: NextLane, slot: HourSlot, source: Source, ask: HourAsk, rests: bool, away: u64) -> Option<NextHour> {
-    lane.away = away
     // One whose task came to nothing never answers.
+    if away == 0 {
+        lane.is_reading = false
+        lane.reads_elsewhere = false
+    }
+    // Whoever reads on makes no hour and holds none up.
+    let all = away
+    let away = if lane.is_reading { all - 1 } else { all }
+    lane.away = away
     if away == 0 { lane.texts.away.clear() }
     lane.texts.follow(source.line.id, ask.options)
+    // A play that somebody takes elsewhere never rests, so nothing else tells it.
+    if slot.pair.shown.moment() is .Some(shown) && lane.has_left(shown, source.line.id) { lane.forgets_ends() }
+    if lane.asks_reader(slot, source, ask, rests) is .Some(next) { return .Some(move next) }
     if lane.asks_hour(slot, source, ask, rests, away) is .Some(next) { return .Some(move next) }
     let (.Some(shown), .Some(at)) = (slot.shown, slot.pair.shown.moment()) else { return .None }
     if !lane.texts.owes() || shown.line != source.line.id || lane.waiting() + away >= ABREAST { return .None }
@@ -398,6 +458,7 @@ pub fn NextLane.asks(mut lane: NextLane, slot: HourSlot, source: Source, ask: Ho
     next.is_near = false
     next.is_sought = false
     next.opens = false
+    next.reads = false
     lane.give(mut next, passes)
     .Some(next)
 }
@@ -420,6 +481,34 @@ priv fn NextLane.fitted(mut lane: NextLane, slot: HourSlot, source: Source, at: 
     if next.options != ask.options { next.options = ask.options.to_owned() }
     next
 }
+/// So far ahead of the clock, in seconds, the epochs are opened.
+priv const READS_AHEAD: f64 = 1.0
+/// The hour that the clock comes to until then.
+fn NextLane.soon(lane: NextLane, hour: f64, speed: f64) -> i32 { (hour + speed * READS_AHEAD).ceil().clamp(-2.0e9, 2.0e9).to_i64().to_i32() }
+/// Opens what the next hours of a play come to, a piece at a time, the column that runs out first before the others. So no hour has to open more than a few itself, and the play has no end that it runs into. Also while time stands, for a play from there.
+priv fn NextLane.asks_reader(mut lane: NextLane, slot: HourSlot, source: Source, ask: HourAsk, rests: bool) -> Option<NextHour> {
+    if lane.is_reading || lane.ends.is_empty() || ask.is_led || !ask.is_aided { return .None }
+    let (.Some(before), .Some(reach)) = (slot.pair.shown.moment(), lane.reach) else { return .None }
+    let soon = if rests { lane.soon(before.at.hour.to_f64(), ask.sets ?? 0.0) } else if ask.plays is .Some(plays) && !plays.is_sought && plays.speed > 0.0 { lane.soon(plays.position, plays.speed) } else { return .None }
+    if rests && ask.sets is .None || reach >= soon { return .None }
+    let next = lane.fitted(slot, source, before, ask)
+    next.is_texts = false
+    next.reads = true
+    next.soon = soon
+    next.ends = lane.ends.clone()
+    next.reached = lane.reached.clone()
+    lane.is_reading = true
+    .Some(next)
+}
+/// The hour that a play goes to for this one while somebody still opens what it needs: one of those that lie ready, in steps that grow smaller, so the map goes on until he is through and then catches up with the clock. None: it waits for him.
+fn NextLane.within(lane: NextLane, shown: i32, hour: i32, soon: i32) -> Option<i32> {
+    let .Some(reach) = lane.reach else { return .Some(hour) }
+    if !lane.is_opening() || reach >= soon { return .Some(hour) }
+    if reach > shown { return .Some(std.num.min(hour, shown + std.num.max((reach - shown) / READY_PARTS, 1))) }
+    if hour > reach { .None } else { .Some(hour) }
+}
+priv const READY_PARTS: i32 = 12
+
 priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, ask: HourAsk, rests: bool, away: u64) -> Option<NextHour> {
     let (.Some(shown), .Some(before), .Some(own)) = (slot.shown, slot.pair.shown.moment(), ask.own) else { return .None }
     // Nobody plays on into another branch.
@@ -478,7 +567,12 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.is_start = rests && !is_near
     next.start_speed = thousandths(ask.sets ?? 0.0)
     next.hour_ns = if ask.plays is .Some(plays) && plays.speed > 0.0 { (1.0e9 / plays.speed).to_u64() } else { std.u64.MAX }
-    if next.fills { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? record.hour.Lately.of_play()) }
+    next.reads = false
+    if next.fills {
+        next.slot.pair.take_over((try lane.stores.pop()).ok() ?? record.hour.Lately.of_play())
+        next.opened = std.mem.replace(mut lane.opened_ahead, [])
+        next.reached = lane.reached.clone()
+    }
     if next.known is .None { next.known = std.mem.replace(mut lane.known, .None) }
     next.is_read = false
     next.asked_with = .Some(held_now(source))
@@ -516,6 +610,11 @@ fn NextLane.wants_start(mut lane: NextLane, near: NearFor, filled: map.hour.Fill
     if lane.starts >= ABREAST { return .None }
     lane.starts += 1
     let hour = lane.start_hour(near.at.at.hour, speed)
+    // Nobody is in a hurry here: one that needs what is still being opened is asked for once that is there, and no other in its place.
+    if lane.is_opening() && lane.reach is .Some(reach) && hour > reach {
+        lane.starts -= 1
+        return .None
+    }
     let .Some(moment) = moment_of(hour) else { return .None }
     // At the end of the line there is no hour behind the last one.
     if moment.at.hour <= near.at.at.hour || std.slice.any(lane.come, { own => own.at == moment }) { return .None }
@@ -587,7 +686,9 @@ fn NextLane.wants(mut lane: NextLane, shown: map.hour.Moment, plays: Plays, away
         return .Some(moment)
     }
     if lane.come.len() + away >= ABREAST { return .None }
-    let .Some(moment) = moment_of(lane.aim(plays).floor().to_i32()) else { return .None }
+    let last = if lane.come.len() + away > 0 && lane.asked is .Some(own) { std.num.max(own.at.hour, shown.at.hour) } else { shown.at.hour }
+    let .Some(goal) = lane.within(last, lane.aim(plays).floor().to_i32(), lane.soon(plays.position, plays.speed)) else { return .None }
+    let .Some(moment) = moment_of(goal) else { return .None }
     if moment == shown { return .None }
     // What was made ready for this play comes before anything between.
     if moment.at.hour <= lane.ready_hour(plays) { return .None }
@@ -645,6 +746,23 @@ fn NextHour.serves_picture(next: NextHour, slot: HourSlot, history: map.hour.His
 /// It is worked out. The next picture that is due for it shows it. One that has taken far longer than those before says little of the next: whoever asked for an hour that lies so far ahead would only wait for the hand to
 /// come there.
 pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
+    if next.reads {
+        let is_of_use = !lane.reads_elsewhere
+        lane.is_reading = false
+        lane.reads_elsewhere = false
+        next.reads = false
+        if !is_of_use {
+            next.opened.clear()
+            lane.idle.push(move next)
+            return
+        }
+        for own in next.opened { lane.reached.push(own.reached()) }
+        lane.opened_ahead.append_move(std.mem.replace(mut next.opened, []))
+        lane.ends = std.mem.replace(mut next.ends, record.hour.PlayEnds.nothing())
+        lane.reach = lane.ends.reach()
+        lane.idle.push(move next)
+        return
+    }
     lane.away = lane.away.saturating_sub(1)
     lane.texts.receive(next.texts_turn, next.passes, std.mem.replace(mut next.texts, []))
     next.passes.clear()
@@ -664,6 +782,15 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
     if next.fills {
         lane.has_come = lane.has_come || !next.is_given_up
         if next.slot.pair.hand_on() is .Some(own) { lane.stores.push(own) }
+        if next.is_made {
+            lane.ends = std.mem.replace(mut next.ends, record.hour.PlayEnds.nothing())
+            // What was opened while it was being made.
+            lane.ends.follow(lane.reached)
+            lane.reach = lane.ends.reach()
+            lane.ends_from = .Some((next.at, next.line))
+            let hour = next.at.at.hour
+            lane.reached.retain { own => own.goes_to(hour) }
+        }
     }
     let took = next.made_ns.saturating_sub(next.asked_ns).to_f64() / 1.0e9
     // Not those of a rest: with the first of them everything is opened.
