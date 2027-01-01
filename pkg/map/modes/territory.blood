@@ -230,9 +230,7 @@ struct Fault { province: u32, wrong: Wrong }
 
 @derive(Eq)
 enum Wrong {
-    NoRow
     NoCells
-    NotOfTheMap
     OwnerLink(u32)
     OwnerSlot
     HolderLink(u32)
@@ -242,9 +240,7 @@ enum Wrong {
 
 fn Wrong.text(wrong: Wrong, province: u32, hour: map.hour.Hour) -> str {
     match wrong {
-        .NoRow => "hour ${hour.hour() ?? 0} has no recorded row for map province $province"
         .NoCells => "hour ${hour.hour() ?? 0} does not record province $province's state, owner and controller"
-        .NotOfTheMap => "recorded province $province is absent from map/definition.csv"
         .OwnerLink(number) => missing_link(number, "owner")
         .OwnerSlot => "owner country slot exceeds the border key range"
         .HolderLink(number) => missing_link(number, "controller")
@@ -286,6 +282,9 @@ priv fn place_of_number(by_number: [u32], viewer: map.reads.Viewer, number: u32)
 
 /// Fills the lists by province from `ids` and the numbers beside them: `one` the states, `two` the owners, `three` the holders. The answer
 /// is the lowest province at which something is wrong.
+///
+/// After a patch or an update of a mod the files may have another map than the campaign had. A province that the recording doesn't know has nobody and no colour then, one that the files don't know is left out, and all others stand. The
+/// table of the provinces is whole here, so this is never said of rows that are missing.
 priv fn Territory.paint(mut territory: Territory, viewer: map.reads.Viewer) -> Option<Fault> {
     let count = territory.ground.kinds.len()
     map.reads.fill(mut territory.holders, count, 0u32)
@@ -296,7 +295,7 @@ priv fn Territory.paint(mut territory: Territory, viewer: map.reads.Viewer) -> O
     map.reads.fill(mut territory.first_held, viewer.slots.len(), map.reads.NO_SLOT)
     territory.nobody.clear()
     let fault: Option<Fault> = .None
-    let there: u64 = 0
+    let (there, left_out): (u64, u64) = (0, 0)
     for at in 0..territory.ids.len() {
         let id = territory.ids[at]
         let kind = if id.to_u64() < count { territory.ground.kinds[id.to_u64()] } else { NO_PROVINCE }
@@ -305,18 +304,16 @@ priv fn Territory.paint(mut territory: Territory, viewer: map.reads.Viewer) -> O
         let known = state != map.reads.NOTHING && owner != map.reads.NOTHING && holder != map.reads.NOTHING
         if known && id.to_u64() < count { territory.all_states[id.to_u64()] = state.to_u32() }
         if known && (kind == IS_SEA || (kind == IS_LAKE && holder == 0)) { continue }
-        let wrong: Option<Wrong> = if !known { .Some(.NoCells) } else if kind == NO_PROVINCE { .Some(.NotOfTheMap) } else { territory.paint_one(viewer, id, state.to_u32(), owner.to_u32(), holder.to_u32()) }
+        if known && kind == NO_PROVINCE {
+            left_out += 1
+            continue
+        }
+        let wrong: Option<Wrong> = if !known { .Some(.NoCells) } else { territory.paint_one(viewer, id, state.to_u32(), owner.to_u32(), holder.to_u32()) }
         if wrong is .Some(held) && (fault is .None || (fault is .Some(before) && id < before.province)) { fault = .Some(Fault { province: id, wrong: held.clone() }) }
     }
-    if there == territory.ground.named { return fault }
-    // Somebody is missing: who has the lowest number.
-    let marks = Vec.filled(count, false)
-    for id in territory.ids { if id.to_u64() < count { marks[id.to_u64()] = true } }
-    for id in 1..count {
-        if marks[id] || territory.ground.kinds[id] == NO_PROVINCE { continue }
-        if fault is .None || (fault is .Some(before) && id.to_u32() < before.province) { fault = .Some(Fault { province: id.to_u32(), wrong: .NoRow }) }
-        break
-    }
+    let unknown = territory.ground.named.saturating_sub(there)
+    if unknown > 0 { territory.warnings.push("The map in today's files has provinces that the recording doesn't know ($unknown). They have no owner and no colour.") }
+    if left_out > 0 { territory.warnings.push("The recording has provinces that the map in today's files doesn't know ($left_out). They are not drawn.") }
     fault
 }
 
