@@ -41,6 +41,8 @@ pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploa
     // The map's first picture has the icons of its divisions, as it has their flags. Whatever shows later is read when it is drawn.
     if given.ahead is .Some(view_) {
         let wanted = map.gui.sprites.Shelf.staying(ICON)
+        // Of a division that our country can't see well enough no template says what it shows.
+        if part.types.face(map.base.NO_INTEL_SPRITE) is .Some(face) { wanted.want(part.types.faces[face.to_u64()].path) }
         for own in view_.first.kinds { part.want_kind(own, given.ask.opening.options.graphics.nato_counters ?? false, mut wanted) }
         let mounted = given.basis.layers()
         if wanted.is_waiting() { part.brought = [wanted.read(given.basis.interface.stack(mounted), given.basis.decode, given.card)?] }
