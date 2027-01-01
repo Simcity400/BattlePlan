@@ -15,7 +15,7 @@ pub const NameGroupMember.TEMPLATE_REFERENCE: engine.memory.Field<NameGroupMembe
 pub const NameGroupMember.CACHED_NAME: engine.memory.Field<NameGroupMember, engine.memory.Text> = engine.memory.Field { offset: 0x60 }
 pub const NameGroupMember.ORDER: engine.memory.Field<NameGroupMember, i32> = engine.memory.Field { offset: 0x80 }
 pub const NameGroupMember.OVERRIDE_NAME: engine.memory.Field<NameGroupMember, engine.memory.Text> = engine.memory.Field { offset: 0x88 }
-priv const NameGroupMember.OVERRIDE_NAME_LENGTH: engine.memory.Field<NameGroupMember, u64> = engine.memory.Field { offset: 0x98 }
+pub const NameGroupMember.OVERRIDE_NAME_LENGTH: engine.memory.Field<NameGroupMember, u64> = engine.memory.Field { offset: 0x98 }
 pub const NameGroupMember.FLAG_A: engine.memory.Field<NameGroupMember, u8> = engine.memory.Field { offset: 0xa8 }
 pub const NameGroupMember.FLAG_B: engine.memory.Field<NameGroupMember, u8> = engine.memory.Field { offset: 0xa9 }
 /// The bytes from which a name is worked out.
@@ -28,6 +28,8 @@ pub const NameGroupMember.TEMPLATE_NAME_GROUP: engine.memory.Field<engine.equipm
 pub struct NameGroup {}
 pub const NameGroupMember.GROUP_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x029b_3cd8 }
 pub const NameGroupMember.GROUP_KEY: engine.memory.Field<NameGroup, engine.memory.Text> = engine.memory.Field { offset: 0x08 }
+/// The design that numbers a ship, if one does.
+pub const NameGroupMember.DESIGN: u64 = 0x50
 /// A group's hash lies behind its key.
 priv const GROUP_HASH_AT: u64 = 0x28
 

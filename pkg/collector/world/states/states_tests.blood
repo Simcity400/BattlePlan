@@ -193,7 +193,7 @@ test "each key of a list of modifiers comes to what it does when it is looked fo
 test "what stands without modifiers has no tree, and a list that can't be read says why for each key" {
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let nothing = alone(Root { address: 0, is_occupied: false })
-        assert nothing.keys.len() == 6 && nothing.keys[0].total == .Some(0) && nothing.keys[0].nodes.is_empty() && nothing.keys[0].failure.is_empty()
+        assert nothing.keys.len() == 8 && nothing.keys[0].total == .Some(0) && nothing.keys[0].nodes.is_empty() && nothing.keys[0].failure.is_empty()
         let lost = alone(Root { address: 0x5000, is_occupied: true })
         assert lost.keys.len() == 4 && lost.keys[0].key == game.values.native.resistance.OCCUPIED_TARGET && lost.keys[0].total.is_none() && !lost.keys[0].failure.is_empty()
     }

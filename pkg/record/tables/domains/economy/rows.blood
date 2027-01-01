@@ -530,6 +530,13 @@ pub struct PopulationTrees {
     pub national: Option<NationalPopulation>
 }
 
+/// A list of sources that all states of a holder share: it stands in the first of them, `state`, and is empty in the others.
+@derive(Eq, record.rows.Value)
+pub struct HolderTree {
+    pub state: u32
+    pub nodes: Vec<game.values.modifier_breakdown.Node>
+}
+
 @derive(Eq, record.rows.Value)
 pub struct NationalPopulation {
     /// National non-core access, conscription, conscription factor and growth.
@@ -561,6 +568,8 @@ pub struct StateBuildingInputRow {
     @record.rows.Row(nested: true) pub slot_category: record.rows.Recorded<Option<Vec<u8>>>
     @record.rows.Row(nested: true) pub resource_sources: record.rows.Recorded<Option<StateResourceTrees>>
     @record.rows.Row(nested: true) pub population_sources: record.rows.Recorded<Option<PopulationTrees>>
+    /// What changes how much fuel the country that holds the state can keep.
+    @record.rows.Row(nested: true) pub fuel_sources: record.rows.Recorded<Option<HolderTree>>
 }
 
 @derive(Eq, Copy, record.rows.Row)
@@ -1005,6 +1014,16 @@ pub struct ProductionLineModifiersRow {
     pub conversion_output: bool
     pub refit_output: bool
     pub converting: record.rows.Recorded<bool>
+    /// The names out of lists that the ships of a naval line have already.
+    @record.rows.Row(nested: true) pub ship_names: record.rows.Recorded<Option<Vec<ShipNameTaken>>>
+}
+
+/// `design`: whose list it is, if that isn't the line's own design.
+@derive(Eq, Copy, record.rows.Value)
+pub struct ShipNameTaken {
+    pub order: i32
+    pub is_ordered: bool
+    pub design: Option<u64>
 }
 
 /// `a * b / c` as the game computes it: the product wraps. None when `c` is zero or the quotient does not fit.

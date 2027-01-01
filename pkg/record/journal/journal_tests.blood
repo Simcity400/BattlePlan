@@ -27,12 +27,21 @@ test "the capture identity selects all the earlier insert widths and refuses an 
     assert bad.is_err()
     let contracts = record.tables.Table.MarketContractTerms.id().to_u64()
     let agencies = record.tables.Table.IntelligenceAgencies.id().to_u64()
-    assert widths[agencies] == 16 && widths[contracts] == 21
+    assert widths[agencies] == 17 && widths[contracts] == 21
     let deliveries = record.tables.Table.WarLendLeaseHistories.id().to_u64()
     let policies = record.tables.Table.IndustrialOrganisationPolicies.id().to_u64()
     let templates = record.tables.Table.CountryTemplateState.id().to_u64()
     assert widths[policies] == 5 && widths[templates] == 6
     let earlier_widths = widths.clone()
+    // The five columns that came last, all in one recorder.
+    for (table, column) in LATEST {
+        let at = table.id().to_u64()
+        assert table.column_place(column) == .Some(widths[at] - 1)
+        kinds[at].truncate(widths[at] - 1)
+        earlier_widths[at] = widths[at] - 1
+    }
+    let pre_missing = record.columnar.store.Store.new(store_shapes([]))
+    assert capture_columns(mut pre_missing, record.columnar.section.schema_digest(kinds))? == earlier_widths
     let sides = record.tables.Table.LandCombatSides.id().to_u64()
     kinds[sides].truncate(6)
     earlier_widths[sides] = 6

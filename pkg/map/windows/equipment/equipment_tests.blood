@@ -464,6 +464,21 @@ test "a list of ship names shows its first names, those afloat in grey, and says
         assert card.title == "Examples\n  HMS Heron\n  \u{11}gHMS Swan\u{11}!" && card.missing.is_empty()
         claims.in_yard(b"fish")
         assert example_names(texts, files.names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims)).missing.len() == 1
+        // A ship in production has its name out of the list of another design, and the line's own design has none.
+        let yard = NameClaims {}
+        let given: [record.tables.domains.economy.ShipNameTaken; 1] = [record.tables.domains.economy.ShipNameTaken { order: 1, is_ordered: false, design: .Some(5) }]
+        yard.take_line(.None, .Some(given[..]), { design => if design == 5 { .Some(b"Fish".to_vec()) } else { .None } })
+        let other = example_names(texts, files.names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(yard))
+        assert other.title == card.title && other.missing.is_empty()
+        // A yard that can't be read puts the free names in doubt, and a taken one stays taken.
+        let unread = NameClaims { unread_yard: .Some("lost") }
+        unread.take(b"FISH", 1, false)
+        let doubtful = example_names(texts, files.names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(unread))
+        assert doubtful.title == card.title && doubtful.missing == ["lost"]
+        // Without what was recorded of it the list is in doubt, as before.
+        let unknown = NameClaims {}
+        unknown.take_line(.Some(b"Fish".to_vec()), .None, { _ => .None })
+        assert example_names(texts, files.names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(unknown)).missing.len() == 1
         let refused = example_names(texts, files.names, .Ship, "Men", [], .Ok(2), .Ok(NameClaims {}))
         assert refused.title.is_empty() && refused.missing.len() == 1
     }

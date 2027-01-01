@@ -1,0 +1,103 @@
+/// What the country that holds a state does to its buildings: how much its forts weaken an attack, how well its anti-air protects it, and how much fuel it has room for.
+namespace map.windows.regions
+
+priv const MAX_FUEL: str = "max_fuel_building"
+
+/// The holder's row of totals.
+priv fn Facts.holder_totals(facts: Facts) -> record.tables.domains.presentation.CountryCounterInputRow fails { content.Refused } {
+    let slot = facts.slot(facts.state.controller)?
+    for raw in facts.desk.links.raws_of(slot) {
+        let found = map.cards.told(try facts.frame().find_by<record.tables.domains.presentation.CountryCounterInputRow>(raw.to_u64()))?
+        if found is .Some(row) { return row.clone() }
+    }
+    fail map.cards.refused("the country that holds the state has no CountryCounterInputs row")
+}
+/// One that the country hasn't is nothing. The place is that in `game.values.native.country.BUILDING_MODIFIER_KEYS`.
+priv fn Facts.holder_modifier(facts: Facts, key: u32) -> i64 fails { content.Refused } { modifier_in(facts.holder_totals()?.building_modifiers, key)? }
+priv fn modifier_in(recorded: record.rows.Recorded<Option<[Option<i64>; 4]>>, key: u32) -> i64 fails { content.Refused } {
+    let .Value(values) = recorded else { fail map.cards.refused("what the country adds to its buildings is not recorded") }
+    let own = map.cards.present(values, "what the country adds to its buildings was refused when read")?
+    let at = map.cards.present(std.slice.find_index(game.values.native.country.BUILDING_MODIFIER_KEYS, { held => held == key }), "modifier $key is not one of those for buildings")?
+    own[at] ?? 0
+}
+fn Facts.define(facts: Facts, group: str, name: str) -> i64 fails { content.Refused } { facts.desk.world.basis().rules.fixed5(group, name) catch { failure => fail map.cards.refused(failure.why) } }
+
+/// How much each level of a fort takes off an attack.
+@overflow(wrap)
+fn fort_penalty(base: i64, modifier: i64) -> i64 { (100_000 + modifier) * base / 100_000 }
+fn Facts.about_fort(facts: Facts, kind: content.names.buildings.BuildingType) -> str fails { content.Refused } {
+    let key = "${kind.name}_desc"
+    if !facts.desk.words.texts.defines(key) { return "" }
+    let modifier = 0i64
+    if kind.land_fort > 0 {
+        // Recorded long before that of coastal forts.
+        let .Value(held) = facts.holder_totals()?.attack_modifiers else { fail map.cards.refused("what the country adds to its land forts is not recorded") }
+        modifier = map.cards.present(held, "what the country adds to its land forts was refused when read")?.land_bunker_effectiveness_factor ?? 0
+    } else { modifier = facts.holder_modifier(game.values.modifier_keys.COASTAL_BUNKER_EFFECTIVENESS_FACTOR)? }
+    facts.say(key, [("VALUE", .Fixed5(fort_penalty(facts.define("NMilitary", "BASE_FORT_PENALTY")?, modifier)))])?
+}
+
+/// By how much bombs change their damage to industry and to everything else: below zero where the state is protected, as the game tells it. `levels`: of all kinds of anti-air, as they stand. `each`: what one of them does by itself. `tech` comes on top of it, and `industry` is as much as industry can be spared.
+@overflow(wrap)
+fn air_protection(levels: i64, each: i64, tech: i64, industry: i64) -> (i64, i64) {
+    let other = 100_000 + levels * tech + levels * each
+    (std.num.min(other, 100_000 + industry) - 100_000, other - 100_000)
+}
+/// The levels of every kind of anti-air that still stand in a state, each as often as its kind counts. `vouch` refuses a kind whose declaration today may be another than that of the recording.
+fn air_defence_levels<E>(standing: [(str, i64)], types: content.names.buildings.Buildings, vouch: (str) -> () fails E) -> i64 fails { content.Refused, E } {
+    let levels = 0i64
+    for (name, healthy) in standing {
+        if healthy <= 0 { continue }
+        // Whether it is anti-air at all is a word of the declaration too.
+        vouch(name)?
+        let .Some(kind) = kind_of(types, name) else { fail map.cards.refused("building type $name has no declaration") }
+        if kind.anti_air { levels = levels.wrapping_add(healthy.wrapping_mul(kind.air_defence.to_i64())) }
+    }
+    levels
+}
+/// The numbers of the line about it: industry, everything else, and what the levels do by themselves. A country can spare its industry where no anti-air stands, so a recording that doesn't say what it adds refuses there too.
+fn air_defence_of(recorded: record.rows.Recorded<Option<[Option<i64>; 4]>>, levels: i64, each: i64) -> (i64, i64, i64) fails { content.Refused } {
+    let (spared, other) = air_protection(levels, each, modifier_in(recorded, game.values.modifier_keys.TECH_AIR_DAMAGE_FACTOR)?, modifier_in(recorded, game.values.modifier_keys.INDUSTRY_AIR_DAMAGE_FACTOR)?)
+    (spared, other, levels.wrapping_mul(each))
+}
+/// How well the whole state is protected, whichever of its buildings is pointed at.
+fn Facts.air_defence_text(facts: Facts) -> str fails { content.Refused } {
+    let types = buildings_of(facts.desk.world)?
+    let standing = standing_in(facts.desk.frame, .StateBuildings, facts.state.id)?
+    let rows = [(standing.names[at].clone(), standing.rows[at].healthy_level.to_i64()) for at in 0..standing.names.len()]
+    let levels = air_defence_levels(rows, types, { name => facts.desk.world.basis().building_rules.key(name)? })?
+    let (spared, other, alone) = air_defence_of(facts.holder_totals()?.building_modifiers, levels, facts.define("NAir", "AA_INDUSTRY_AIR_DAMAGE_FACTOR")?)?
+    "${game.text.trim_end(facts.say("AIR_DEFENSE_IN_STATE", [("TOT_INDUSTRY", .Fixed5(spared)), ("TOT", .Fixed5(other)), ("AA", .Fixed5(alone))])?)}"
+}
+
+/// How much fuel the levels give room for in the end.
+@overflow(wrap)
+fn fuel_room(level: i64, each: i64, modifier: i64) -> i64 { level * each * (100_000 + modifier) / 100_000 }
+/// The line about it and whose doing it is. Empty where the building gives no room or the country changes nothing.
+fn Facts.fuel_text(facts: Facts, kind: content.names.buildings.BuildingType, level: i32) -> str fails { content.Refused } {
+    let authored = content.script.modifiers.Modifiers.default()
+    authored.read_all(kind.country_modifiers)
+    let each = 0i64
+    for own in authored.values { if own.name == MAX_FUEL { each = own.value } }
+    for child in authored.children { for own in child.values { if own.name == MAX_FUEL { each = own.value } } }
+    if level <= 0 || each <= 0 { return "" }
+    let key = game.values.modifier_keys.MAX_FUEL_FACTOR
+    let modifier = facts.holder_modifier(key)?
+    if modifier == 0 { return "" }
+    let line = facts.say("MAX_FUEL_BY_STATES_FACTOR_TOOLTIP", [("FACTOR", .Fixed5(modifier)), ("TOTAL", .Fixed5(fuel_room(level.to_i64(), each, modifier)))])?
+    "$line\n${map.base.with_newlines(facts.source_lines(facts.fuel_sources(facts.state.id, modifier)?, key, "  ")?, 1)}"
+}
+/// They stand in the first state of the holder alone, once a day. Another sum than that of this hour is of another day.
+priv fn Facts.fuel_sources(facts: Facts, state: u32, modifier: i64) -> Vec<game.values.modifier_breakdown.Node> fails { content.Refused } {
+    let unlike = "whose doing the room for fuel is was last recorded for another holder or another value"
+    let here = facts.holder_tree(state)?
+    let whole = if here.state == state { here } else { facts.holder_tree(here.state)? }
+    if whole.state != here.state || whole.nodes.is_empty() || whole.nodes[0].value != modifier { fail map.cards.refused(unlike) }
+    whole.nodes.clone()
+}
+priv fn Facts.holder_tree(facts: Facts, state: u32) -> record.tables.domains.economy.HolderTree fails { content.Refused } {
+    let inputs = building_inputs(facts.desk, state)?
+    if facts.slot(inputs.controller)? != facts.slot(facts.state.controller)? { fail map.cards.refused("whose doing the room for fuel is was last recorded for another holder") }
+    let .Value(held) = inputs.fuel_sources else { fail map.cards.refused("whose doing the room for fuel is is not recorded") }
+    map.cards.present(held, "whose doing the room for fuel is was refused when read")?
+}

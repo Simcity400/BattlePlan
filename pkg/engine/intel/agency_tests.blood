@@ -241,6 +241,7 @@ test "an agency's numbers keep their signs and its name every length" {
     let long = Vec.filled(40, 0x62u8)
     engine.politics.put_name(mut made.world.made, made.agencies[1] + NAME_AT, long)
     made.world.made.put_text(made.agencies[2] + NAME_AT, std.bytes.of_str("AGENCY"))
+    made.world.made.put_text(made.agencies[2] + engine.parts.IntelligenceAgency.ICON.offset, std.bytes.of_str("GFX_EYE"))
     let found = upgraded(made.world.made, false)
     assert found.walk.agencies == .Rows(3)
     assert found.rows[0] == IntelligenceAgencyRow {
@@ -252,11 +253,13 @@ test "an agency's numbers keep their signs and its name every length" {
         unknown_f0: std.u32.MAX
         created: 0x7f
         name: engine.country.RelationSubjectName { start: 0, len: 0 }
+        emblem: .None
         upgrade: AgencyUpgradeLevelsCurrent {}
     }
     assert found.rows[1].name == engine.country.RelationSubjectName { start: 0, len: 40 }
     assert found.rows[2].name == engine.country.RelationSubjectName { start: 40, len: 6 }
-    long.push_bytes(std.bytes.of_str("AGENCY"))
+    assert found.rows[2].emblem == .Some(engine.country.RelationSubjectName { start: 46, len: 7 })
+    long.push_bytes(std.bytes.of_str("AGENCYGFX_EYE"))
     assert found.names == long
     assert upgraded(made.world.made.without(agency + engine.parts.IntelligenceAgency.DEFENSE.offset + 7, 1), false).walk.agencies is .Unavailable(_)
     let none = made.world.made.clone()

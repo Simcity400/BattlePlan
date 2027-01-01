@@ -31,9 +31,17 @@ pub fn first_added_column(table: record.tables.Table) -> str {
         .StateBuildingInputs => "energy_sources"
         .NuclearStrikes => "impact_order"
         .MapEvents => "bombardment_order"
+        .CountryCounterInputs => "building_modifiers"
+        .ProductionLineModifiers => "ship_names"
+        .StateResistance => "activity"
         _ => ""
     }
 }
+
+/// The columns that came last, all in one recorder.
+priv const LATEST: [(record.tables.Table, str); 5] = [
+    (.IntelligenceAgencies, "emblem"), (.CountryCounterInputs, "building_modifiers"), (.StateBuildingInputs, "fuel_sources"), (.ProductionLineModifiers, "ship_names"), (.StateResistance, "activity")
+]
 
 /// Inserts carry one value for every column, without a count. Select the whole schema by the capture's identity
 /// before reading a manifest or rebuilding an open run. A short section alone is never evidence of an older schema.
@@ -41,7 +49,10 @@ pub fn capture_columns(mut store: record.columnar.store.Store, schema: [u8; 32])
     let kinds: Vec<Vec<record.rows.Kind>> = [held.shape.kinds.clone() for held in store.tables]
     if record.columnar.section.schema_digest(kinds) != schema {
         // Undo the extensions in reverse order. Each earlier recorder wrote a complete layout.
-        for table in [record.tables.Table.LandCombatSides, .IndustrialOrganisationHistory, .CountryTemplateState, .IndustrialOrganisationPolicies, .WarLendLeaseHistories, .IntelligenceAgencies, .MarketContractTerms, .Raids] {
+        for (table, column) in LATEST { if table.column_place(column) is .Some(width) { kinds[table.id().to_u64()].truncate(width) } }
+        let earlier: [record.tables.Table; 8] = [.LandCombatSides, .IndustrialOrganisationHistory, .CountryTemplateState, .IndustrialOrganisationPolicies, .WarLendLeaseHistories, .IntelligenceAgencies, .MarketContractTerms, .Raids]
+        for table in earlier {
+            if record.columnar.section.schema_digest(kinds) == schema { break }
             // The policy cooldown arrived after the size requirement and funds gain.
             if table == .IndustrialOrganisationPolicies && table.column_place("cooldown_modifier_raw") is .Some(width) {
                 kinds[table.id().to_u64()].truncate(width)

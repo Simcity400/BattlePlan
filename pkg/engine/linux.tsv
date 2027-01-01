@@ -223,6 +223,7 @@ army.NameGroupMember	0x88	0x88	recorder-linux/src/native/game/land/status.rs:474
 army.NameGroupMember	0x98	0x90	recorder-linux/src/native/game/land/status.rs:474
 army.NameGroupMember	0xa8	0xa8	recorder-linux/src/native/game/land/status.rs:469
 army.NameGroupMember	0xa9	0xa9	recorder-linux/src/native/game/land/status.rs:470
+army.NameGroupMember.DESIGN	0x50	0x50	recorder-linux/src/native/game/naval.rs:235
 army.OCCUPIED	0xd30	0xd30	hoi4:0x1572d5a
 army.OrdersGroup	0x8	0x8	recorder-linux/src/native/game/land/orders.rs:44
 army.OrdersGroup	0x38	0x38	recorder-linux/src/native/game/land/orders.rs:156
@@ -2049,6 +2050,7 @@ parts.NavalMission	0xc8	0xc8	recorder-linux/src/native/game/naval/movement.rs:15
 parts.NavalMission	0xe8	0xe8	engine-native-naval/src/naval_mission_inputs.rs:125
 parts.NavalMission	0xf0	0xf0	recorder-linux/src/native/game/naval/missions.rs:462
 parts.NavalMission	0xf8	0xf8	recorder-linux/src/native/game/naval/missions.rs:466
+parts.NavalProductionLine	0xf8	0xf8	hoi4:0x273d852
 parts.NavyLeader	0x8	0x8	recorder-linux/src/native/game/politics/leaders.rs:47
 parts.NavyLeader	0x130	0x130	recorder-linux/src/native/game/naval/details/weapons.rs:409
 parts.NavyLeader	0x148	0x148	recorder-linux/src/native/game/naval/details/weapons.rs:407
@@ -2458,6 +2460,7 @@ production.ResourceExchange	0xe9	0xe1	recorder-linux/src/native/game/supply/logi
 production.RocketLine	0x38	0x38	hoi4:0x2742db3
 production.RocketLine	0x40	0x40	hoi4:0x2742c6a
 production.RocketLine	0x60	0x60	recorder-linux/src/native/game/production/deliveries.rs:333
+production.SHIP_NAME_STRIDE	0xb0	0xb0	hoi4:0xffa423
 production.SPEED_STAT	0x3e	0x3e	recorder-linux/src/native/game/air/raids/instances/speed.rs:19
 production.SUPPLY_CONTROLLER	0x10	0x10	engine-railways/src/sprovince_supply_data.rs:11
 production.SUPPLY_FLAGS	0x18	0x18	engine-railways/src/sprovince_supply_data.rs:15
@@ -2561,6 +2564,8 @@ projects.ProjectStateMachine	0xa4	0x80	recorder-linux/src/native/game/projects/p
 projects.REQUIRED_STRIDE	0x10	0x10	recorder-linux/src/native/game/supply/occupation/garrisons.rs:72
 projects.ROLE_VISIBLE_AT	0x48	0x48	recorder-linux/src/native/game/politics/leaders.rs:217
 projects.ROSTER_ENTRIES_AT	0xa0	0xa0	recorder-linux/src/native/game/projects/scientists.rs:62
+projects.RUNNING_KEY	0x8	0x8	hoi4:0x23a116a
+projects.RUNNING_STRIDE	0x28	0x28	hoi4:0x23a1807
 projects.Resistance	0x8	0x8	recorder-linux/src/native/game/supply/occupation/resistance.rs:357
 projects.Resistance	0x10	0x10	recorder-linux/src/native/game/supply/occupation/resistance.rs:366
 projects.Resistance	0x18	0x18	recorder-linux/src/native/game/supply/occupation/resistance.rs:367
@@ -2575,9 +2580,12 @@ projects.Resistance	0x118	0x108	recorder-linux/src/native/game/supply/occupation
 projects.Resistance	0x208	0x1e8	recorder-linux/src/native/game/supply/occupation/resistance.rs:24
 projects.Resistance	0x210	0x1f0	recorder-linux/src/native/game/supply/occupation/resistance.rs:25
 projects.Resistance	0x228	0x208	recorder-linux/src/native/game/supply/occupation/resistance.rs:26
+projects.Resistance	0x240	0x220	hoi4:0x23a17e8
 projects.Resistance	0x258	0x238	recorder-linux/src/native/game/supply/occupation/resistance.rs:28
 projects.Resistance	0x2d0	0x2b0	recorder-linux/src/native/game/supply/occupation/resistance.rs:29
 projects.Reward	0x8	0x8	recorder-linux/src/native/game/projects/pool.rs:335
+projects.Running	0x8	0x8	hoi4:0x23a1800
+projects.Running	0x1c	0x1c	hoi4:0x23a1812
 projects.SCIENTIST_MODIFIERS_AT	0x58	0x58	recorder-linux/src/native/game/projects/scientists.rs:17
 projects.STATES	0x18	0x18	recorder-linux/src/native/game/projects/pool.rs:39
 projects.STATES	0xe8	0xa8	recorder-linux/src/native/game/projects/pool.rs:40
@@ -2862,7 +2870,6 @@ ship.MEMBER_NAVAL_HITS	0x180	0x180	recorder-linux/src/native/game/naval/details/
 ship.MEMBER_SPRITE	0x88	0x88	recorder-linux/src/native/game/naval/details/ships.rs:177
 ship.MEMBER_TYPE_NAME	0x68	0x68	recorder-linux/src/native/game/naval/details/ships.rs:176
 ship.ModifierName	0x4	0x4	recorder-linux/src/native/game/naval/details/weapons/doctrine.rs:52
-ship.NAMING_EQUIPMENT	0x50	0x50	recorder-linux/src/native/game/naval.rs:235
 ship.NameGenerator.PREFIX	0x10	0x10	recorder-linux/src/native/game/naval/details/weapons/doctrine.rs:28
 ship.NameGenerator.SUFFIX	0x30	0x30	recorder-linux/src/native/game/naval/details/weapons/doctrine.rs:30
 ship.NavalCombat	0x18	0x18	recorder-linux/src/native/game/naval/details.rs:232

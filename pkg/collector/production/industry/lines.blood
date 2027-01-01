@@ -130,14 +130,15 @@ fn modifiers_of(country: engine.memory.Country, mut log: collector.raw.Log) -> R
             log.fail_tables(collector.production.HERE)
             return .Err(refused.clone())
         }
-        .Ok([modified_row(line, found.efficiencies) for line in found.lines])
+        .Ok([modified_row(line, found) for line in found.lines])
     }
 }
-priv fn modified_row(line: engine.production.ProductionModifiersLine, efficiencies: [i64]) -> record.tables.domains.economy.ProductionLineModifiersRow {
+priv fn modified_row(line: engine.production.ProductionModifiersLine, found: engine.production.ProductionModifiersBuffers) -> record.tables.domains.economy.ProductionLineModifiersRow {
     record.tables.domains.economy.ProductionLineModifiersRow {
         line: line.handle, country: line.country, variant: line.variant, organisation: line.organisation, kind: line.kind, active_factories: line.active_factories, resource_penalty_raw: line.resource_penalty
         organisation_dirty: line.organisation_dirty, conversion: record.rows.Retired { value: false }, bonuses: line.bonuses
-        factory_efficiencies: efficiencies[line.efficiencies[0]..line.efficiencies[0] + line.efficiencies[1]].to_vec()
+        factory_efficiencies: found.efficiencies[line.efficiencies[0]..line.efficiencies[0] + line.efficiencies[1]].to_vec()
         naval_efficiency: line.naval_efficiency, naval_output: line.naval_output, licensed: line.licensed, conversion_output: line.conversion_output, refit_output: line.refit_output, converting: .Value(line.conversion)
+        ship_names: .Value(if line.names is .Some(at) { .Some([record.tables.domains.economy.ShipNameTaken { order: one.order, is_ordered: one.is_ordered, design: one.design } for one in found.names[at[0]..at[0] + at[1]]]) } else { .None })
     }
 }

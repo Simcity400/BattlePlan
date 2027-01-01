@@ -33,9 +33,7 @@ fn Facts.show_occupation(facts: Facts, mut out: map.windows.land_combat.host.Bin
 
 priv fn Facts.resistance_text(facts: Facts, row: record.tables.domains.politics.StateResistanceRow, mut lines: map.cards.Lines) -> str fails { content.Refused } {
     facts.desk.rows().resistance_lines(row, mut lines)?
-    if row.level > 0 {
-        lines.refuse("RESISTANCE_CHANCE_FOR_ACTIVITY, RESISTANCE_CHANCE_FOR_GARRISON_PENETRATE, RESISTANCE_ACTIVITY_LIST_TITLE", "what the holder and the state add to the chances of resistance activity is not recorded")
-    }
+    facts.tell_activity(row, mut lines)
     lines.joined()
 }
 priv fn Facts.compliance_text(facts: Facts, row: record.tables.domains.politics.StateResistanceRow, mut lines: map.cards.Lines) -> str fails { content.Refused } {

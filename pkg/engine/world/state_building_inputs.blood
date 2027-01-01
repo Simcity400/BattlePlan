@@ -50,6 +50,10 @@ pub struct NationalPopulation {
     pub faction_share: Option<i64>
 }
 
+/// A list of sources that all states of a holder share: it stands in the first of them, `state`, and is empty in the others.
+@derive(Eq)
+pub struct HolderTree { pub state: u32, pub nodes: Vec<game.values.modifier_breakdown.Node> }
+
 /// Each group of values is `.None` when one of them could not be read.
 @derive(Eq)
 pub struct StateBuildingInputsRow {
@@ -69,6 +73,7 @@ pub struct StateBuildingInputsRow {
     pub slot_category: Option<Vec<u8>> = .None
     pub resource_sources: Option<StateResourceTrees> = .None
     pub population_sources: Option<PopulationTrees> = .None
+    pub fuel_sources: Option<HolderTree> = .None
 }
 
 /// The keys of the modifiers, looked up again when the game made its table anew.
@@ -212,6 +217,7 @@ pub fn StateBuildingInputsShare.read(share: StateBuildingInputsShare, mut output
     let known: Map<u32, CountryInputs> = Map.new()
     let sources = InputSources { countries, national: Map.new(), categories: Map.new() }
     let controller_states: Map<u32, u32> = Map.new()
+    let fuel_states: Map<u32, u32> = Map.new()
     let resource_keys: Vec<u32> = if share.resources is .Some(descriptors) { keys_of(descriptors) } else { [] }
     // What decides whether a modifier counts is read once for all states.
     let definitions = DefinitionMemo.try_with_capacity(resource_keys.len() + 16)
@@ -236,6 +242,7 @@ pub fn StateBuildingInputsShare.read(share: StateBuildingInputsShare, mut output
             inputs.resource_sources = resource_sources(state.pointer.wrapping_add(State.BASE_MODIFIERS.offset), descriptors, resource_keys, definitions)
         }
         inputs.population_sources = population_sources(share.game_state, countries, state.controller, by_controller, state.number, mut controller_states, definitions)
+        inputs.fuel_sources = fuel_sources(countries, state.controller, state.number, mut fuel_states, definitions)
         output.push(move inputs)
     }
 }
@@ -300,6 +307,18 @@ priv fn population_sources(game_state: u64, countries: engine.country.CountryRea
     let national = NationalPopulation { trees: move trees, has_factor: has_national_factor, faction_share }
     first.insert(country.canonical_slot, state)
     .Some(PopulationTrees { local: move local, has_factor, national_state: state, national: .Some(move national) })
+}
+
+/// Whose doing it is that a country holds more fuel or less.
+priv fn fuel_sources(countries: engine.country.CountryReader, raw: u32, state: u32, mut first: Map<u32, u32>, definitions: DefinitionMemo) -> Option<HolderTree> needs { engine.memory.Game } {
+    if raw.to_i32() <= 0 { return .None }
+    let country = (try countries.resolve(raw)).ok()?
+    if first.lookup(country.canonical_slot) is .Some(holder) { return .Some(HolderTree { state: holder, nodes: [] }) }
+    let keys = [game.values.modifier_keys.MAX_FUEL_FACTOR]
+    let walked = (try engine.politics.ModifierBreakdown.walk(country_accumulator(country.pointer), keys, definitions)).ok()?
+    let nodes = walked.contributing(keys[0]).ok()?
+    first.insert(country.canonical_slot, state)
+    .Some(HolderTree { state, nodes: move nodes })
 }
 
 /// A country's tree for a key need only be read once during a census. An empty tree

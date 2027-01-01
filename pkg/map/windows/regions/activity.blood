@@ -1,0 +1,43 @@
+/// How likely the resistance in a state does something, and how likely it gets past the garrison then.
+namespace map.windows.regions
+
+/// `level`: how strong the resistance is, of ten million. `most`: how likely it does something at its strongest.
+@overflow(wrap)
+fn activity_chance(level: i64, most: i64, modifier: i64) -> i64 { std.num.clamp((100_000 + modifier) * (level * 100_000 / 10_000_000 * most / 100_000) / 100_000, 0, 100_000) }
+@overflow(wrap)
+fn penetration_chance(strength: i64, least: i64, modifier: i64) -> i64 { std.num.clamp(std.num.max((100_000 + modifier) * (100_000 - strength) / 100_000, least), 0, 100_000) }
+
+/// The lines below what makes up the resistance, each by what it needs itself. Without any resistance there are none.
+fn Facts.tell_activity(facts: Facts, row: record.tables.domains.politics.StateResistanceRow, mut lines: map.cards.Lines) {
+    if row.level <= 0 { return }
+    lines.gap()
+    let lively = try facts.activity_line(row)
+    match lively { .Ok(own) => lines.text.push(own.clone()), .Err(refusal) => lines.refuse("RESISTANCE_CHANCE_FOR_ACTIVITY", refusal.why) }
+    let further = try facts.penetration_line(row)
+    match further { .Ok(own) => lines.text.push(own.clone()), .Err(refusal) => lines.refuse("RESISTANCE_CHANCE_FOR_GARRISON_PENETRATE", refusal.why) }
+    lines.refuse("RESISTANCE_ACTIVITY_LIST_TITLE", "what the resistance may do is not weighed")
+}
+/// What the holder, the state and their relation add to both chances.
+priv fn added_to(row: record.tables.domains.politics.StateResistanceRow) -> (i64, i64) fails { content.Refused } {
+    let .Value(held) = row.activity else { fail map.cards.refused("what the holder and the state add to the chances of resistance activity is not recorded") }
+    let .Some(own) = held else { fail map.cards.refused("what adds to the chances of resistance activity was refused when read") }
+    (own.chance, own.penetration)
+}
+priv fn Facts.activity_line(facts: Facts, row: record.tables.domains.politics.StateResistanceRow) -> str fails { content.Refused } {
+    let most = facts.define("NResistance", "RESISTANCE_ACTIVITY_CHANCE_AT_MAX_RESISTANCE")?
+    facts.say("RESISTANCE_CHANCE_FOR_ACTIVITY", [("CHANCE", .Fixed5(activity_chance(row.level, most, added_to(row)?.0)))])?
+}
+priv fn Facts.penetration_line(facts: Facts, row: record.tables.domains.politics.StateResistanceRow) -> str fails { content.Refused } {
+    let least = facts.define("NResistance", "RESISTANCE_ACTIVITY_MIN_GARRISON_PENETRATE_CHANCE")?
+    facts.say("RESISTANCE_CHANCE_FOR_GARRISON_PENETRATE", [("CHANCE", .Fixed5(penetration_chance(facts.garrison_strength()?, least, added_to(row)?.1)))])?
+}
+/// How well the garrison is filled, by its men or its equipment, whichever is less: what the pages show of it.
+priv fn Facts.garrison_strength(facts: Facts) -> i64 fails { content.Refused } {
+    for raw in facts.desk.links.raws_of(facts.slot(facts.state.controller)?) {
+        let found = map.cards.told(try facts.frame().find<record.tables.derived.GarrisonStrengthRow>(record.derive.pair_key(raw, facts.state.id)))?
+        let .Some(row) = found else { continue }
+        if row.strength is .Value(own) && row.reason == record.tables.derived.GarrisonStrengthRow.KNOWN { return own }
+        fail map.cards.refused("how well the garrison of state ${facts.state.id} is filled could not be worked out from what is recorded")
+    }
+    fail map.cards.refused("the garrison of state ${facts.state.id} has no recorded strength")
+}

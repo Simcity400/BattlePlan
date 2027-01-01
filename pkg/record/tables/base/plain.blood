@@ -178,6 +178,21 @@ pub struct OccupationHover {
     pub compliance_extra: game.values.occupation.EffectExtra
 }
 
+/// What the resistance is doing now, by the key of its definition, and how often at once.
+@derive(Eq, record.rows.Value)
+pub struct OccupationRunning {
+    pub key: Vec<u8>
+    pub amount: i32
+}
+
+/// What the holder, the state and their relation add to the chance that the resistance does something, and to the one that it gets past the garrison.
+@derive(Eq, record.rows.Value)
+pub struct OccupationActivity {
+    pub chance: i64
+    pub penetration: i64
+    pub running: Vec<OccupationRunning>
+}
+
 @derive(Eq, record.rows.Value)
 pub struct OccupationModifierSource {
     pub section: u8

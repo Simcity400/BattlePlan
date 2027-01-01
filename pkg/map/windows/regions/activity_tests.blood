@@ -1,0 +1,7 @@
+namespace map.windows.regions
+
+test "how likely the resistance does something, and how likely it gets past the garrison" {
+    // Paris in June 1942: 47.35 percent of resistance, and a garrison that is all but full.
+    assert activity_chance(4_735_000, 31_200, 0) == 14_773 && activity_chance(4_735_000, 31_200, -50_000) == 7_386 && activity_chance(10_000_000, 31_200, 900_000) == 100_000
+    assert penetration_chance(99_000, 2_000, 0) == 2_000 && penetration_chance(40_000, 2_000, 50_000) == 90_000 && penetration_chance(0, 2_000, 900_000) == 100_000
+}

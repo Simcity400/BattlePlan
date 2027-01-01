@@ -207,7 +207,11 @@ priv fn agency_insignia(texts: script.texts.Texts) -> Result<Option<map.windows.
     let rows = texts.rows().intelligence_agencies
     let found = texts.row_or_none(mut words, slot, .IntelligenceAgencies, rows.len(), { at => rows[at].country }) catch { why => return .Err(why.why.clone()) }
     let .Some(at) = found else { return .Err("The recording lacks the local player's agency.") }
-    if rows[at].created == 0 { .Ok(.None) } else { .Err("The recording lacks the agency insignia.") }
+    if rows[at].created == 0 { return .Ok(.None) }
+    let .Value(held) = rows[at].emblem else { return .Err("The recording lacks the agency insignia.") }
+    let .Some(name) = held else { return .Err("The agency insignia could not be read.") }
+    let sprite = std.text.from_utf8_slice(name) catch { _ => return .Err("The agency insignia has a non-UTF-8 name.") }
+    if sprite.is_empty() { .Ok(.None) } else { .Ok(.Some(.Sprite(sprite))) }
 }
 priv fn event_portrait(frame: record.derive.Frame, id: u32, category: i32) -> Result<Option<map.windows.host.Icon>, str> {
     let found = frame.find_by<record.tables.domains.presentation.CharacterPortraitRow>(id.to_u64()) catch { why => return .Err(why.why.clone()) }

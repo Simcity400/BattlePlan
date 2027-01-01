@@ -17,7 +17,7 @@ Refused (exit code 1), by name:
 the source that recorders were last given out with. Refused is a declaration that such a series is drawn by and that changed since under the
 same version, by its file and name: raise the version, and every recording gets its steps anew behind the next session. What a plain series
 rests on is found by the names in its source, from the drawings that say `is_plain` and from the lines that stand in columns on; a finding
-has a version of its own and is no part of it. Records and spaces make no difference.
+has a version of its own and is no part of it. Records and spaces make no difference, and neither do columns that a recorded table got at its end.
 
 The hours before a save can be drawn from an earlier recording now; what a file stores is drawn from its own as before. All 134 logs of uk8 (65,766,394 bytes) matched byte for byte.
 VERIFIED identifies the complete declaration lists in that order. An edit to either list goes through the usual check.
@@ -181,6 +181,16 @@ VERIFIED = (
 )
 
 
+COLUMNS = re.compile(r'(pub const \w+: Table = Table \{ id: \d+, name: "\w+", columns: "[^"]*)" \}')
+
+
+def only_longer(before, after):
+    """A recorded table that got more columns at its end. Each field is found by its name, and those that were there keep their number and their kind, so no series draws another line by it. One
+    that asks for a new column says so in its own source, which is another one then."""
+    earlier, now = COLUMNS.fullmatch(before.strip()), COLUMNS.fullmatch(after.strip())
+    return bool(earlier and now and now[1].startswith(earlier[1] + " "))
+
+
 def steps_digest(drawn):
     """Identify all the declarations used by the chart writer, including their names and source files."""
     digest = hashlib.sha256()
@@ -198,7 +208,7 @@ def changed_steps(earlier, now):
     if (steps_digest(before), steps_digest(after)) == VERIFIED:
         return []
     keys = sorted({*before, *after}, key=lambda key: ((after.get(key) or before[key])[0], key[1]))
-    return [f"{(after.get(key) or before[key])[0]}: {key[1]} is another one, and STEPS_VERSION is {version(now)} as before" for key in keys if before.get(key, ["", None])[1] != after.get(key, ["", None])[1]]
+    return [f"{(after.get(key) or before[key])[0]}: {key[1]} is another one, and STEPS_VERSION is {version(now)} as before" for key in keys if before.get(key, ["", None])[1] != after.get(key, ["", None])[1] and not (key in before and key in after and only_longer(before[key][1], after[key][1]))]
 
 
 def main(words):
