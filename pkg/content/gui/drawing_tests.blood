@@ -76,6 +76,24 @@ priv fn program_of(folder: str, files: [(str, str)]) -> Result<content.gui.pdxsh
     defer content.script.close_sample(move mount)
     try content.gui.pdxshader.program.read(mount.layers(), "gfx/FX/made.lua")
 }
+test "effects that are read side by side out of one mount say what each says alone, a file that is gone included" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-effects")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let files: Vec<(str, str)> = [("gfx/FX/defines_hlsl_dx11.fxh", "#define CreateSampler2D(a) a\n"), ("gfx/FX/made.fxh", "Includes = { \"gone.fxh\" } Code [[ static const float Half = 0.5f; ]]")]
+        for at in 0u32..8 { files.push(("gfx/FX/own$at.shader", "$EFFECT\n# $at")) }
+        let mount = content.script.sample_mount(folder.join("game")?, files)?
+        mount.words = sample_words()
+        defer content.script.close_sample(move mount)
+        let names = ["gfx/FX/own${at % 8}.shader" for at in 0u32..32]
+        let read = std.tasks.par_map_dynamic(names, 1) { name => try content.gui.pdxshader.program.read(mount.layers(), std.bytes.of_str(name)) }
+        for at in 0..names.len() {
+            // This one asks the files themselves, as nobody did before it.
+            let alone = content.gui.pdxshader.program.read_reported(mount.layers(), std.bytes.of_str(names[at]))?
+            assert read[at] is .Ok(own) && own.identity == alone.identity && own.dependencies == alone.dependencies && own.pixel == alone.pixel && own.common == alone.common && own.header == alone.header && own.techniques == alone.techniques && own.warnings.contains("shader include \"gfx/FX/gone.fxh\" not loaded")
+        }
+    }
+}
 test "an effect: its includes first, its states by name, and the whole text for the compiler" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-effect")?

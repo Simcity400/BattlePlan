@@ -41,7 +41,7 @@ pub enum LayerRole { Vanilla, Builtin, UserDirectory, Dlc, Mod, AboveMods, Visua
 pub enum LayerSource { Folder(str), Archive(str) }
 
 /// Which of the mounted layers a reader sees.
-@derive(Copy, Eq, Ord, content.kept.Keep)
+@derive(Copy, Eq, Ord, std.arena.Ordinal, content.kept.Keep)
 pub enum Sees {
     /// The recorded layers; artwork may come from the visual mods.
     Recorded
