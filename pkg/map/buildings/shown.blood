@@ -46,8 +46,8 @@ priv struct HourBefore {
 }
 
 /// Which groups hang on each lot, behind them those of each place of the fog and those of each harbour's sea: where the stretch of each begins in `owners`, and the end. The still map alone says it, so it
-/// outlives an hour that says nothing of buildings, as under a hand that drags. `counts`: of how many of each, of how many places and of how many groups.
-priv struct Hanging { counts: [u64; 5] = [0; 5], starts: Vec<u32> = [], owners: Vec<u32> = [] }
+/// outlives an hour that says nothing of buildings, as under a hand that drags. `counts`: of how many of each, of how many places and of how many groups, and behind them the version of that map.
+priv struct Hanging { counts: [u64; 6] = [0; 6], starts: Vec<u32> = [], owners: Vec<u32> = [] }
 
 /// The stretch of the map whose figures were handed to the crowd.
 @derive(Copy, Eq)
@@ -132,8 +132,8 @@ fn BuildingsShown.fit(mut shown: BuildingsShown, buildings: Buildings) {
 }
 
 /// Takes another hour. When the time goes on, what the view remembers stays; when it does not (`goes_on` = false), every building begins
-/// whole and unseen, as in a game that was just loaded. The hour itself is asked for in `through` and `finish`.
-pub fn BuildingsShown.take(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, goes_on: bool) {
+/// whole and unseen, as in a game that was just loaded. The hour itself is asked for in `through` and `finish`. `version`: of the still map that the buildings are of.
+pub fn BuildingsShown.take(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, goes_on: bool, version: u64 = 0) {
     let _ = hour.turn
     shown.fit(buildings)
     if !goes_on {
@@ -142,15 +142,15 @@ pub fn BuildingsShown.take(mut shown: BuildingsShown, buildings: Buildings, hour
         shown.last_view = .None
         shown.crowd.restart()
     }
-    shown.wake(buildings, hour)
+    shown.wake(buildings, hour, version)
     shown.is_dirty = true
 }
 /// Looks for what this hour says otherwise than the one before, and lets go of the groups that hang on it.
-priv fn BuildingsShown.wake(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour) {
+priv fn BuildingsShown.wake(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, version: u64) {
     let (lots, fogs, seas) = (hour.lots.len(), hour.fog.len(), hour.harbours.len())
     if shown.before.built.len() != lots || shown.before.fog.len() != fogs || shown.before.harbours.len() != seas || shown.before.ports.len() != buildings.groups.len() {
         shown.before = HourBefore.of(buildings, hour)
-        let counts = [lots, fogs, seas, buildings.stands.len(), buildings.groups.len()]
+        let counts = [lots, fogs, seas, buildings.stands.len(), buildings.groups.len(), version]
         if shown.hanging.counts != counts { shown.hanging = Hanging.of(buildings, counts) }
         return shown.unsettle()
     }
@@ -186,7 +186,7 @@ priv fn HourBefore.of(buildings: Buildings, hour: BuildingsHour) -> HourBefore {
         built: [BuiltLot { turn: if own.turn == hour.turn && own.row.level > 0 { 1 } else { 0 }, row: own.row } for own in hour.lots], fog: hour.fog.clone(), harbours: hour.harbours.clone(), ports: [hour.has_port(group.province) for group in buildings.groups]
     }
 }
-priv fn Hanging.of(buildings: Buildings, counts: [u64; 5]) -> Hanging {
+priv fn Hanging.of(buildings: Buildings, counts: [u64; 6]) -> Hanging {
     let (lots, fogs, seas) = (counts[0], counts[1], counts[2])
     let owners: Vec<(u32, u32)> = []
     for number in 0..buildings.groups.len() {

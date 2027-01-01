@@ -196,6 +196,10 @@ test "new buildings grow, a few in each picture, and a ruin stays one between tw
     let stands_again = fresh.is_settled == [true, true] && fresh.memories[2].model == 22
     fresh.take(buildings, ruined, true)
     assert stands_again && fresh.is_settled == [true, false]
+    fresh.withdraw()
+    fresh.take(buildings, again, false, 7)
+    fresh.is_still = true
+    assert fresh.hanging.counts[5] == 7 && fresh.hanging.owners.len() > 0
     fresh.take(buildings, hour, false)
     fresh.near = 0
     fresh.go_through(buildings, hour, 1, true, mut allowed)
