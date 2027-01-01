@@ -53,8 +53,15 @@ fn Adapter.requested_features(a: Adapter, extensions: Vec<str>, features: bgpu_t
     PhysicalDeviceFeatures.requested(a.properties, a.features, extensions, features, a.downlevel, a.private_caps)
 }
 
+/// Shaders, layouts and pipelines are made by a few threads, for the driver keeps memory for each thread that ever makes one (native/makers.c). Bind groups, buffers and pictures cost none, and are made in the middle of a picture.
 fn Adapter.load_device(a: Adapter, handle: bgpu_vk.DeviceHandle) -> bgpu_vk.Device needs { bgpu_hal.Gpu } {
-    bgpu_vk.Device.load_partial(a.instance.raw, handle, std.num.min(a.properties.device_api_version, bgpu_vk.API_VERSION_1_3))
+    let d = bgpu_vk.Device.load_partial(a.instance.raw, handle, std.num.min(a.properties.device_api_version, bgpu_vk.API_VERSION_1_3))
+    d.create_shader_module_fp = System.few_make(handle.raw, 0, d.create_shader_module_fp)
+    d.create_descriptor_set_layout_fp = System.few_make(handle.raw, 1, d.create_descriptor_set_layout_fp)
+    d.create_pipeline_layout_fp = System.few_make(handle.raw, 2, d.create_pipeline_layout_fp)
+    d.create_graphics_pipelines_fp = System.few_make(handle.raw, 3, d.create_graphics_pipelines_fp)
+    d.create_compute_pipelines_fp = System.few_make(handle.raw, 4, d.create_compute_pipelines_fp)
+    d
 }
 
 /// The rest of a device, once Vulkan has made it. If this fails, the Vulkan device is still the caller's.

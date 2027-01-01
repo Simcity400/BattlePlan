@@ -61,7 +61,10 @@ fn Refs.release(move r: Refs, c: Context) needs { bgpu_hal.Gpu } {
         let keys = passes.keys_view()
         for i in 0..keys.len() { if passes.lookup(keys[i]) is .Some(pass) { c.raw.destroy_render_pass(pass) } }
         c.raw.destroy_descriptor_set_layout(c.empty_descriptor_set_layout)
-        if !c.is_borrowed { c.raw.destroy_device() }
+        if !c.is_borrowed {
+            System.few_forget(c.raw.handle.raw)
+            c.raw.destroy_device()
+        }
     })
 }
 
