@@ -61,3 +61,51 @@ test "a place beside the layer is shaded as the shader has it, and laid over oth
     assert std.text.contains(over, "clip( 0.5f - bpBeside );") && !std.text.contains(over, "vOut")
     assert zooming("float4 other() { return 1.0f; }") is .None && zoomed_over("float4 other() { return 1.0f; }") is .None
 }
+
+test "kept land that was sent from a full card doesn't come and go with every small thing beside it" {
+    let (sent, granted, layer): (SentAway, u64, u64) = (SentAway {}, 1000, 300)
+    let (is_there, made): (bool, u32) = (false, 0)
+    for round in 0..1000u64 {
+        // Something small comes and goes, and with it the program is over its share or the layer just fits.
+        let used = (if round % 2 == 0 { 690u64 } else { 710 }) + if is_there { layer } else { 0 }
+        let left = granted.saturating_sub(used)
+        if is_there && left == 0 {
+            is_there = false
+            sent.stays()
+            sent.goes(layer)
+        } else if !is_there && layer <= sent.may_take(left, false) {
+            is_there = true
+            made += 1
+        }
+    }
+    assert made == 1 && !is_there
+    // With clearly more room it is back, and then only what is left counts.
+    assert sent.may_take(600, false) == 600 && sent.may_take(599, false) == 0 && sent.may_take(10, true) == 10
+}
+
+test "kept land is back each time that somebody has looked into a game beside it, however often" {
+    let sent = SentAway {}
+    for _ in 0..5u32 {
+        for _ in 0..301u32 { sent.stays() }
+        sent.goes(300)
+        assert sent.may_take(599, false) == 0 && sent.may_take(600, false) == 600
+    }
+    // Gone again at once it asks for more each time.
+    for more in [1200u64, 2400] {
+        sent.stays()
+        sent.goes(300)
+        assert sent.may_take(more - 1, false) == 0 && sent.may_take(more, false) == more
+    }
+}
+
+test "two layers that each fit into what is left of a card, but not together, are not both made" {
+    let (left, made): (Option<u64>, u64) = (.Some(500), 0)
+    for wants in [300u64, 300, 150] {
+        if left is .Some(bytes) && wants > bytes { continue }
+        made += wants
+        left = left_behind(left, 0, wants)
+    }
+    assert made == 450 && left == .Some(50)
+    // One that has shrunk gives nothing to the next in the same picture, and where nobody can tell nothing is told.
+    assert left_behind(.Some(50), 300, 0) == .Some(50) && left_behind(.None, 0, 300) is .None
+}

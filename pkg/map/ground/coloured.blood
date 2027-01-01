@@ -168,6 +168,8 @@ pub struct ColouredGround {
     /// Goes to the view with it. None where that can't be had.
     rested: Vec<RestedLand> = []
     others: Vec<ColouredGround> = []
+    /// For the view that takes it: who tells how much of the card is left.
+    share: Vec<wgpu.CardShare> = []
     /// How high it stood when the colours were made.
     made_at: f32 = 0.0
     /// How high the eye stood in the picture before: while that changes the colours of borders and snow do, and nothing is begun.
@@ -213,6 +215,7 @@ fn ColouredGround.release(mut own: ColouredGround) needs { wgpu.Gpu } {
     own.drop_layers()
     for rested in mut own.rested { rested.release() }
     for other in mut own.others { other.release() }
+    for share in own.share { share.release() }
 }
 priv fn ColouredGround.drop_layers(mut own: ColouredGround) needs { wgpu.Gpu } {
     own.out.tied.untie()
@@ -267,7 +270,7 @@ fn put_colour_reads(shown: LandShown, constants: map.base.Constants, mut out: Ve
 }
 
 /// Finds what of the ground has to be shaded for this picture. Whether commands that were finished ahead no longer fit.
-fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f32, has_rest: bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f32, has_rest: bool, left: Option<u64>, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     let was_busy = !own.fills.is_empty()
     own.fills.clear()
     let (seen, first) = (given.seen, constants.frame(0))
@@ -335,7 +338,7 @@ fn ColouredGround.prepare(mut own: ColouredGround, given: GroundGiven, lowest: f
     }
     let scale = own.scale
     own.wanted = Region { west: (ends[0] * scale).floor().to_i64() - RIM, north: (-ends[3] * scale).floor().to_i64() - RIM, east: (ends[2] * scale).ceil().to_i64() + RIM, south: (-ends[1] * scale).ceil().to_i64() + RIM }
-    let changed = own.fit_layers(card)?
+    let changed = own.fit_layers(left, card)?
     if own.layers.is_empty() {
         own.lose("no layers")
         return was_busy || changed
@@ -413,7 +416,7 @@ priv fn ColouredGround.recolour(mut own: ColouredGround, copies: [f32], mut out:
 priv fn ColouredGround.room(own: ColouredGround) -> i64 { if own.waits || own.stood == STAYS_READY || own.quiet < 2 { 0 } else { A_PICTURE } }
 
 /// Layers as large as what is wanted, or none where the card makes none that large.
-priv fn ColouredGround.fit_layers(mut own: ColouredGround, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+priv fn ColouredGround.fit_layers(mut own: ColouredGround, left: Option<u64>, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let (wide, high) = (own.wanted.east - own.wanted.west, own.wanted.south - own.wanted.north)
     let fits = !own.layers.is_empty() && wide <= own.side[0].to_i64() && high <= own.side[1].to_i64()
     // Much larger ones than needed are of a camera that has gone.
@@ -426,6 +429,8 @@ priv fn ColouredGround.fit_layers(mut own: ColouredGround, card: wgpu.Card) -> b
     if wide + 64 > most || high + 64 > most || own.refused is .Some(texels) && wide * high >= texels { return had_some }
     own.side = [((wide + 64 + 255) / 256 * 256).to_u32(), ((high + 64 + 255) / 256 * 256).to_u32()]
     for at in 0..2u64 { own.side[at] = std.num.min(own.side[at], card.limits.texture_side) }
+    // 8 bytes a texel, and 4 for the sun's.
+    if left is .Some(bytes) && own.side[0].to_u64() * own.side[1].to_u64() * (if own.near { 12 } else { 8 }) > bytes { return had_some }
     for at in 0..(if own.near { 2 } else { 1 }) { match move (try new_layer(card, own.side, if at == 0 { map.base.SCENE_FORMAT } else { SUN_FORMAT })) {
         .Ok(layer) => own.layers.push(layer)
         .Err(fault) => {
@@ -514,6 +519,7 @@ pub fn ColouredGround.open(ground: Ground, relief: map.world.Relief, opening: Op
     let own = open_coloured(ground, relief, opening, false)?
     if move (try open_coloured(ground, relief, opening, true)) is .Ok(near) { own.others.push(near) }
     if move (try open_rested(ground, relief, opening)) is .Ok(rested) { own.rested.push(rested) }
+    if wgpu.CardShare.open(opening.card.about) is .Some(share) { own.share.push(share) }
     own
 }
 /// Takes them in the place of those it had.
@@ -521,11 +527,52 @@ pub fn GroundView.take_colours(mut view_: GroundView, move own: ColouredGround) 
     for old in mut view_.coloured { old.release() }
     for old in mut view_.rested { old.release() }
     view_.coloured.clear()
+    for old in view_.card_share { old.release() }
+    view_.card_share = std.mem.replace(mut own.share, [])
     view_.rested = std.mem.replace(mut own.rested, [])
     let near = std.mem.replace(mut own.others, [])
     view_.coloured.push(own)
     for other in move near { view_.coloured.push(other) }
 }
+/// Land that was sent from a full card. Something small that comes and goes at the border would have it made and given back by turns, which costs more than no kept land at all. So it comes back only when twice as much is
+/// left as it gave back, and when it has to go again at once twice as much again. Land that was there for longer begins anew: another program came then, and may go.
+@derive(Copy)
+struct SentAway { asks: u64 = 0, was_there: u32 = 0 }
+/// A picture with kept land.
+fn SentAway.stays(mut own: SentAway) { own.was_there = std.num.min(own.was_there + 1, GIVES_BACK + 1) }
+fn SentAway.goes(mut own: SentAway, bytes: u64) {
+    own.asks = (if own.was_there > GIVES_BACK { bytes } else { std.num.max(own.asks, bytes) }).saturating_mul(2)
+    own.was_there = 0
+}
+/// What the kept land may take of what is left. `has_some`: it is there, and then only what is left counts.
+fn SentAway.may_take(own: SentAway, left: u64, has_some: bool) -> u64 { if has_some || left >= own.asks { left } else { 0 } }
+
+/// How many bytes of the card the kept land may still take. None where nobody can tell. Over its share the program gives all of it back: the land is drawn as ever then. And whether that was so.
+fn GroundView.room_for_kept(mut view_: GroundView) -> (Option<u64>, bool) needs { wgpu.Gpu } {
+    if view_.card_share.is_empty() { return (.None, false) }
+    let .Some(granted) = view_.card_share[0].ask() else { return (.None, false) }
+    let bytes: u64 = 0
+    for own in view_.coloured { bytes += bytes_of(own.layers) }
+    for own in view_.rested { bytes += bytes_of(own.layers) }
+    let left = granted.left()
+    if bytes != 0 { view_.sent_away.stays() }
+    if left > 0 || bytes == 0 { return (.Some(view_.sent_away.may_take(left, bytes != 0)), false) }
+    for own in mut view_.coloured {
+        if own.layers.is_empty() { continue }
+        own.lose("no room on the card")
+        own.drop_layers()
+    }
+    for own in mut view_.rested { if !own.layers.is_empty() { own.drop_layers() } }
+    view_.sent_away.goes(bytes)
+    (.Some(0), true)
+}
+fn bytes_of(layers: [map.base.CardPicture]) -> u64 {
+    let bytes: u64 = 0
+    for layer in layers { bytes += layer.size.width.to_u64() * layer.size.height.to_u64() * (match layer.format { .Rgba32Float => 16, .Rgba16Float => 8, _ => 4 }) }
+    bytes
+}
+/// What is left for the next one when somebody's layers have grown in this picture.
+fn left_behind(left: Option<u64>, before: u64, now: u64) -> Option<u64> { if left is .Some(bytes) { .Some(bytes.saturating_sub(now.saturating_sub(before))) } else { .None } }
 /// The colours of the ground are others now, or were never sent to the card.
 pub fn GroundView.lose_colours(mut view_: GroundView) {
     for own in mut view_.coloured { own.lose("others") }

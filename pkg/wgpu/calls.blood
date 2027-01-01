@@ -615,6 +615,15 @@ priv const MAPPED: u32 = 3
 /// Failures are asked for with `take_fault`. Where C may answer with no handle at all, the answer is an `Option`: the compiler
 /// ends the program over a zero anywhere else.
 pub shareable extern service Calls {
+    // Windows' own, for `CardShare`. Those of an object take the function from its table, and `this` is the object itself.
+    @target(os = "windows") priv fn load_library(@ptr name: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW";
+    @target(os = "windows") priv fn function_of(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    @indirect priv fn com_make_factory(function: u64, interface: ComName, out: u64) -> i32;
+    @indirect priv fn com_let_go(function: u64, this: u64) -> u32;
+    @indirect priv fn com_as_another(function: u64, this: u64, interface: ComName, out: u64) -> i32;
+    @indirect priv fn com_nth(function: u64, this: u64, index: u32, out: u64) -> i32;
+    @indirect priv fn com_describe(function: u64, this: u64, out: u64) -> i32;
+    @indirect priv fn com_memory(function: u64, this: u64, node: u32, group: u32, out: u64) -> i32;
     priv fn version() -> u32 = "wgpuGetVersion";
     priv fn create_instance(descriptor: CInstanceDescriptor) -> Option<CInstance> = "wgpuCreateInstance";
     priv fn keep_instance(instance: CInstance) = "wgpuInstanceAddRef";

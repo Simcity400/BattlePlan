@@ -115,7 +115,7 @@ fn RestedLand.release(mut own: RestedLand) needs { wgpu.Gpu } {
     own.out.laid.release()
     own.drop_layers()
 }
-priv fn RestedLand.drop_layers(mut own: RestedLand) needs { wgpu.Gpu } {
+fn RestedLand.drop_layers(mut own: RestedLand) needs { wgpu.Gpu } {
     own.out.tied.untie()
     for layer in own.layers { layer.release() }
     own.layers.clear()
@@ -130,7 +130,7 @@ fn RestedLand.lose(mut own: RestedLand) {
 }
 
 /// Finds whether the camera stands where fog or shadow lies on the land, and whether the land has to be shaded for that. `by_place`: whether the camera has stopped on land that it looked up and that is all there, and for how many pictures it has stood. Whether commands that were finished ahead no longer fit.
-fn RestedLand.prepare(mut own: RestedLand, given: GroundGiven, by_place: Option<(bool, u32)>, pauses: bool, squares: u64, card: wgpu.Card, mut constants: map.base.Constants) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+fn RestedLand.prepare(mut own: RestedLand, given: GroundGiven, by_place: Option<(bool, u32)>, pauses: bool, squares: u64, left: Option<u64>, card: wgpu.Card, mut constants: map.base.Constants) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let (seen, first, before) = (given.seen, constants.frame(0), (own.is_there, own.shades, own.is_led))
     let stands = own.camera == .Some((seen.camera, seen.size))
     own.camera = .Some((seen.camera, seen.size))
@@ -162,7 +162,7 @@ fn RestedLand.prepare(mut own: RestedLand, given: GroundGiven, by_place: Option<
     if stood == 1 { own.gone = 0 }
     own.is_led = is_whole && stood < GIVES_UP && !own.is_there && own.gone == 0
     if !own.is_there && (own.is_led || own.quiet == IS_QUIET) {
-        changed = own.fit_layers(given.scene, card)?
+        changed = own.fit_layers(given.scene, left, card)?
         if own.layers.is_empty() { own.is_led = false } else if own.is_led {
             own.strips += 1
             own.shades = own.strips
@@ -184,13 +184,13 @@ fn RestedLand.prepare(mut own: RestedLand, given: GroundGiven, by_place: Option<
 }
 
 /// Layers as large as the scene, or none where the card has no room for them.
-priv fn RestedLand.fit_layers(mut own: RestedLand, scene: [u32; 2], card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+priv fn RestedLand.fit_layers(mut own: RestedLand, scene: [u32; 2], left: Option<u64>, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let size = wgpu.Extent { width: scene[0], height: scene[1] }
     if own.layers.len() == 2 && own.layers[0].size == size { return false }
     let had_some = !own.layers.is_empty()
     own.drop_layers()
     // Those of a smaller window are gone too: they would not fit the scene.
-    if own.refused == .Some(scene) { return had_some }
+    if own.refused == .Some(scene) || left is .Some(bytes) && scene[0].to_u64() * scene[1].to_u64() * 32 > bytes { return had_some }
     for label in ["land at rest", "land at rest, of the sun"] {
         match move (try new_pixels(card, size, label)) {
             .Ok(layer) => own.layers.push(layer)
