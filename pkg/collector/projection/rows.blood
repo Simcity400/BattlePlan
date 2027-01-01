@@ -4,12 +4,18 @@ namespace collector.projection
 /// The rows that were told last, in the order in which the reader gave them.
 ///
 ///     let told = kept.tell(moment, outcome, [row_of(one) for one in found])
-pub struct Rows<R> { priv rows: Vec<R>, priv last: Last }
+pub struct Rows<R> {
+    priv rows: Vec<R>
+    priv last: Last
+    /// Reader places in key order. Only marked tables need this, while keys stand.
+    priv order: Vec<u32>
+}
 
-pub fn Rows.new<R>() -> Rows<R> { Rows { rows: [], last: Last.never() } }
+pub fn Rows.new<R>() -> Rows<R> { Rows { rows: [], last: Last.never(), order: [] } }
 /// Nothing that was told counts any more. The core says so when a world was lost.
 pub fn Rows.forget<R>(mut kept: Rows<R>) {
     kept.rows.clear()
+    kept.order.clear()
     kept.last = Last.never()
 }
 pub fn Rows.len<R>(kept: Rows<R>) -> u64 { kept.rows.len() }
@@ -31,6 +37,7 @@ pub fn Rows.missed<R>(mut kept: Rows<R>, table: record.tables.Table, at: Moment,
 ///
 /// Readers mostly give the same rows in the same order, so as long as the keys agree each row is looked at where it stands.
 pub fn Rows.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: Rows<R>, at: Moment, outcome: engine.memory.Outcome, move rows: Vec<R>) -> Told<R> {
+    kept.order.clear()
     let on = kept.last.take(at)
     let old = std.mem.take(mut kept.rows)
     let .Some(on) = on else {
@@ -71,35 +78,48 @@ pub fn Rows.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kep
 
 /// Tells a table of whose rows the reader knows which may be others: those with a mark. All are given, for they stay with him; each stands where it stood when the table was told last, and one without a mark says what it said. Without a mark for each, or when nothing stands, all are told as by `tell`.
 ///
-/// **Cost:** a look at each mark, and each marked row is rounded and compared. No other is copied or looked at.
+/// **Cost:** order the places once while the keys stand. Round and compare only the marked rows. The writer need only look at the columns that differ.
 pub fn Rows.tell_marked<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: Rows<R>, at: Moment, outcome: engine.memory.Outcome, rows: [R], marks: [bool]) -> Told<R> {
     let is_known = outcome is .Rows(count) && count == rows.len() && marks.len() == rows.len() && kept.rows.len() == rows.len() && kept.stands(at)
     if !is_known { return kept.tell(at, outcome, rows.to_vec()) }
-    let marked: Vec<R> = [rows[i].clone() for i in 0..rows.len() if marks[i]]
-    record.rows.round_rows(mut marked)
-    let places: Vec<u64> = [i for i in 0..rows.len() if marks[i]]
-    // Another key there is another row than the one that was told, and then all are held against what was told: before any of it is written over.
-    for next in 0..places.len() { if record.rows.Row.key(marked[next]) != record.rows.Row.key(kept.rows[places[next]]) { return kept.tell(at, outcome, rows.to_vec()) } }
+    let count: u64 = 0
+    // Only columns are rounded. Check every marked key before replacing even the first row.
+    for i in 0..marks.len() {
+        if !marks[i] { continue }
+        if record.rows.Row.key(rows[i]) != record.rows.Row.key(kept.rows[i]) { return kept.tell(at, outcome, rows.to_vec()) }
+        count += 1
+    }
     // What vouched for the rows vouched for those of the last time.
     let .Some(on) = kept.last.take(at) else { return kept.tell(at, outcome, rows.to_vec()) }
-    let changed: Vec<R> = []
-    for next in 0..places.len() {
-        let i = places[next]
-        if marked[next] != kept.rows[i] {
-            kept.rows[i] = marked[next].clone()
-            changed.push(marked[next].clone())
-        }
-    }
     kept.last.is_told(at)
+    if count == 0 { return .Same { on } }
+    if kept.order.is_empty() {
+        let keys: Vec<uint.U128> = [record.rows.Row.key(row) for row in kept.rows]
+        kept.order = record.rows.order_of(keys)
+    }
+    let all = record.rows.all_columns<R>()
+    let changed: Vec<R> = Vec.with_capacity(count)
+    let masks: Vec<u64> = Vec.with_capacity(count)
+    for place in kept.order {
+        let i = place.to_u64()
+        if !marks[i] { continue }
+        let row = rows[i].clone()
+        record.rows.Row.round(mut row)
+        let different = record.rows.Row.differing(row, kept.rows[i])
+        if different == 0 { continue }
+        kept.rows[i] = row.clone()
+        changed.push(move row)
+        masks.push(all & ~different)
+    }
     if changed.is_empty() { return .Same { on } }
-    let _ = by_key(mut changed)
-    .Changed { on, rows: move changed, gone: [], kept: [] }
+    .Changed { on, rows: move changed, gone: [], kept: move masks }
 }
 
 /// Tells a part of a table whose rows are given by their keys, hour after hour: `rows` are all there are now with a key in one of `covers`, and every other row is as it was. Both rise, and no two of `covers` touch the same key.
 ///
 /// It is for a table of which the reader knows whose rows may be others and not which: these are compared with those of the last hour.
 pub fn Rows.tell_part<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: Rows<R>, at: Moment, covers: [Range], move rows: Vec<R>) -> Told<R> {
+    kept.order.clear()
     let on = kept.last.take(at)
     let old = std.mem.take(mut kept.rows)
     let .Some(on) = on else { return .Unavailable(NOT_CONTINUED) }
