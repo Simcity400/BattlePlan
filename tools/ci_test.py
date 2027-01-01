@@ -252,7 +252,7 @@ class Runners(unittest.TestCase):
 
     def test_an_early_machine_ends_when_the_build_does_and_hands_nothing_over(self):
         steps = workflow("ci-machine")["jobs"]["early"]["steps"]
-        script = next(step["run"] for step in steps if step.get("name", "").startswith("Take what"))
+        script, unpack = (next(step["run"] for step in steps if step.get("name", "").startswith(name)) for name in ("Take what", "Unpack it"))
         for states, there, code in ((["going", "going", "success"], 4, 0), (["going", "failure"], 99, 1), (["going", "success", "success"], 99, 1), ([], 1, 0)):
             with self.subTest(states=states, there=there), tempfile.TemporaryDirectory() as folder:
                 Path(folder, "states").write_text("\n".join(states + states[-1:] * 5) + "\n", encoding="utf-8")
@@ -263,14 +263,17 @@ class Runners(unittest.TestCase):
                   if [ "$1" = run ]; then
                     echo x >> asked; [ "$(wc -l < asked)" -ge "$THERE" ] || return 1
                     to=.; while [ $# -gt 0 ]; do if [ "$1" = --dir ]; then to=$2; fi; shift; done
-                    if [ -e "$to/run_tests.py" ]; then echo "run_tests.py: file exists" >&2; return 1; fi
-                    mkdir -p "$to/build"; echo "the build's" > "$to/run_tests.py"; echo x > "$to/build/app.exe"; return
+                    if [ -e "$to/programs.tar.zst" ]; then echo "programs.tar.zst: file exists" >&2; return 1; fi
+                    mkdir -p "$to" made/build; echo "the build's" > made/run_tests.py; echo x > made/build/app.exe
+                    tar -C made -c run_tests.py build > "$to/programs.tar.zst"; return
                   fi
                   head -n 1 states; sed -i 1d states
                 }
                 """
                 env = dict(os.environ, THERE=str(there), GITHUB_RUN_ID="1", GITHUB_REPOSITORY="o/r", NAME="n", BUILD="b", RUNNER_TEMP=str(Path(folder, "temp")))
                 self.assertEqual(subprocess.run([bash(), "-e", "-o", "pipefail", "-c", tools + script], cwd=folder, env=env, capture_output=True, timeout=30).returncode, code)
+                unpacked = subprocess.run([bash(), "-e", "-o", "pipefail", "-c", 'zstd() { cat "$2"; }\n' + unpack], cwd=folder, env=env, capture_output=True, timeout=30)
+                self.assertEqual(unpacked.returncode == 0, code == 0, "nothing goes on with a program that was not handed over")
                 self.assertEqual((Path(folder, "run_tests.py").read_text(encoding="utf-8"), Path(folder, "build/app.exe").exists()),
                                  ("the build's\n", True) if code == 0 else ("the checkout's\n", False))
 
@@ -418,15 +421,17 @@ class Repository(unittest.TestCase):
         saved = next(step["with"] for step in jobs["here"]["steps"] if "upload-artifact" in step.get("uses", ""))
         steps = jobs["windows"]["steps"]
         taken = next(at for at, step in enumerate(steps) if "download-artifact" in step.get("uses", ""))
-        self.assertEqual(steps[taken]["with"], {"name": saved["name"]}, "it lies where it lay in the checkout that built it")
-        self.assertTrue(saved["include-hidden-files"])
+        self.assertEqual(steps[taken]["with"], {"name": saved["name"], "path": "${{ runner.temp }}/handed"})
+        self.assertEqual(saved["path"], "${{ runner.temp }}/programs.tar.zst")
         self.assertTrue(all("!fromJSON(inputs.leg).tests" in step["if"] for step in steps[:taken]), "a machine for tests checks nothing out")
         self.assertEqual((steps[taken]["if"], steps[taken + 1]["if"]), ("${{ !fromJSON(inputs.leg).early }}", "fromJSON(inputs.leg).early"))
         self.assertEqual(steps[taken + 1]["env"]["NAME"], saved["name"])
-        self.assertEqual(steps[taken + 2], {"uses": "./.github/actions/windows-vulkan", "with": {"program-folder": "build/release"}})
-        self.assertEqual((steps[taken + 3]["if"], steps[taken + 3]["run"]), ("fromJSON(inputs.leg).tests", "python tools/blood/run_tests.py build/release"))
+        self.assertEqual((steps[taken + 2].get("if"), steps[taken + 2]["run"].split()[2]), (None, '"$RUNNER_TEMP/handed/programs.tar.zst"'), "it lies where it lay in the checkout that built it")
+        self.assertEqual(steps[taken + 3], {"uses": "./.github/actions/windows-vulkan", "with": {"program-folder": "build/release"}})
+        self.assertEqual((steps[taken + 4]["if"], steps[taken + 4]["run"]), ("fromJSON(inputs.leg).tests", "python tools/blood/run_tests.py build/release"))
+        packed = next(step["run"] for step in jobs["here"]["steps"] if step.get("name", "").startswith("Pack what"))
         for needed in ("build/release", "tools/blood/run_tests.py", ".github/actions/windows-vulkan"):
-            self.assertIn(needed, saved["path"].split())
+            self.assertIn(needed, packed.split())
 
     def test_the_workflow_makes_each_runner_ready_with_what_the_plan_says(self):
         jobs, machine = workflow()["jobs"], workflow("ci-machine")

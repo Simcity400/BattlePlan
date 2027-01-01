@@ -90,6 +90,38 @@ def pe_exports(headers):
     return {name for address, name in re.findall(r"^\s*\d+\s+(0x[0-9a-fA-F]+)[ \t]+(\S+)", table, re.M) if int(address, 16)}
 
 
+def dll_exports(path):
+    """The names that a 64-bit DLL exports with an address of its own, and not one that it only passes on to another, out of its table. Every build asks this, and the program of LLVM that could
+    tell it as well takes seconds to load on a machine that has just started."""
+    data = path.read_bytes()
+    head = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[:2] != b"MZ" or data[head:head + 4] != b"PE\0\0" or struct.unpack_from("<H", data, head + 24)[0] != 0x20B:
+        raise Refused("expected a 64-bit Windows library")
+    sections, first = struct.unpack_from("<H", data, head + 6)[0], head + 24 + struct.unpack_from("<H", data, head + 20)[0]
+    places = [struct.unpack_from("<IIII", data, first + 40 * at + 8) for at in range(sections)]
+
+    def at(address):
+        for size, start, length, offset in places:
+            if start <= address < start + min(size or length, length):
+                return offset + address - start
+        raise Refused(f"no section holds the address {address:#x}")
+
+    table, size = struct.unpack_from("<II", data, head + 24 + 112)
+    if not table:
+        return set()
+    functions, names, addresses, pointers, ordinals = struct.unpack_from("<IIIII", data, at(table) + 20)
+    found = set()
+    for index in range(names):
+        ordinal = struct.unpack_from("<H", data, at(ordinals) + 2 * index)[0]
+        if ordinal >= functions:
+            raise Refused("an export names a function that the table does not have")
+        address = struct.unpack_from("<I", data, at(addresses) + 4 * ordinal)[0]
+        if address and not table <= address < table + size:
+            name = at(struct.unpack_from("<I", data, at(pointers) + 4 * index)[0])
+            found.add(data[name:data.index(b"\0", name)].decode("ascii", "replace"))
+    return found
+
+
 def archive_index(path):
     """The first linker member indexes the definitions in both COFF .lib and GNU .a archives, in big endian."""
     with path.open("rb") as file:
@@ -117,7 +149,7 @@ def archive_exports(path):
 def exports(path):
     try:
         if path.suffix == ".dll":
-            return pe_exports(pe_headers(path))
+            return dll_exports(path)
         if path.suffix == ".so":
             obj = glibc.dynamic_symbols(path)
             return {name for name, version in obj.exports if version is None}

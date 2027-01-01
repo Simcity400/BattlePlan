@@ -87,17 +87,17 @@ jobs:
           JOBS: ${{ fromJSON(inputs.leg).jobs }}
           SHARD: ${{ fromJSON(inputs.leg).shard }}
         run: python tools/ci.py job --phase "$PHASE" --tier "$TIER" --group "$GROUP" --jobs "$JOBS" --base "$BASE" --ratchet "$RATCHET" $EXACT $EVERYTHING ${SHARD:+--shard "$SHARD"}
+      - name: Pack what the Windows machine needs, on every processor
+        if: fromJSON(inputs.leg).stage
+        shell: bash
+        run: tar -c build/release tools/blood/run_tests.py .github/actions/windows-vulkan | zstd -q -T0 -o "$RUNNER_TEMP/programs.tar.zst"
       - if: fromJSON(inputs.leg).stage
         uses: actions/upload-artifact@v7
         with:
           name: programs-${{ fromJSON(inputs.leg).artifact }}
-          path: |
-            build/release
-            tools/blood/run_tests.py
-            .github/actions/windows-vulkan
-          include-hidden-files: true
+          path: ${{ runner.temp }}/programs.tar.zst
           if-no-files-found: error
-          compression-level: 1
+          compression-level: 0
           retention-days: 1
           overwrite: true
 
@@ -144,6 +144,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: programs-${{ fromJSON(inputs.leg).artifact }}
+          path: ${{ runner.temp }}/handed
       - name: Take what the build hands over as soon as it is there
         if: fromJSON(inputs.leg).early
         shell: bash
@@ -153,7 +154,6 @@ jobs:
           NAME: programs-${{ fromJSON(inputs.leg).artifact }}
         run: |
           sleep 14
-          # gh writes over no file, and the checkout has some of these already.
           handed="$RUNNER_TEMP/handed"
           take() { rm -rf "$handed" && gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$NAME" --dir "$handed" 2>"$RUNNER_TEMP/why"; }
           for last in false true; do
@@ -166,9 +166,11 @@ jobs:
               fi
               sleep 2
             done
-            cp -r "$handed/." .
             exit 0
           done
+      - name: Unpack it where it lay in the checkout that built it
+        shell: bash
+        run: zstd -dcq "$RUNNER_TEMP/handed/programs.tar.zst" | tar -x
       - uses: ./.github/actions/windows-vulkan
         with:
           program-folder: build/release
