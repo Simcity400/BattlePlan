@@ -988,6 +988,16 @@ test "division model rows put the selected category first, then the country's ow
     assert models.shown("") == "d" && models.shown("b") == "b" && models.shown("gone") == "d"
 }
 
+test "models that are called alike stand together, and the finished list is numbered once more" {
+    let models = ModelList {}
+    for (entity, label) in [("usa", "Thompson"), ("usa_2", "Thompson II"), ("fra", "MAS"), ("sia", "Rifle"), ("sia_2", "Rifle II"), ("chl", "Rifle"), ("bra", "Thompson"), ("bra_2", "Thompson II"), ("own", "Default")] {
+        models.rows.push(ModelEntry { entity: entity.clone(), label: label.clone(), bin: 0, is_own: false, score: 0 })
+    }
+    assert models.join_labels("Default") is .Ok(_)
+    assert [row.entity.clone() for row in models.rows] == ["own", "usa", "bra", "usa_2", "bra_2", "fra", "sia", "chl", "sia_2"]
+    assert [row.label.clone() for row in models.rows] == ["Default II", "Thompson", "Thompson II", "Thompson II", "Thompson II II", "MAS", "Rifle", "Rifle II", "Rifle II"]
+}
+
 test "the chosen model lights its own entry with or without a separate default button" {
     for separate in [true, false] {
         let menus = Menus { entries: [], sprites: [], categories: [], category_label: "", warnings: [], niches: [] }
