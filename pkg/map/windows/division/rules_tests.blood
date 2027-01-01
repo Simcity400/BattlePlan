@@ -918,16 +918,16 @@ test "name lists show shared numbers, the historical order, separate limits and 
     let .Some(fields) = read.items[0].value.items() else { assert false }
     let names = content.texts.division_names.Database.new()
     assert names.add_list(group.key, fields).is_empty()
-    let used = NameClaims {}
+    let used = map.windows.equipment.NameClaims {}
     used.take(b"A", 8, true, true)
-    assert group_hover(texts, names, group, .Ok(1), .Ok(used.clone())).missing.len() == 1
+    assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(1), .Ok(used.clone())).missing.len() == 1
     used.take(b"b", 8, true)
     used.take(b"A", 0, false)
-    let hover = group_hover(texts, names, group, .Ok(1), .Ok(used))
+    let hover = map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(1), .Ok(used))
     assert hover.missing.is_empty()
     assert hover.title == "Examples\n  \u{11}gVIII Corps\u{11}!\n  \u{11}gOther\u{11}!\nFallback: 123 Unit"
-    assert group_hover(texts, names, group, .Ok(0), .Ok(NameClaims {})).title == "Examples\nFallback: 123 Unit"
-    assert group_hover(texts, names, group, .Err("no limit"), .Ok(NameClaims {})).missing == ["no limit"]
+    assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Ok(0), .Ok(map.windows.equipment.NameClaims {})).title == "Examples\nFallback: 123 Unit"
+    assert map.windows.equipment.example_names(texts, names, .Army, group.key, group.linked, .Err("no limit"), .Ok(map.windows.equipment.NameClaims {})).missing == ["no limit"]
 }
 
 test "a symbol has its number in its name, and a list of names tells whom it is for" {

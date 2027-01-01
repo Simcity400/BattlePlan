@@ -143,8 +143,8 @@ priv fn Menus.add_lists(mut menus: Menus, given: DivisionGiven, around: Around, 
     let frame: view record.derive.Frame = given.hour.now.tables.frame
     let passed: Set<str> = Set.new()
     let groups: Vec<map.windows.host.NameGroupChoice> = []
-    let claims = try orders_in_use(frame, around.template.owner)
-    let limit = example_limit(given.content.defines)
+    let claims: Result<map.windows.equipment.NameClaims, str> = match (try orders_in_use(frame, around.template.owner)) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
+    let limit = map.windows.equipment.example_limit(given.content.defines)
     for at in 0..given.files.groups.len() {
         menus.warn_broken(given.files, at)
         let group: view NameGroup = given.files.groups[at]
@@ -159,7 +159,7 @@ priv fn Menus.add_lists(mut menus: Menus, given: DivisionGiven, around: Around, 
         let .Some(title) = group.name else { continue }
         let name: str = map.windows.equipment.text_or_key(given.given.texts, title)
         menus.add_name(name, group.key, edit, around.template)
-        menus.examples.push(group_hover(given.given.texts, given.files.examples, group, limit, claims))
+        menus.examples.push(map.windows.equipment.example_names(given.given.texts, given.files.examples, .Army, group.key, group.linked, limit, claims))
     }
     menus.warn_broken(given.files, given.files.groups.len())
 }

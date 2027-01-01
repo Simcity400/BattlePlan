@@ -8,6 +8,9 @@ pub struct DesignFiles {
     /// `names_in` for ships.
     ship_names: Map<str, str>
     ship_groups: Vec<ShipGroup>
+    ship_examples: content.texts.division_names.Database
+    /// What was left out of them.
+    ship_notes: Vec<str>
     naval_roles: Result<Vec<str>, str>
     groups: Result<content.names.equipment.groups.Groups, str>
     /// For the ships' hovers of each kind of sea, and the divisions' of each kind of ground.
@@ -24,7 +27,12 @@ pub struct DesignFiles {
 /// Never in a frame: some fifty small files, milliseconds (my guess).
 pub fn DesignFiles.read(layers: content.layers.Layers, rules: Result<view content.defines_values.Defines, view str>) -> DesignFiles needs { content.Reading } {
     let ship_groups: Vec<ShipGroup> = []
-    let ship_names = read_names(layers, "common/units/names_ships", mut ship_groups)
+    let ship_examples = content.texts.division_names.Database.new()
+    let ship_notes: Vec<str> = []
+    let ship_names = read_names(layers, "common/units/names_ships") { key, title, fields =>
+        for note in ship_examples.add_list(key, fields) { ship_notes.push(note.text.clone()) }
+        if title is .Some(own) { ship_groups.push(ShipGroup.read(key, own, fields)) }
+    }
     let resources = try content.names.resources.read(layers)
     let groups = try content.names.equipment.groups.Groups.load(layers)
     let terrain = try content.map.terrain.read_definitions(layers)
@@ -34,7 +42,7 @@ pub fn DesignFiles.read(layers: content.layers.Layers, rules: Result<view conten
     }
     DesignFiles {
         resources: match move resources { .Ok(own) => .Ok(own.0), .Err(failure) => .Err(failure.why.clone()) }
-        ship_names, ship_groups, naval_roles: told_failure(try read_naval_roles(layers))
+        ship_names, ship_groups, ship_examples, ship_notes, naval_roles: told_failure(try read_naval_roles(layers))
         groups: told_failure(move groups), terrain: told_failure(move terrain), module_costs, upgrade_costs
         withheld: layers.unsure(["common/units/equipment"]), sub_units: layers.unsure(["common/units"]), terrain_rules: layers.unsure(["common/terrain"])
         changed: layers.name_doubts().catalogue(["common/doctrines", "common/technologies"])
@@ -43,8 +51,7 @@ pub fn DesignFiles.read(layers: content.layers.Layers, rules: Result<view conten
 priv fn told_failure<T>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) } }
 /// By the group's name in small letters the text key that each group of names has. A file that can't be read has none, as in the app, and one that another file defines today has the mark of a withheld text.
 pub fn names_in(layers: content.layers.Layers, folder: str) -> Map<str, str> needs { content.Reading } {
-    let groups: Vec<ShipGroup> = []
-    read_names(layers, folder, mut groups)
+    read_names(layers, folder) { _, _, _ => }
 }
 /// Selects the fleet role strip in the insignia database.
 fn read_naval_roles(layers: content.layers.Layers) -> Vec<str> needs { content.Reading } fails { content.Failure } {
@@ -80,9 +87,12 @@ struct ShipGroup {
     title: str
     countries: Vec<str> = []
     hulls: Vec<str> = []
+    /// The lists that share their numbers with it, in small letters.
+    linked: Vec<str> = []
     condition: Vec<content.parser.Item> = []
 }
-priv fn read_names(layers: content.layers.Layers, folder: str, mut groups: Vec<ShipGroup>) -> Map<str, str> needs { content.Reading } {
+/// `each`: a list, its text key where it is the first of its name to have one, and its fields.
+priv fn read_names(layers: content.layers.Layers, folder: str, each: (str, Option<str>, [content.parser.Item]) -> ()) -> Map<str, str> needs { content.Reading } {
     let out: Map<str, str> = Map.new()
     let files = layers.directory_files(folder, ".txt") catch { _ => return out }
     let doubts = layers.name_doubts().catalogue([folder.clone()])
@@ -96,6 +106,7 @@ priv fn read_names(layers: content.layers.Layers, folder: str, mut groups: Vec<S
                 continue
             }
             let .Some(fields) = item.value.items() else { continue }
+            let title: Option<str> = .None
             for field in fields {
                 if !field.keyword_is("name") { continue }
                 let .Some(raw) = field.value.read_string() else { continue }
@@ -104,11 +115,12 @@ priv fn read_names(layers: content.layers.Layers, folder: str, mut groups: Vec<S
                     let group = std.text.ascii_lower_str(key)
                     if !out.contains(group) {
                         out.insert(group, text.clone())
-                        if folder == "common/units/names_ships" { groups.push(ShipGroup.read(key, text, fields)) }
+                        title = .Some(text.clone())
                     }
                     break
                 }
             }
+            each(key, title, fields)
         }
     }
     out
@@ -119,11 +131,11 @@ fn ShipGroup.read(key: str, title: str, fields: [content.parser.Item]) -> ShipGr
     for field in fields {
         let .Some(values) = field.value.items() else { continue }
         if field.keyword_is("can_use") { group.condition = values.to_vec() }
-        if !field.keyword_is("for_countries") && !field.keyword_is("ship_types") { continue }
         for item in values {
             let .Some(value) = item.value.read_string() else { continue }
             if field.keyword_is("for_countries") { group.countries.push(std.text.from_utf8_lossy(value)) }
-            else { group.hulls.push(std.text.from_utf8_lossy(value)) }
+            else if field.keyword_is("ship_types") { group.hulls.push(std.text.from_utf8_lossy(value)) }
+            else if field.keyword_is("link_numbering_with") { group.linked.push(std.text.ascii_lower_str(std.text.from_utf8_lossy(value))) }
         }
     }
     group
