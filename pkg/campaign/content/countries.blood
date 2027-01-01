@@ -37,6 +37,8 @@ pub struct Countries {
     nobody: Vec<History> = []
     /// Recorded tags and naming operands by slot and by tag, for resolving country-name brackets without reading hourly tables.
     pub oracle: script.texts.CountryOracle = script.texts.CountryOracle.empty()
+    /// By province, where today's files can't say it (`recorded_regions`).
+    regions_of: Vec<u32> = []
 }
 pub fn Countries.unknown(why: str) -> Countries { Countries { why: .Some(why.clone()), looks: [], tags: Map.new(), known: [], edges: [] } }
 

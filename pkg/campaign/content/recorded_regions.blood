@@ -1,0 +1,44 @@
+/// Which strategic region a province lies in, as the recording has it. The recorder takes it from the files of its day, for the weather.
+namespace campaign.content
+
+priv const CONTENT: facts.kit.Field = facts.kit.TEMPERATURE_CONTENT.field("content")
+
+/// Whether today's files leave it open for some province. Nothing is asked of files that nobody has compared yet: the countries are read again should they turn out to be others.
+fn Content.leaves_regions_open(own: Content) -> bool {
+    if own.is_guarded { return false }
+    own.grounds.with { grounds =>
+        let differs = !grounds.names.is_empty() && grounds.names[Folders.Regions.index()].differs is .Some(_)
+        differs || grounds.catalogue(.Regions) is .Some(catalogue) && (try catalogue.whole()) is .Err(_)
+    }
+}
+/// The region of each province by its number, 0 where the sessions of this history don't agree. None at all if one of them doesn't say it: its mods may have been others.
+fn recorded_regions(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Vec<u32> needs { record.file.Reading, std.tasks.Tasks } {
+    let (regions, runs): (Vec<u32>, Vec<u32>) = ([], [])
+    let (tables, wanted) = (facts.kit.Tables.none(), facts.kit.wanted([CONTENT]))
+    for stretch in line.stretches {
+        // A session reads the files once, when it begins.
+        if stretch.first > stretch.last || runs.contains(stretch.run) { continue }
+        // A drive that didn't answer is told by `Countries.read`, which asks for it afterwards.
+        if (try tables.bring(on, kept, wanted, record.file.RunHour { run: stretch.run, hour: stretch.last })) is .Err(_) { return [] }
+        let table: view facts.kit.TableAt = tables.at(facts.kit.TEMPERATURE_CONTENT)
+        if !table.complete() { return [] }
+        let .Some(row) = table.find(0, 0) else { return [] }
+        let .Some(held) = table.nested<record.tables.domains.weather.TemperatureFacts>(CONTENT, row) else { return [] }
+        let own: Vec<u32> = [province.area ?? 0 for province in held.provinces]
+        if runs.is_empty() { regions = own } else {
+            for at in 0..regions.len() { if at >= own.len() || own[at] != regions[at] { regions[at] = 0 } }
+        }
+        runs.push(stretch.run)
+    }
+    regions
+}
+fn Countries.region_of(countries: Countries, province: u32) -> Option<u32> {
+    let at = province.to_u64()
+    if at < countries.regions_of.len() && countries.regions_of[at] != 0 { .Some(countries.regions_of[at]) } else { .None }
+}
+/// Today's files where they are the campaign's, otherwise the recording itself. That a province lies nowhere today says nothing of the campaign either: its map may have had one more.
+fn Content.region_of_province(own: Content, countries: Countries, province: u32) -> Option<u32> fails { content.Refused } {
+    let found = try own.province_region(province)
+    if !(found is .Ok(.Some(_))) && countries.region_of(province) is .Some(area) { return .Some(area) }
+    found?
+}
