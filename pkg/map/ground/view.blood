@@ -50,6 +50,9 @@ pub struct GroundView {
     coloured: Vec<ColouredGround> = []
     /// The same.
     rested: Vec<RestedLand> = []
+    /// Who tells how much of the card is left for these: one, or none where nobody can.
+    card_share: Vec<wgpu.CardShare> = []
+    sent_away: SentAway = SentAway {}
     water: Vec<map.base.Tied> = []
     water_moves: map.base.Moves = map.base.NEVER_MOVES
     sky: Vec<map.base.Tied> = []
@@ -211,6 +214,7 @@ pub fn GroundView.release(mut view_: GroundView) needs { wgpu.Gpu } {
     }
     for own in mut view_.coloured { own.release() }
     for own in mut view_.rested { own.release() }
+    for own in view_.card_share { own.release() }
     for tied in mut view_.water { tied.release() }
     for tied in mut view_.sky { tied.release() }
     for shown in mut view_.hidden {
@@ -423,8 +427,12 @@ pub fn GroundView.prepare(mut view_: GroundView, given: GroundGiven, card: wgpu.
     let height = view_.floor.level
     // Only a sea bed that somebody looks at needs the answer.
     if view_.samples_bed() { view_.shows_water = if map.base.Footing.of(sight, height, height) is .Some(piece) { view_.floor.shows_water(piece, given.seen.copies) } else { true } }
+    let (left, was_sent) = view_.room_for_kept()
+    if was_sent { changed = true }
     for own in mut view_.coloured {
-        if own.prepare(given, if view_.covers { height } else { 0.0f32 }, view_.rested.any({ rested => rested.is_there }), card, mut constants, mut writes)? { changed = true }
+        let before = bytes_of(own.layers)
+        if own.prepare(given, if view_.covers { height } else { 0.0f32 }, view_.rested.any({ rested => rested.is_there }), left, card, mut constants, mut writes)? { changed = true }
+        left = left_behind(left, before, bytes_of(own.layers))
         let takes: Takes = if hides { .Open } else { .All }
         if own.out.fit(view_.land, given.ground, takes, view_.floor, nothing, card, mut writes)? { changed = true }
         if own.over.fit(view_.land, given.ground, takes, view_.floor, nothing, card, mut writes)? { changed = true }
@@ -433,7 +441,9 @@ pub fn GroundView.prepare(mut view_: GroundView, given: GroundGiven, card: wgpu.
     for own in mut view_.rested {
         let by_place: Option<(bool, u32)> = .None
         for other in view_.coloured { if other.near && !other.is_lost { by_place = .Some((other.is_whole() && other.has_moved, other.stood)) } }
-        if own.prepare(given, by_place, view_.coloured.any({ other => other.pauses }), view_.land.version, card, mut constants)? { changed = true }
+        let before = bytes_of(own.layers)
+        if own.prepare(given, by_place, view_.coloured.any({ other => other.pauses }), view_.land.version, left, card, mut constants)? { changed = true }
+        left = left_behind(left, before, bytes_of(own.layers))
         if !own.is_there && own.shades == 0 { continue }
         let takes: Takes = if hides { .Open } else { .All }
         if own.into.fit(view_.land, given.ground, takes, view_.floor, nothing, card, mut writes)? { changed = true }

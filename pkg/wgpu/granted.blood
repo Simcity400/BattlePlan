@@ -1,0 +1,73 @@
+/// How much of a card's memory Windows grants this program. A program that goes over it is not refused: Windows moves its pictures out to the computer's own memory, and the card gets slow. So whoever wants a large picture
+/// that the map can do without asks first.
+namespace wgpu
+
+/// `GUID`.
+@repr(C) @derive(Copy)
+struct ComName { a: u32, b: u16, c: u16, d: [u8; 8] }
+/// `IDXGIFactory1` and `IDXGIAdapter3`.
+priv const FACTORY: ComName = ComName { a: 0x770a_ae78, b: 0xf26f, c: 0x4dba, d: [0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87] }
+priv const ADAPTER: ComName = ComName { a: 0x6459_67a4, b: 0x1392, c: 0x4310, d: [0xa7, 0x98, 0x80, 0x53, 0xce, 0x3e, 0x93, 0xfd] }
+// Places of calls in the tables of objects.
+priv const AS_ANOTHER: u64 = 0
+priv const LET_GO: u64 = 2
+priv const FACTORY_NTH: u64 = 12
+priv const ADAPTER_TOLD: u64 = 10
+priv const ADAPTER_MEMORY: u64 = 14
+/// `DXGI_ADAPTER_DESC1`: the name of 256 bytes, then the numbers of the maker and of the card.
+priv const DESCRIPTION: u64 = 312
+/// `DXGI_QUERY_VIDEO_MEMORY_INFO`: what is granted, what is used, and two more.
+priv const ANSWER: u64 = 32
+priv const NUMBERS: u64 = 256
+
+/// In bytes. It changes as other programs come and go.
+@derive(Copy, Eq)
+pub struct Granted { pub bytes: u64, pub used: u64 }
+pub fn Granted.left(own: Granted) -> u64 { own.bytes.saturating_sub(own.used) }
+
+/// The card as Windows knows it, to be asked as often as somebody likes: an answer takes less than a microsecond.
+@derive(Copy, Eq) pub struct CardShare { priv adapter: u64, priv answer: u64 }
+
+priv fn long_at(at: u64) -> u64 needs { Gpu } { longs_at(at, 1)[0] }
+priv fn method(this: u64, place: u64) -> u64 needs { Gpu } { long_at(long_at(this) + 8 * place) }
+priv fn give_back(this: u64) needs { Gpu } { let _ = Calls.com_let_go(method(this, LET_GO), this) }
+
+/// None where Windows can't tell, or has two cards of the same kind: it isn't known then which of them is ours.
+pub fn CardShare.open(about: About) -> Option<CardShare> needs { Gpu } {
+    if !(std.os.target() is .Windows) { return .None }
+    // Only the one in Windows' own folder, and none that lies beside the program.
+    let library = Calls.load_library(game.text.utf16("dxgi.dll\0"), 0, 0x800)
+    if library == 0 { return .None }
+    let make = Calls.function_of(library, c"CreateDXGIFactory1")
+    if make == 0 { return .None }
+    let out = Memory.calloc(std.ffi.CSize.from_u64(ANSWER + DESCRIPTION), std.ffi.CSize.from_u64(1))
+    if out == 0 { return .None }
+    let description = out + ANSWER
+    let (found, index, is_sure): (u64, u32, bool) = (0, 0, true)
+    if Calls.com_make_factory(make, FACTORY, out) >= 0 {
+        let factory = long_at(out)
+        while Calls.com_nth(method(factory, FACTORY_NTH), factory, index, out) >= 0 {
+            let one = long_at(out)
+            index += 1
+            let is_ours = Calls.com_describe(method(one, ADAPTER_TOLD), one, description) >= 0 && longs_at(description + NUMBERS, 1)[0] == (about.device.to_u64() << 32 | about.vendor.to_u64())
+            if is_ours && found != 0 { is_sure = false }
+            if is_ours && found == 0 && Calls.com_as_another(method(one, AS_ANOTHER), one, ADAPTER, out) >= 0 { found = long_at(out) }
+            give_back(one)
+        }
+        give_back(factory)
+    }
+    if found != 0 && is_sure { return .Some(CardShare { adapter: found, answer: out }) }
+    if found != 0 { give_back(found) }
+    Memory.free(out)
+    .None
+}
+/// Of the card's own memory; for a card inside the processor, of that part of the computer's which it may take.
+pub fn CardShare.ask(own: CardShare) -> Option<Granted> needs { Gpu } {
+    if Calls.com_memory(method(own.adapter, ADAPTER_MEMORY), own.adapter, 0, 0, own.answer) < 0 { return .None }
+    let told = longs_at(own.answer, 2)
+    .Some(Granted { bytes: told[0], used: told[1] })
+}
+pub fn CardShare.release(own: CardShare) needs { Gpu } {
+    give_back(own.adapter)
+    Memory.free(own.answer)
+}
