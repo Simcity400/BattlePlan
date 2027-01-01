@@ -761,6 +761,14 @@ test "the second hour of a play is made for the time that the first one of this 
     first_start(mut played, 1_000)
     played.receive(NextHour { fills: true, ..made(990, 7, 0.006) })
     assert start_from(mut played, 1_000, 720.0, 0, 9_000) == 1_036
+    // The first hour of the play ends what the rest had guessed.
+    let goes = NextLane.new()
+    for hour in 0..20i32 { goes.receive(NextHour { fills: true, ..made(900 + hour, 7, 0.04) }) }
+    first_start(mut goes, 1_000)
+    goes.receive(start_made(1_000, 0.006))
+    assert goes.pace == 0.006
+    goes.receive(NextHour { fills: true, ..made(1_024, 7, 0.04) })
+    assert (goes.pace - 0.04).abs() < 0.001
 }
 
 test "a step takes its exact hour already made for Play if it still serves the picture" {

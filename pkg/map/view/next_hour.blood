@@ -740,8 +740,9 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
         if next.starts_from is .Some(_) {
             lane.pace = lane.pace.min(took)
         } else if next.fills {
-            lane.pace = (lane.pace * 3.0 + took.min(LONGEST_BEAT)) / 4.0
-            lane.played_pace = lane.pace
+            // At rest an hour has the computer to itself: what that one took is good for the second hour alone.
+            lane.played_pace = (lane.played_pace * 3.0 + took.min(LONGEST_BEAT)) / 4.0
+            lane.pace = lane.played_pace
         }
     }
     // An answer without an hour says nothing of how long one takes, and one from the file nothing of those that the memory has.
