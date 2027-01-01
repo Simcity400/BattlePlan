@@ -228,10 +228,24 @@ pub fn BombingEntry.handed_on(entry: BombingEntry, over: facts.kit.Handover, fou
     entry.each_sum(0, entry.sums.len(), hour, mut held, mut sums)
     for sum in mut sums { sum.hour = BEFORE }
     let after = BombingEntry {
-        from: over.counted_from, sums, words: entry.spellings(found, hour)
+        // A recording that goes on from a save can begin with the very hour that was taken, and then that hour's raids are in.
+        from: std.num.max(over.counted_from, hour.saturating_add(1)), sums, words: entry.spellings(found, hour)
     }
     if next is .Some(own) { after.take_in(own, direction) }
     after
+}
+/// For the first run of a recording that goes on from this one, `next` what was found in it, and how many sums have no place there. A building goes by its word, and a state keeps its number, for that is the game's own.
+pub fn BombingEntry.over_save(entry: BombingEntry, numbers: facts.kit.Numbers, next: Option<view Bombing>, direction: BombingDirection) -> (BombingEntry, u64) {
+    let left: u64 = 0
+    let after = BombingEntry { from: entry.from, sums: [], words: [] }
+    for sum in entry.sums {
+        if numbers.slot(sum.slot) is .Some(slot) && numbers.word(sum.building) is .Some(building) { after.sums.push(DamageSum { slot, building, ..sum }) } else if sum.units != game.number.Wide.ZERO { left += 1 }
+    }
+    for known in entry.words { if numbers.word(known.0) is .Some(building) { after.words.push((building, known.1.clone())) } }
+    let nothing = Bombing.nothing()
+    let found: view Bombing = if next is .Some(own) { own } else { nothing }
+    after.take_in(found, direction)
+    (after, left)
 }
 /// Adds the damage of the run to the sums of before.
 priv fn BombingEntry.take_in(mut entry: BombingEntry, found: Bombing, direction: BombingDirection) {
@@ -487,6 +501,16 @@ pub fn BombingTotalsEntry.handed_on(entry: BombingTotalsEntry, tables: facts.kit
     }
     let before = entry.before.handed_on(keys, counts, over, !table.complete())
     BombingTotalsEntry { before }
+}
+
+/// For the first run of a recording that goes on from this one, and how many countries have no place there.
+pub fn BombingTotalsEntry.over_save(entry: BombingTotalsEntry, numbers: facts.kit.Numbers) -> (BombingTotalsEntry, u64) {
+    let (before, left) = entry.before.renumbered({ key =>
+        // What nobody was known to have done or suffered belongs to nobody there either.
+        if key.country == NO_COUNTRY { return .Some(key) }
+        if numbers.country(key.country) is .Some(country) { .Some(BombingTotalKey { slot: numbers.slots.get_cloned(country) ?? NO_COUNTRY, country, cause: key.cause }) } else { .None }
+    })
+    (BombingTotalsEntry { before }, left)
 }
 
 /// What a slot and a number have together, over all causes that count.
