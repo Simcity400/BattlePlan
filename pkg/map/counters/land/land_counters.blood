@@ -196,15 +196,15 @@ pub fn PortraitsAsked.read(move asked: PortraitsAsked, basis: map.world.Basis, s
 /// Puts that among the interface's pictures: a counter shows its kind once that is here. Between two pictures, beside `Sprites.arrive`; the uploads go to the card before the next one.
 pub fn LandCounters.arrive(mut part: LandCounters, move read: PortraitsRead, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: map.gui.sprites.Art) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     let PortraitsRead { shelf, kinds } = move read
-    let is_news = part.types.lay(kinds, mut part.portraits.shelf.warnings) || !shelf.is_empty()
-    if !kinds.is_empty() && is_news || part.has_sheet_to_put() {
+    let has_kinds = part.types.lay(kinds, mut part.portraits.shelf.warnings) || part.has_sheet_to_put()
+    if has_kinds {
         let sheet: view content.image.Rgba = part.types.picture
         let picture = content.image.Texture.from_rgba(content.image.Rgba { width: sheet.width, height: sheet.height, pixels: sheet.pixels.clone() })
         if part.types_picture is .Some(own) { art.fill_again(card, mut uploads, own, picture)? } else { part.types_picture = .Some(art.add_picture(card, mut uploads, picture)?) }
         if part.types.is_whole() { part.types.picture = content.image.Rgba { width: 0, height: 0, pixels: [] } }
     }
     // A file that could not be read just now is asked for again by whoever draws next, and not at once.
-    if is_news { part.portraits.version += 1 }
+    if has_kinds || !shelf.is_empty() { part.portraits.version += 1 }
     part.portraits.shelf.take(move shelf, mut art)
 }
 
