@@ -229,6 +229,22 @@ test "texts of a mod that the game did not prove it loaded are withheld" {
         assert all.refused == ["2 texts that Mine defines are withheld: $why"]
     }
 }
+test "a saved text with a fault is refused with its line, and one that nobody reads in this language, or that is gone, is none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-saved-text")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (own, other, gone) = ("localisation/english/own_l_english.yml", "localisation/german/own_l_german.yml", "localisation/english/gone_l_english.yml")
+        let fault = "${MARK}l_english:\n A: \"a\"\n B \"b\"\n C: \"c\"\n"
+        let mount = content.script.sample_mount(folder.path(), [(own.clone(), fault.clone()), (other.clone(), fault.clone()), ("localisation/english/good_l_english.yml", "${MARK}l_english:\n A: \"a\"\n")])?
+        let told: Vec<str> = []
+        for path in [own.clone(), other, gone, "localisation/english/good_l_english.yml", "common/ideas/a.txt"] {
+            let checked = try check_saved(mount.layers(), path, "english")
+            told.push(if checked is .Err(failure) { failure.why.clone() } else { "" })
+        }
+        content.script.close_sample(move mount)
+        assert told == ["$own:3: key is missing its colon at column 3; remainder skipped", "", "", "", ""]
+    }
+}
 test "art that is not at hand is not missing" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-art")?

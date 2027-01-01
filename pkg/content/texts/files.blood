@@ -213,6 +213,13 @@ pub fn is_read(path: [u8], language: str) -> bool {
     if path.len() <= from || !content.parser.same_word(path[..from], b"localisation/") || !std.bytes.ends_with(path, ".yml") { return false }
     std.bytes.find(path, from, path.len(), "l_$language") < path.len()
 }
+/// Whether the game reads all of this file. It reads past a fault and leaves out what stands behind it; whoever has just saved the file hears where the fault is. A file of no text that is shown, or one that is gone, is no fault.
+pub fn check_saved(layers: content.layers.Layers, path: str, language: str) needs { content.Reading } fails { content.Failure } {
+    if !is_read(path, language) || !layers.has(path)? { return }
+    let own = parse_file(layers.read(path)?, language)
+    for line in own.refused { fail content.Failure.content("$path:$line") }
+    for line in own.logged { fail content.Failure.content("$path:$line") }
+}
 priv fn in_replace(path: [u8]) -> bool {
     let from: u64 = 0
     while from <= path.len() {

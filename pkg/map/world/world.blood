@@ -66,14 +66,14 @@ fn World.missing(world: World, step: Step) -> map.hour.Withheld {
 /// Which of the steps are still being read. A picture that needs one of them waits; one that failed is not waited for.
 pub fn Parts.awaits(parts: Parts, steps: [Step]) -> Vec<Step> { [step for step in steps if !parts.holds(step) && parts.faults[step.index()] is .None] }
 
-/// Whether the saved files can be read at all. Models and most pictures are read when something shows them, and would then be left out without a word.
+/// Whether the saved files can be read at all. What is wrong in a text is gone from the map with all that stands behind it. Models and most pictures are read when something shows them, and would then be left out without a word.
 pub fn Basis.check_saved(basis: Basis, mount: content.layers.Mount) needs { content.Reading } fails { content.Failure } {
     mount.check_saved(basis.mount)?
     let art = mount.layers().for_load().presentation()
     let edited = mount.edits_since(basis.mount)?
     let .Some(all) = edited else { return }
     let paths: Vec<str> = []
-    for path in all { if is_drawn(path) { paths.push(path.clone()) } }
+    for path in all { if is_drawn(path) { paths.push(path.clone()) } else { content.texts.localisation.check_saved(art, path, basis.language)? } }
     let decode = basis.decode
     let checked = std.tasks.par_map_dynamic(paths, 1) { path => try check_drawn(art, path, decode) }
     for one in checked { if one is .Err(failure) { fail failure.clone() } }
