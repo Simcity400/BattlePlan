@@ -22,8 +22,23 @@ pub struct ListRows {
     pub clipped: bool
 }
 
+/// How far a list is scrolled: what its scrollbar says, and where its rows stand.
+@derive(Copy, Eq)
+pub struct Scrolled { pub value: f32, pub rows: f32 }
+priv const GLIDE: f32 = 0.2
+/// Where the rows of a smooth list come to rest on the way from one place to another. The game moves them by a fifth of what is left in every frame,
+/// until the sum no longer changes. That is a hair before the end, and a row cut off at the top stands a pixel lower for it.
+pub fn resting(from_: f32, to: f32) -> f32 {
+    let at = from_
+    loop {
+        let next = (to - at) * GLIDE + at
+        if next == at || !next.is_finite() { return at }
+        at = next
+    }
+}
+
 /// The rows of a list by their sizes. `current` is how far it is scrolled, or none for the start.
-pub fn list_rows<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk, sizes: [[i32; 2]], current: Option<f32>, viewport: Option<[i32; 2]>, regions: bool, time: f32) -> ListRows fails { Refusals } {
+pub fn list_rows<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk, sizes: [[i32; 2]], current: Option<Scrolled>, viewport: Option<[i32; 2]>, regions: bool, time: f32) -> ListRows fails { Refusals } {
     let element = window.element(spot)
     let at = window.place(spot).to_u32()
     let sight: Sight<P> = Sight { viewport, regions, time, ..Sight.bare(given, window, viewport) }
@@ -32,7 +47,7 @@ pub fn list_rows<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut w
     finish(mut walk, made)?
 }
 /// The same for `count` rows of one size, of which only those from `first` to `last` are placed.
-pub fn list_uniform_rows<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk, size: [i32; 2], count: u64, first: u64, last: u64, current: Option<f32>, viewport: Option<[i32; 2]>, regions: bool, time: f32) -> ListRows fails { Refusals } {
+pub fn list_uniform_rows<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk, size: [i32; 2], count: u64, first: u64, last: u64, current: Option<Scrolled>, viewport: Option<[i32; 2]>, regions: bool, time: f32) -> ListRows fails { Refusals } {
     let element = window.element(spot)
     let at = window.place(spot).to_u32()
     let sight: Sight<P> = Sight { viewport, regions, time, ..Sight.bare(given, window, viewport) }
@@ -59,7 +74,7 @@ priv enum RowSizes { Sizes([[i32; 2]]), Uniform([i32; 2]) }
 priv fn RowSizes.at(sizes: RowSizes, row: u64) -> [i32; 2] { match sizes { .Sizes(own) => own[row], .Uniform(own) => own } }
 
 @overflow(wrap)
-priv fn Sight.rows<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, smooth: bool, sizes: RowSizes, count: u64, first: u64, last: u64, current: Option<f32>) -> ListRows fails { Refusal } {
+priv fn Sight.rows<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, smooth: bool, sizes: RowSizes, count: u64, first: u64, last: u64, current: Option<Scrolled>) -> ListRows fails { Refusal } {
     let own = sight.element(element)
     let .Some(list) = own.list_box() else { fail refusal(own.path, .Reader, "is not a list box") }
     let at = list_box_place(list, smooth, sight.viewport, own.path)?
@@ -71,13 +86,13 @@ priv fn Sight.rows<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, s
     if smooth {
         let axis: u64 = if list.horizontal != 0 { 0 } else { 1 }
         page = list.size[axis]
-        let moved = current ?? (if bar is .Some(plain) { plain.value } else { 0.0f32 })
+        let stands = current ?? (if bar is .Some(plain) { Scrolled { value: plain.value, rows: plain.value } } else { Scrolled { value: 0.0, rows: 0.0 } })
         let run: i32 = 0
         for row in 0..last {
             if row >= first {
                 let start = if sizes is .Uniform(size) { row.to_i32() * size[axis] } else { run }
                 let place: [i32; 2] = [0, 0]
-                place[axis] = content.parser.truncate_f32(border.to_f32() - moved + start.to_f32())
+                place[axis] = content.parser.truncate_f32(border.to_f32() - stands.rows + start.to_f32())
                 place[1 - axis] = content.parser.truncate_f32(border.to_f32() + 0.0f32)
                 places.push(.Some([at[0] + place[0], at[1] + place[1]]))
             }
@@ -89,7 +104,7 @@ priv fn Sight.rows<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, s
             if over >= 1 {
                 let set = plain
                 set.set_range(Range.new(0, over.to_i64() * 100_000, plain.range.step))
-                set.value = clamp_f32(moved, 0.0, over.to_f32())
+                set.value = clamp_f32(stands.value, 0.0, over.to_f32())
                 set.place_slider()
                 bar = .Some(set)
                 shown = true
@@ -102,7 +117,7 @@ priv fn Sight.rows<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, s
         page = std.num.max(fit, 1)
         let over = std.num.max(count.to_i32() - fit, 0)
         let begins: i32 = 0
-        if current is .Some(value) && bar is .Some(_) && over >= 1 { begins = std.num.max(0, std.num.min(content.parser.truncate_f32(value), over)) }
+        if current is .Some(stands) && bar is .Some(_) && over >= 1 { begins = std.num.max(0, std.num.min(content.parser.truncate_f32(stands.value), over)) }
         let y = border
         for row in first..last {
             let index = row.to_f32()
