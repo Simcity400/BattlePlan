@@ -211,12 +211,33 @@ pub struct Source {
     pub on: view record.file.Recording
     pub held: view Held
     pub line: view record.hour.Line
+    /// Another memory that is filled beside `held`, or was left at a border: it may know sessions that this one leaves out (`Held.for_all`, `Held.trade`).
+    pub next: Option<view Held> = .None
     /// What was found of the shown hour since the hours were lent, with all that they knew before (`Held.read_past_telling`). None: what they know.
     pub past: Option<view HeldPast> = .None
     /// The script's slow-map-reads delay, shared by the live map and its workers.
     pub read_delay_ms: Option<view std.sync.Atomic<u64>> = .None
     /// Asked while somebody waits for what he has clicked and no time plays: an hour that nobody has gone to is given up for that (`NextHour.work_with_card`).
     pub way: Option<view map.base.GiveWay> = .None
+}
+/// The same with the memory that knows this session. What is known of the past is that of the hand all the same.
+fn Source.for_run(source: Source, run: u32) -> Source from { source } { if source.knows_next(run) && source.next is .Some(own) { Source { held: own, next: .None, past: .Some(source.known()), ..source } } else { source } }
+/// Whether only the memory beside it knows this session.
+fn Source.knows_next(source: Source, run: u32) -> bool { if source.next is .Some(own) { !source.held.follows(run) && own.follows(run) } else { false } }
+/// Whether the memory is to be another one: the hand is in a session that it leaves out, or the one beside it knows the session and this one doesn't yet.
+pub fn Source.is_elsewhere(source: Source) -> bool { source.held.is_left_behind() || source.knows_next(source.held.hand_hour().run) }
+/// Whichever of the two memories a step is at: `Held.leave`, `Held.gives_way` and `Held.end_soon`.
+pub fn Source.leave(source: Source) {
+    source.held.leave()
+    if source.next is .Some(own) { own.leave() }
+}
+pub fn Source.gives_way(source: Source) {
+    source.held.gives_way()
+    if source.next is .Some(own) { own.gives_way() }
+}
+pub fn Source.end_soon(source: Source) {
+    source.held.end_soon()
+    if source.next is .Some(own) { own.end_soon() }
 }
 /// What the hours before tell, for a picture that is made now.
 fn Source.known(source: Source) -> view HeldPast from { source } { if source.past is .Some(own) { own } else { source.held.past } }

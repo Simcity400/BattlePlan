@@ -1707,31 +1707,41 @@ test "live recording: the hours of an open map go on to a save, and until then i
                     let now = own.own.held[0].campaign.lines[0].through()
                     let is_ahead = own.goes_on_from(still.hand.recording.container.revision()) && hour_until_then(still.line, true, .Some(last), now) == .Some(last)
                     // The recorder is at the file just then: the hours stay, and it is tried again a second later.
+                    let signs = MapSigns.new(0)
                     own.own.maps.is_behind = true
-                    own.take_newer(mut still, .Not { needs_memory: false })
+                    own.take_newer(mut still, signs.next_begun, .Not { needs_memory: false })
                     let waits = own.newer_ask(still) is .None && still.line.through() == last && own.own.maps.waiting_for_save() is .Some(why) && why.contains("latest save")
                     own.clock.now += 1.5
                     // The computer has no memory for it: the hours are those of before, and nothing says that they have gone on.
                     let stays = false
                     if own.newer_ask(still) is .Some(newer) {
                         let read = read_newer(newer, still.held) { _ => false }
-                        own.take_newer(mut still, move read)
+                        own.take_newer(mut still, signs.next_begun, move read)
                         stays = still.line.through() == last && own.goes_on_from(still.hand.recording.container.revision()) && own.own.maps.waiting_for_save() is .Some(why) && why.contains("memory")
                     }
                     own.clock.now += 1.5
+                    // What a step was at goes with its hours when two memories change places, and with the one that is dropped.
+                    let _ = signs.begun.send(map.hour.StepBegun.nothing())
+                    own.go_over(mut still, signs)
+                    let goes_along = signs.begun.len() == 0 && signs.next_begun.len() == 1 && still.next.len() == 1
+                    own.go_over(mut still, signs)
+                    goes_along = goes_along && signs.begun.len() == 1 && signs.next_begun.len() == 0
+                    let _ = signs.next_begun.send(map.hour.StepBegun.nothing())
                     let went = false
                     let was_ready = still.held.can_follow()
                     still.held.defer_holding()
                     if own.newer_ask(still) is .Some(newer) {
                         let read = read_newer(newer, still.held) { _ => true }
                         went = read is .Of(saved) && saved.news.is_empty() && saved.anew.len() == 1
-                        own.take_newer(mut still, move read)
+                        own.take_newer(mut still, signs.next_begun, move read)
                     }
                     let is_there = !own.goes_on_from(still.hand.recording.container.revision()) && still.line.through() == now && hour_until_then(still.line, true, .Some(last), now) is .None && own.newer_ask(still) is .None
                     let is_same_load = own.own.maps.load == load && own.own.maps.waiting_for_save() is .None && still.held.is_holding_deferred()
+                    let is_dropped = signs.next_begun.len() == 0 && still.next.is_empty()
+                    signs.close()
                     still.close()
                     own.close()
-                    assert is_lent
+                    assert is_lent && goes_along && is_dropped
                     assert rests && has_come && now > last && is_ahead
                     assert waits && stays && was_ready && went && is_there && is_same_load
                 }

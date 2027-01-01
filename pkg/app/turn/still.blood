@@ -178,7 +178,7 @@ priv fn discard_parts(move parts: Vec<map.world.Arrival>) needs { wgpu.Gpu } { f
 /// The hours of one recording for the map. `hand`: a file of its own, so nothing that reads here is waited for by the app, and its state is that of `held` also while the app has gone on to another
 /// one. `first`: the hour that was read first, until a map has taken it; one or none. `flags`: by country the names of those that it shows.
 /// Keep the opening place through resizes. The first read and the first passes use the fitted height.
-linear struct StillHours { hand: campaign.open.Hand, line: record.hour.Line, held: map.view.Held, first: Vec<map.view.FirstHour>, flags: Vec<Vec<str>>, capture: record.file.CaptureMode, partial: Option<str>, place: settings.map.Place, heights: map.layers.run.Heights }
+linear struct StillHours { hand: campaign.open.Hand, line: record.hour.Line, held: map.view.Held, next: Vec<map.view.Held> = [], first: Vec<map.view.FirstHour>, flags: Vec<Vec<str>>, capture: record.file.CaptureMode, partial: Option<str>, place: settings.map.Place, heights: map.layers.run.Heights }
 fn StillHours.close(move hours: StillHours) needs { std.sys.Fs } {
     let StillHours { hand, .. } = move hours
     hand.close()

@@ -54,13 +54,13 @@ test "a view that is older than its history refuses, and is right again with its
             for most in [0u64, 1, 2, 3, 5, 9, 1_000_000] {
                 let asked = std.sync.Atomic.new(0u64)
                 let begun = FollowBegun.nothing()
-                let left = history.follow_if(on, mut begun, { _ => true }, { => asked.fetch_add(1, .Relaxed) >= most })
+                let left = history.follow_if(on, .None, mut begun, { _ => true }, { => asked.fetch_add(1, .Relaxed) >= most })
                 let times = std.sync.Atomic.into_inner(move asked)
                 assert left.was_left == (times > most) && !left.is_put_off
                 let again: u64 = 0
                 while left.was_left && most > 0 {
                     let more = std.sync.Atomic.new(0u64)
-                    left = history.follow_if(on, mut begun, { _ => true }, { => more.fetch_add(1, .Relaxed) >= most })
+                    left = history.follow_if(on, .None, mut begun, { _ => true }, { => more.fetch_add(1, .Relaxed) >= most })
                     let _ = std.sync.Atomic.into_inner(move more)
                     again += 1
                     assert again < 10_000

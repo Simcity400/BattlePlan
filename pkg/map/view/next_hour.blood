@@ -258,6 +258,8 @@ pub fn NextHour.work(mut next: NextHour, source: Source, given: MapGiven) needs 
 /// The leading map has number zero here. For a led map the same read must
 /// happen before the layers borrowed from another view are returned.
 pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGiven, read: (u64, HourSlot, u64) -> HourAnswers) needs { SlotWork } {
+    // Beyond the border of two sessions the memory beside it may have it.
+    let (plays, source) = (source, next.source_of(source))
     next.texts.clear()
     next.gone.clear()
     next.make_room(source)
@@ -267,7 +269,7 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
         return
     }
     next.is_given_up = false
-    if next.gives_up(source) { return }
+    if next.gives_up(plays) { return }
     let campaign = asked_around(next.nothing, given, next.code)
     let ask = HourAsk { options: next.options, camera: next.camera, ground: next.ground, world: given.world, own: .Some(next.own), campaign, raid_offers: .Some(next.offers), is_served: !source.held.is_holding_deferred(), jumps: next.jumps, grounds: next.is_ground, fills: next.fills }
     // Once the memory has the run nobody needs it any more.
@@ -283,11 +285,11 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     }
     next.is_read = next.slot.was_read
     next.has_threads = std.tasks.Tasks.width() > 4
-    if next.is_made && next.gives_up(source) { return }
+    if next.is_made && next.gives_up(plays) { return }
     if next.is_made {
         next.slot.build_ahead(source, ask, next.is_awaited())
         next.slot.prepared = read(0, next.slot, std.perf.now_ns().saturating_sub(started))
-        if next.gives_up(source) { return }
+        if next.gives_up(plays) { return }
         next.work_beside(source, given, campaign, read)
         next.is_read = next.is_read || next.is_read_beside
     }
@@ -303,6 +305,9 @@ fn NextHour.make_room(mut next: NextHour, source: Source) {
     if move store is .Some(own) { next.slot.pair.take_over(move own) }
     next.is_bare = false
 }
+/// The memory with which it is made and judged. Only what is made ahead for a play has the one beside it, which takes its place at the border. An hour on which a hand is, and that hour made whole once it rests, is shown while the memories
+/// stand as they do: it is made with the shown one, and what that leaves out comes from the file.
+fn NextHour.source_of(next: NextHour, source: Source) -> Source from { source } { if next.fills && !next.is_texts { source.for_run(next.at.at.run) } else { source } }
 /// Between two parts of the work. True: somebody waits for a click, or it was for a play that has stopped at another hour. Then there is no hour, and what it has read is there for the next one.
 priv fn NextHour.gives_up(mut next: NextHour, source: Source) -> bool {
     let is_passed = next.fills && !next.is_start && !next.is_texts && source.held.stands_elsewhere(next.at.at)
@@ -725,10 +730,12 @@ fn HourSlot.goal_for(mut slot: HourSlot, mut lane: NextLane, source: Source, ask
     // into their places already, which named the 809th of 798 columns and ended the program: on a slow card, where much changes from one picture to the next.
     slot.choose_under(source.held, ask, limits, true)
     let (.Some(plays), .Some(before), .Some(shown)) = (ask.plays, slot.pair.shown.moment(), slot.shown) else { return asked }
+    // The memory of this session takes its place between two pictures: until then the hour before stays. Not under a hand that pulls: there it takes it once the hand rests, and the map goes on.
+    if !plays.is_sought && source.knows_next(asked.at.run) { return before }
     // One that was begun for another country or mode, before a part of the still map came, or before the camera came near what is seen now is no hour of this picture: it waits for the next one.
     let come = std.mem.replace(mut lane.come, [])
     for own in move come {
-        if own.serves_picture(slot, source.held.history, ask.world, ask.options) && (own.is_ground || !slot.layers.shows_more_than(own.slot.layers)) && own.serves_all(lane.followers) { lane.come.push(own) } else { lane.idle.push(own) }
+        if own.serves_picture(slot, own.source_of(source).held.history, ask.world, ask.options) && (own.is_ground || !slot.layers.shows_more_than(own.slot.layers)) && own.serves_all(lane.followers) { lane.come.push(own) } else { lane.idle.push(own) }
     }
     match lane.goal(if shown.line == source.line.id || plays.is_sought { .Some(before) } else { .None }, source.line.id, slot.rooms, asked, plays) {
         .Asked => asked

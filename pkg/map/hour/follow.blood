@@ -23,6 +23,9 @@ pub struct Followed {
     pub was_left: bool = false
 }
 
+/// Whether the history is another one behind it.
+pub fn Followed.changes(news: Followed, history: History) -> bool { news.stamp != history.stamp }
+
 struct RunNews {
     /// The place of the run in the history, if it is there.
     before: Option<u64>
@@ -69,6 +72,8 @@ pub struct FollowBegun {
     priv made_for: u64
     priv digest: (u64, u64)
     priv part: FollowPart
+    /// The one run that is followed. None: all of them.
+    priv only: Option<u32>
     priv news: Followed
     priv early: Vec<Early>
     priv lives: LivesRead
@@ -79,16 +84,17 @@ pub struct FollowBegun {
 /// What is read next.
 @derive(Copy, Eq)
 priv enum FollowPart { Nothing, Early, Lives, Plans, Rows, Lanes }
-pub fn FollowBegun.nothing() -> FollowBegun { FollowBegun { made_for: 0, digest: (0, 0), part: .Nothing, news: Followed.nothing(0, 0), early: [], lives: LivesRead.nothing(), plans: [], rows: [], lanes: LanesRead.nothing() } }
+pub fn FollowBegun.nothing() -> FollowBegun { FollowBegun { made_for: 0, digest: (0, 0), part: .Nothing, only: .None, news: Followed.nothing(0, 0), early: [], lives: LivesRead.nothing(), plans: [], rows: [], lanes: LanesRead.nothing() } }
 fn Followed.nothing(stamp: u64, lanes: u64) -> Followed { Followed { made_for: stamp, lanes, stamp, runs: [], chapters: [], rows: [], unheld: [], epochs: 0, keys: 0, joints: 0, look_hours: 0 } }
 
 pub fn FollowBegun.is_nothing(begun: FollowBegun) -> bool { begun.part == .Nothing }
 pub fn FollowBegun.is_for(begun: FollowBegun, history: History, on: record.file.Recording) -> bool { !begun.is_nothing() && begun.made_for == history.stamp && begun.digest == on.container.digest }
-priv fn History.begins_to_follow(history: History, on: record.file.Recording) -> FollowBegun {
+priv fn is_wanted(only: Option<u32>, run: u32) -> bool { only is .None || only == .Some(run) }
+priv fn History.begins_to_follow(history: History, on: record.file.Recording, only: Option<u32>) -> FollowBegun {
     let early: Vec<Early> = []
-    for at in 0..on.runs.len() { if history.same_run(on.container.runs[at]) is .None { early.push(Early { run: .Some(at), notes: .None, table: 0, rows: KeysRead.nothing() }) } }
+    for at in 0..on.runs.len() { if history.same_run(on.container.runs[at]) is .None && is_wanted(only, on.runs[at].directory.run) { early.push(Early { run: .Some(at), notes: .None, table: 0, rows: KeysRead.nothing() }) } }
     for table in 0..history.rows.tables.len() { early.push(Early { run: .None, notes: .None, table, rows: KeysRead.nothing() }) }
-    FollowBegun { made_for: history.stamp, digest: on.container.digest, part: .Early, news: Followed.nothing(history.stamp, history.lanes.len()), early, ..FollowBegun.nothing() }
+    FollowBegun { made_for: history.stamp, digest: on.container.digest, part: .Early, only, news: Followed.nothing(history.stamp, history.lanes.len()), early, ..FollowBegun.nothing() }
 }
 
 /// The place in the history of a run that is where it was, or none when it has to be read.
@@ -97,15 +103,19 @@ priv fn History.same_run(history: History, place: record.file.RunRef) -> Option<
     if before is .Some(held) && history.runs[held].is_planned && history.runs[held].place is .Some(known) && known == place { before } else { .None }
 }
 
+/// The place in the history of a run that is left out and lies where it did.
+priv fn History.left_out(history: History, place: record.file.RunRef) -> Option<u64> { history.runs.find_index({ held => held.is_left_out && held.place is .Some(known) && known == place }) }
+
 /// How many bytes `follow_if` needs for keys, notes, chapter planning, and any already-held lanes in changed runs.
-pub fn History.follow_bytes(history: History, on: record.file.Recording) -> u64 {
-    let (early_bytes, plan_bytes, lanes_bytes) = history.follow_parts_bytes(on)
+pub fn History.follow_bytes(history: History, on: record.file.Recording, only: Option<u32> = .None) -> u64 {
+    let (early_bytes, plan_bytes, lanes_bytes) = history.follow_parts_bytes(on, only)
     early_bytes + plan_bytes + lanes_bytes
 }
-priv fn History.follow_parts_bytes(history: History, on: record.file.Recording) -> (u64, u64, u64) {
+priv fn History.follow_parts_bytes(history: History, on: record.file.Recording, only: Option<u32>) -> (u64, u64, u64) {
     let (early_bytes, plan_bytes, lanes_bytes): (u64, u64, u64) = (0, 0, 0)
     let has_looks = history.lanes.any({ lane => record.looks.Look.of(lane.column) is .Some(_) })
     for at in 0..on.runs.len() {
+        if !is_wanted(only, on.runs[at].directory.run) { continue }
         let changed = history.same_run(on.container.runs[at]) is .None
         if changed {
             early_bytes += 4_096
@@ -144,32 +154,33 @@ priv fn History.follow_parts_bytes(history: History, on: record.file.Recording) 
 /// stays. `on` should hold its epochs.
 pub fn History.follow(history: History, on: record.file.Recording) -> Followed needs { record.file.Reading, std.tasks.Tasks } {
     let begun = FollowBegun.nothing()
-    history.follow_if(on, mut begun, { _ => true }, { => false })
+    history.follow_if(on, .None, mut begun, { _ => true }, { => false })
 }
 
 /// Reads on, until all of it is there or it `leaves`.
-priv fn History.read_early(history: History, on: record.file.Recording, mut early: Vec<Early>, leaves: () -> bool) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn History.read_early(history: History, on: record.file.Recording, only: Option<u32>, mut early: Vec<Early>, leaves: () -> bool) needs { record.file.Reading, std.tasks.Tasks } {
     early.sort_by { a, b => a.is_done(on.runs.len()).cmp(b.is_done(on.runs.len())) }
     let tables: Vec<record.file.TableId> = [history.rows.tables[one.table].table for one in early if one.run is .None && !one.is_done(on.runs.len())]
-    let runs: Vec<u32> = [on.runs[at].directory.run for at in 0..on.runs.len() if history.same_run(on.container.runs[at]) is .None]
+    let runs: Vec<u32> = [on.runs[at].directory.run for at in 0..on.runs.len() if history.same_run(on.container.runs[at]) is .None && is_wanted(only, on.runs[at].directory.run)]
     let packs = record.hour.Kept.of_shared_keys(on, tables, runs)
     std.tasks.par_for_chunks_mut(mut early, 1) { _, mut own =>
         if own[0].is_done(on.runs.len()) { return }
-        if own[0].run is .Some(at) { if !leaves() { own[0].notes = .Some(notes_of(on, at)) } } else { history.rows.tables[own[0].table].go_on(on, packs, on.runs, mut own[0].rows, leaves) }
+        if own[0].run is .Some(at) { if !leaves() { own[0].notes = .Some(notes_of(on, at)) } } else { history.rows.tables[own[0].table].go_on(on, packs, on.runs, mut own[0].rows, { run => is_wanted(only, run) }, leaves) }
     }
 }
 priv fn has_unheld_run(unheld: [Unheld], run: u32) -> bool { unheld.any({ missing => missing.run == run }) }
 priv fn has_new_run(runs: [RunNews]) -> bool { runs.any({ one => one.is_new }) }
 
+/// `only`: the run that somebody is in. The others are left out until he comes to them.
 /// The same from where `begun` stands, checking `fits` before the early reads, the planning of chapters, and each wave of epochs. Once it `leaves`, it ends behind the section or the run at hand, and `begun` has what was read.
-pub fn History.follow_if(history: History, on: record.file.Recording, mut begun: FollowBegun, fits: |u64| -> bool, leaves: () -> bool) -> Followed needs { record.file.Reading, std.tasks.Tasks } {
-    if !begun.is_for(history, on) { begun = history.begins_to_follow(on) }
+pub fn History.follow_if(history: History, on: record.file.Recording, only: Option<u32>, mut begun: FollowBegun, fits: |u64| -> bool, leaves: () -> bool) -> Followed needs { record.file.Reading, std.tasks.Tasks } {
+    if !begun.is_for(history, on) || begun.only != only { begun = history.begins_to_follow(on, only) }
     let ended = Followed { was_left: true, ..Followed.nothing(history.stamp, history.lanes.len()) }
     let put_off = Followed { is_put_off: true, ..Followed.nothing(history.stamp, history.lanes.len()) }
-    let (early_bytes, plan_bytes, _) = history.follow_parts_bytes(on)
+    let (early_bytes, plan_bytes, _) = history.follow_parts_bytes(on, only)
     if begun.part == .Early {
         if early_bytes > 0 && !fits(early_bytes) { return put_off }
-        history.read_early(on, mut begun.early, leaves)
+        history.read_early(on, only, mut begun.early, leaves)
         if !begun.early.all({ one => one.is_done(on.runs.len()) }) { return ended }
         begun.name_runs(history, on)
         begun.part = .Lives
@@ -228,6 +239,19 @@ priv fn FollowBegun.name_runs(mut begun: FollowBegun, history: History, on: reco
         let before = history.run_place(place.run)
         let read = std.mem.replace(mut notes[at], .None)
         let is_regained = news.regains(history, place.run)
+        if !is_wanted(begun.only, place.run) {
+            // One that is left out already is no news: what was made for the others stays right.
+            let known = history.left_out(place)
+            if known is .Some(_) {
+                news.runs.push(RunNews { before: known, is_new: false, now: RunHistory.nothing(), stay: 0, new: (0, 0) })
+                continue
+            }
+            let now = history.begin_run(on, on.runs[at], place, .Ok(.None), mut news.unheld)
+            now.is_planned = true
+            now.is_left_out = true
+            news.runs.push(RunNews { before: .None, is_new: true, now, stay: 0, new: (0, 0) })
+            continue
+        }
         if read is .None && !is_regained {
             news.runs.push(RunNews { before, is_new: false, now: RunHistory.nothing(), stay: 0, new: (0, 0) })
             continue
@@ -263,7 +287,7 @@ priv fn Followed.regains(news: Followed, history: History, run: u32) -> bool {
 priv fn Followed.to_plan(mut news: Followed, history: History) -> Vec<PlanAsked> {
     let asked: Vec<PlanAsked> = []
     for run in 0..news.runs.len() {
-        if !news.runs[run].is_new { continue }
+        if !news.runs[run].is_new || news.runs[run].now.is_left_out { continue }
         let one = PlanAsked { run, first: news.runs[run].now.first, after: news.runs[run].now.first, weight: history.cut_weight }
         if news.runs[run].before is .Some(held) && history.runs[held].is_planned {
             let (from, to) = history.runs[held].chapters
@@ -374,7 +398,7 @@ priv fn History.lanes_to_read(history: History, on: record.file.Recording, rows:
     let lists = build_row_lists(history, rows, news)
     let asked: Vec<LaneOfRun> = []
     for run in 0..news.runs.len() {
-        if !news.runs[run].is_new { continue }
+        if !news.runs[run].is_new || news.runs[run].now.is_left_out { continue }
         for lane in 0..history.lanes.len() { if news.runs[run].now.tables[history.lanes[lane].table].source == .Held && record.looks.Look.of(history.lanes[lane].column) is .None { asked.push(LaneOfRun { run, lane }) } }
     }
     let found = find_lane_epochs(history, on, asked)
@@ -581,6 +605,7 @@ fn History.fill_beside(history: History, on: record.file.Recording, mut other: H
     for at in 0..on.runs.len() {
         let now = other.begin_run(on, on.runs[at], on.container.runs[at].clone(), .Ok(.None), mut news.unheld)
         now.is_planned = true
+        now.is_left_out = history.runs[at].is_left_out
         // What could not be held before is not there now either.
         for was in old_runs { if was.run == now.run { for table in 0..was.tables.len() { if was.tables[table].source == .File { now.tables[table].source = .File } } } }
         for one in lost { if one.run == now.run && !news.unheld.any({ held => held.run == one.run && held.table == one.table }) { news.unheld.push(one.clone()) } }

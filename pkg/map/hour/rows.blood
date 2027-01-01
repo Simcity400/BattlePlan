@@ -124,7 +124,7 @@ fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [recor
 /// The same for whoever has unpacked the sections with the keys: many tables have theirs in one.
 fn RowsOfTable.follow_with(rows: RowsOfTable, on: record.file.Recording, kept: record.hour.Kept, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
     let read = KeysRead.nothing()
-    rows.go_on(on, kept, runs, mut read, { => false })
+    rows.go_on(on, kept, runs, mut read, { _ => true }, { => false })
     let KeysRead { news, .. } = move read
     news
 }
@@ -133,13 +133,14 @@ fn RowsOfTable.follow_with(rows: RowsOfTable, on: record.file.Recording, kept: r
 struct KeysRead { news: RowsNews, priv added: Map<record.file.Key, u32>, next: u64 }
 fn KeysRead.nothing() -> KeysRead { KeysRead { news: RowsNews.nothing(), added: Map.new(), next: 0 } }
 
-/// Reads on from where `read` stands, until all of `runs` are read or it `leaves`.
-fn RowsOfTable.go_on(rows: RowsOfTable, on: record.file.Recording, kept: record.hour.Kept, runs: [record.file.Run], mut read: KeysRead, leaves: () -> bool) needs { record.file.Reading, std.tasks.Tasks } {
+/// Reads on from where `read` stands, until all of `runs` are read or it `leaves`. Of a run that isn't wanted nothing is known behind it.
+fn RowsOfTable.go_on(rows: RowsOfTable, on: record.file.Recording, kept: record.hour.Kept, runs: [record.file.Run], mut read: KeysRead, wants: u32 -> bool, leaves: () -> bool) needs { record.file.Reading, std.tasks.Tasks } {
     while read.next < runs.len() {
         if leaves() { return }
         let run: view record.file.Run = runs[read.next]
         read.next += 1
         let .Some(held) = run.directory.table(rows.table) else { continue }
+        if !wants(run.directory.run) { continue }
         let before = rows.runs.find_index({ one => one.run == run.directory.run })
         if before is .Some(at) && rows.runs[at].refused is .None && rows.runs[at].blocks == held.key_blocks {
             read.news.runs.push(.Reused(at))

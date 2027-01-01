@@ -503,6 +503,8 @@ priv layer SilentDrive: std.sys.Fs needs { std.sys.Fs } {
 /// Asks each step of a drive that is silent first, and then of the same one when it answers again. Which steps were refused.
 priv fn refused_steps(on: record.file.Recording, moment: map.hour.Moment) -> Vec<HoldStep> needs { record.file.Reading, std.tasks.Tasks } {
     let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, moment)
+    // All sessions: of the one that is shown the first picture has read what following it needs.
+    held.hold_all()
     let (refused, turns): (Vec<HoldStep>, u64) = ([], 0)
     while held.next() is .Some(step) {
         let (before, marks) = (held.history.memory(), held.past.marks.version)
@@ -1831,15 +1833,22 @@ test "of the hours that a hand only passes nothing is worked out, and of the one
     }
 }
 
-priv fn write_far_and_near_recording(path: str) needs { record.write.Writing, std.sys.Fs } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+priv fn write_far_and_near_recording(path: str, sessions: [u32] = [1]) needs { record.write.Writing, std.sys.Fs } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
     let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
     defer writer.close()
-    let run = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let first = 1_000i32
+    for session in sessions {
+        write_session(mut writer, session, first)?
+        first += 6_000
+    }
+}
+priv fn write_session(mut writer: record.write.Writer, session: u32, first: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid } {
+    let run = writer.begin_run(session, record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
     let tables = record.write.hours.recorded_tables(.Full)
     let _ = writer.declare(run, tables[record.tables.Table.Provinces.id().to_u64()].declared.clone())?
     let _ = writer.declare(run, tables[record.tables.Table.LandCombats.id().to_u64()].declared.clone())?
     for chunk in 0..24i32 {
-        let start = 1_000 + chunk * 250
+        let start = first + chunk * 250
         for hour in start..start + 250 {
             let key = record.file.Key { high: 0, low: hour.to_u64() }
             let _ = writer.runs[run].states[0].born(key)?
@@ -1966,6 +1975,103 @@ test "the ground of an hour stands alone until that hour is whole once or anothe
             assert !slot.pair.shown.has(slot.every) && !slot.has_ground_alone()
         }
     }
+}
+
+test "under a hand that pulls over the border of two sessions the ground goes on, and the memories change places once" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        write_far_and_near_recording("r", [1, 2])?
+        write_far_and_near_recording("other", [9])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        // Whoever reads here finds none of these sessions.
+        let nothing = record.file.Recording.open_runs("other", .Today, mut unpacker)?
+        defer nothing.close()
+        let (one, two): (view record.file.RunDirectory, view record.file.RunDirectory) = (on.runs[0].directory, on.runs[1].directory)
+        let line = record.hour.Line {
+            id: 1, branch: record.hour.Branch { id: 1, tip: two.run },
+            stretches: [record.hour.Stretch { run: one.run, first: one.first, last: one.through, read_from: one.first, began: one.first }, record.hour.Stretch { run: two.run, first: two.first, last: two.through, read_from: two.first, began: two.first }], joins: [], gaps: [], live: false
+        }
+        let (options, far, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let usual = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let stood = moment_in(one, one.through - 1)
+        // Whether all sessions have been filled beside the shown one, and whether the first step of the hand goes over the border already.
+        for knows in [false, true] {
+            for is_over_at_once in [false, true] {
+                let (held, first) = Held.at_first_with(on, options, far, CUTOFFS, usual, stood)
+                let _ = held_whole(mut held, on)
+                let next: Vec<Held> = []
+                if knows {
+                    let whole = held.for_all(on, stood.at)
+                    whole.waits_at(stood.at, stood.at.hour + 60)
+                    let _ = held_whole(mut whole, on)
+                    assert whole.follows(two.run)
+                    next.push(whole)
+                }
+                let slot = HourSlot.new(held.history)
+                slot.begin_with(first, held.history)
+                let rests = HourAsk { options, camera: far, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true }
+                slot.choose_under(held, rests, CUTOFFS, false)
+                go_to(mut slot.pair, Source { on, held, line }, stood.at.hour, .Ok(stood), slot.every)?
+                slot.shown = .Some(ShownHour { line: line.id, hour: stood.at.hour, viewer: .None })
+                let lane = NextLane.new()
+                let trades: u64 = 0
+                let hours: Vec<i32> = if is_over_at_once { [two.first, two.first + 1] } else { [one.through, two.first, two.first + 1] }
+                for hour in hours {
+                    let at = if hour > one.through { moment_in(two, hour) } else { moment_in(one, hour) }
+                    let .Some(before) = slot.pair.shown.moment() else { assert false; return }
+                    held.tell(at.at, before.at, far, true, false)
+                    trades += changes_places(mut held, mut next, slot, on, line, at.at)
+                    let source = Source { on, held, line, next: if next.is_empty() { .None } else { .Some(next[0]) } }
+                    let pull = HourAsk { plays: .Some(Plays { speed: 0.0, position: hour.to_f64(), is_sought: true }), jumps: true, grounds: true, is_aided: true, ..rests }
+                    let .Some(job) = lane.asks(slot, source, pull, false, 0) else { assert false; return }
+                    let with_ = job.source_of(source)
+                    job.make_room(with_)
+                    job.is_made = job.slot.go_ahead(with_, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
+                    job.slot.layers.recording = with_.held.history.recording
+                    job.slot.layers.parts = map.layers.run.PartsSeen.of(pull.world)
+                    assert job.is_made && job.is_ground && job.at == at
+                    lane.receive(move job)
+                    assert slot.goal_for(mut lane, source, at, pull, CUTOFFS) == at
+                    assert slot.go_later(Source { on: nothing, ..source }, at, at, pull, .Every)? == .Some(at) && slot.pair.shown.has(slot.with_names()) && slot.has_ground_alone()
+                    slot.shown = .Some(ShownHour { line: line.id, hour, viewer: .None })
+                }
+                assert trades == (if is_over_at_once { 1 } else { 0 })
+                // The hand rests: the hour becomes whole, and then the memories change places.
+                let at = moment_in(two, two.first + 1)
+                lane.hand = .Some(at.at.hour)
+                lane.hand_since = 0
+                {
+                    let source = Source { on, held, line, next: if next.is_empty() { .None } else { .Some(next[0]) } }
+                    let pull = HourAsk { plays: .Some(Plays { speed: 0.0, position: at.at.hour.to_f64(), is_sought: true }), jumps: true, is_aided: true, ..rests }
+                    let .Some(job) = lane.asks(slot, source, pull, false, 0) else { assert false; return }
+                    let with_ = job.source_of(source)
+                    job.make_room(with_)
+                    job.is_made = job.slot.go_ahead(with_, job.at, pull, CUTOFFS, job.without, job.lacks_own, job.is_awaited())
+                    job.slot.layers.recording = with_.held.history.recording
+                    job.slot.layers.parts = map.layers.run.PartsSeen.of(pull.world)
+                    assert job.is_made && job.is_near && !job.opens && job.at == at
+                    lane.receive(move job)
+                    slot.look_near(mut lane, source, at, pull)
+                    assert slot.go_later(Source { on: nothing, ..source }, at, at, pull, .Every)? == .Some(at) && slot.pair.shown.has(slot.every) && !slot.has_ground_alone()
+                }
+                for _ in 0..3u64 { trades += changes_places(mut held, mut next, slot, on, line, at.at) }
+                assert trades == 1 && (held.follows(two.run) || !knows) && next.len() == 1
+                let source = Source { on, held, line, next: .Some(next[0]) }
+                assert !source.is_elsewhere() && slot.go_later(source, at, at, rests, .Every)? == .Some(at) && slot.pair.shown.has(slot.every)
+            }
+        }
+    }
+}
+/// As a round does it (`App.goes_elsewhere`, `App.go_over`). Answers how often.
+priv fn changes_places(mut held: Held, mut next: Vec<Held>, slot: HourSlot, on: record.file.Recording, line: record.hour.Line, hand: record.file.RunHour) -> u64 {
+    if slot.has_ground_alone() || !(Source { on, held, line, next: if next.is_empty() { .None } else { .Some(next[0]) } }).is_elsewhere() { return 0 }
+    let comes = (try next.pop()).ok() ?? held.for_session(on, hand)
+    next.push(held.trade(comes))
+    1
 }
 
 test "promoting a near-only column into far fills it across the whole campaign with zero disk reads at altitude" {
@@ -2721,6 +2827,67 @@ test "a step of a play ends when time is stopped or somebody clicks and not befo
         held.orders()
         let whole = held.read_on_if(on, .Runs, mut begun) { _ => true }
         assert !whole.was_left && begun.is_nothing() && held.take(whole) is .Some(_) && held.next() != .Some(.Runs)
+    }
+}
+
+test "only the session in which somebody is lies in the memory at first, another one is filled beside it, and they change places" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (here, there) = (record.file.RunHour { run: 1, hour: 1_200 }, record.file.RunHour { run: 3, hour: 1_000 })
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: here, read_from: 1_000 })
+        fill_all(mut held, on)
+        assert held.follows(1) && !held.follows(3) && held.history.leaves_out(3) && !held.is_left_behind() && held.history.lacks(held.all).is_empty()
+        assert held.history.follow_bytes(on, .Some(3)) < held.history.follow_bytes(on)
+        // Filled by itself, only as far as a play comes in some seconds.
+        let next = held.for_session(on, there)
+        assert next.next() is .Some(.Runs) && !next.follows(3)
+        next.waits_at(there, 1_060)
+        fill_all(mut next, on)
+        assert next.follows(3) && !next.follows(1) && next.history.lacks(held.all).is_empty() && next.next() is .None
+        // The hand comes over the border.
+        held.tell(there, here, held.heights_now(), true, false)
+        assert held.is_left_behind()
+        let before = held.trade(next)
+        assert !held.is_left_behind() && held.hand_hour() == there
+        held.tell(there, here, held.heights_now(), false, false)
+        assert held.follows(3) && !held.is_left_behind() && before.follows(1) && before.next() is .None
+        // And back: everything is still there.
+        held.tell(here, there, held.heights_now(), true, false)
+        assert held.is_left_behind()
+        let again = held.trade(before)
+        // Also before a picture has told the hour.
+        assert !held.is_left_behind() && held.hand_hour() == here
+        held.tell(here, there, held.heights_now(), false, false)
+        assert held.follows(1) && !held.is_left_behind() && held.history.lacks(held.all).is_empty() && again.follows(3)
+        // Its own hand was here last, and still it is the one of the other session.
+        assert again.is_of(3) && !again.is_of(1) && held.for_session(on, there).is_of(3)
+        // Following once more what has not changed says nothing new, also of those that are left out.
+        let begun = map.hour.FollowBegun.nothing()
+        let same = held.history.follow_if(on, .Some(1), mut begun, { _ => true }, { => false })
+        assert !same.was_left && !same.changes(held.history)
+        // Then all of them, filled at rest for the hours that a play needs.
+        let whole = held.for_all(on, here)
+        whole.waits_at(here, 1_260)
+        fill_all(mut whole, on)
+        assert held.leaves_some_out() && whole.is_whole() && whole.follows(1) && whole.follows(3) && !whole.leaves_some_out() && whole.history.lacks(held.all).is_empty()
+        let first = held.trade(whole)
+        assert first.follows(1) && held.follows(3) && held.next() is .None
+        held.tell(there, here, held.heights_now(), true, false)
+        assert !held.is_left_behind()
+    }
+}
+priv fn fill_all(mut held: Held, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
+    let steps: u64 = 0
+    while held.next() is .Some(step) {
+        held.orders()
+        assert held.take(held.read_if(on, step) { _ => true }) is .Some(_) && steps < 5_000
+        steps += 1
     }
 }
 
