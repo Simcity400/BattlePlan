@@ -9,8 +9,8 @@ pub struct Foreseen { priv is_read: std.sync.Semaphore }
 pub fn Foreseen.new() -> Foreseen { Foreseen { is_read: std.sync.Semaphore.new(0) } }
 
 /// Reads what the writers of a session will ask for, out of the facts that were packed for it. On a task of its own, once; whoever needs the definitions waits for its end. What can't be read is
-/// told by the writer that needs it.
-pub fn Foreseen.read(foreseen: Foreseen, session: str, identity: record.identity.Identity, installed: content.layers.ResolveOptions, has_finder: bool) needs { publish.Outside } {
+/// told by the writer that needs it. `before`: as in `derived.kit.read_definitions_behind`.
+pub fn Foreseen.read(foreseen: Foreseen, session: str, identity: record.identity.Identity, installed: content.layers.ResolveOptions, has_finder: bool, before: () -> ()) needs { publish.Outside } {
     defer foreseen.give_up()
     // Without a cache they would be read twice.
     if installed.cache_dir == "" { return }
@@ -20,12 +20,12 @@ pub fn Foreseen.read(foreseen: Foreseen, session: str, identity: record.identity
     let found = try record.session.facts_place(fd, identity)
     std.sys.Fs.close_quiet(move fd)
     let .Ok(.Some((offset, length))) = found else { return }
-    let _ = derived.kit.read_definitions(.At { path, offset }, length, identity, installed, wanted_by(derived.writers(), has_finder))
+    let _ = derived.kit.read_definitions_behind(.At { path, offset }, length, identity, installed, wanted_by(derived.writers(), has_finder), before)
 }
 /// The same for a session that nobody has begun yet, out of the pack that its facts will hold.
-pub fn read_ahead(move pack: Vec<u8>, identity: record.identity.Identity, installed: content.layers.ResolveOptions) needs { publish.Outside } {
+pub fn read_ahead(move pack: Vec<u8>, identity: record.identity.Identity, installed: content.layers.ResolveOptions, before: () -> ()) needs { publish.Outside } {
     let length = pack.len()
-    let _ = derived.kit.read_definitions(.Held(pack), length, identity, installed, wanted_by(derived.writers(), true))
+    let _ = derived.kit.read_definitions_behind(.Held(pack), length, identity, installed, wanted_by(derived.writers(), true), before)
 }
 /// Nobody reads them: whoever waits goes on.
 pub fn Foreseen.give_up(foreseen: Foreseen) { foreseen.is_read.release(1) }
