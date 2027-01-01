@@ -207,6 +207,32 @@ test "what the log tells once more behind a load is known by its countries, also
     }
 }
 
+/// What the log of a run tells at its beginning: battles that ended in these hours.
+priv fn told_again(told: [i32]) -> LandBattles {
+    let seen: Vec<(u64, i32, i32)> = [(1 + at, 1050, told[at]) for at in 0..told.len()]
+    let found = battles_of(1, seen, 1060)
+    found.battles = [FoundBattle { combat: 0, start: own.closed, result_hour: .Some(own.closed), from_log: true, ..own } for own in found.battles]
+    found
+}
+test "battles that the log tells once more find their own ends where two follow each other, and where nobody could tell of battles just then" {
+    let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 900, last: 1030, ends: true }, seam: facts.kit.Seam { first: 1050, last: 1030, handed: 1030 }, shown: 1030 }
+    // When each of the run before ended, in which hours nobody could tell of any, what the log says, and how many are new.
+    let cases: Vec<(Vec<i32>, Option<(i32, i32)>, Vec<i32>, u64)> = [
+        ([980, 981], .None, [979, 980], 0), ([980, 981], .None, [980, 979], 0), ([980], .None, [979, 980], 1), ([980], .None, [978], 1)
+        ([980], .Some((960, 979)), [960], 0), ([980], .Some((960, 979)), [959], 0), ([980], .Some((960, 979)), [958], 1), ([980], .Some((960, 978)), [970], 1)
+    ]
+    for (closed, dark, told, fresh) in cases {
+        let seen: Vec<(u64, i32, i32)> = [(78 + at, 950, closed[at]) for at in 0..closed.len()]
+        let before = battles_of(0, seen, 1030)
+        if dark is .Some(hours) { before.log.dark = [facts.kit.DarkHours { first: hours.0, last: hours.1, why: 0 }] }
+        provide { facts.kit.Plain(.Ok(12)) } {
+            let all: Vec<facts.all.Found> = [run_with(0, before), run_with(1, told_again(told))]
+            all[0].battle_join = joined_battles(all, 0, 900, .None)
+            assert joined_battles(all, 1, 1050, .Some(way)) is .Some(join) && join.log.born.len() == fresh
+        }
+    }
+}
+
 test "a battle is one row from its first hour to its end, and changes when more is lost" {
     let found = battles_in(0, [BattleScene { hour: 1000 }, BattleScene { hour: 1005, lost: 20 }, BattleScene { hour: 1009, is_on: false, won: 1 }], 1020)
     assert found.battles.len() == 1 && found.battles[0].combat == COMBAT && found.battles[0].closed == 1009
