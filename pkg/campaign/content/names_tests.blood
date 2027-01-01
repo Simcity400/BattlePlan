@@ -55,7 +55,7 @@ test "after an update only names whose definitions are still the campaign's are 
         let bytes = written?
         let memory = content.layers.Memory.new()
         let stop = content.layers.Stop.new()
-        for step in ["recorded", "updated", "again", "unseen", "one gone beside one unseen", "removed", "removed unseen", "without the game", "empty installation"] {
+        for step in ["recorded", "updated", "again", "unseen", "one gone beside one unseen", "removed with copy", "removed", "removed unseen", "without the game", "empty installation"] {
             if step == "updated" {
                 lay_file("$first/common/idea_tags/a.txt", "idea_categories = { services = { slot = people type = law } }")?
                 lay_file("$first/localisation/english/replace/a_l_english.yml", words("GER_gun: \"New rifle\""))?
@@ -65,10 +65,12 @@ test "after an update only names whose definitions are still the campaign's are 
                 lay_file("$first/common/unit_leader/b.txt", "leader_traits = { made_trait = { cost = 2 } }")?
             }
             if step == "one gone beside one unseen" { std.sys.Fs.rename(second, "$root/aside")? }
-            if step == "removed" {
+            if step == "removed with copy" {
                 std.sys.Fs.rename("$root/aside", second)?
                 std.sys.Fs.remove_tree(first)?
             }
+            // With only the recorder's index left, the following cases must account for the missing definitions.
+            if step == "removed" { assert content.layers.forget_kept_mods(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/recorder" }).count == 0 }
             // The viewer has a cache of its own: what the recorder saw is known from the recorder's.
             let places = content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/$step", recorder_dir: if step.ends_with("unseen") { "" } else { "$root/recorder" } }
             if step == "again" { places.cache_dir = "$root/updated" }
@@ -108,7 +110,7 @@ test "after an update only names whose definitions are still the campaign's are 
                 // The game's file still has him, but in the campaign another file did too.
                 let twice = try own.check_name(.Characters, "twice")
                 match step {
-                    "recorded" => {
+                    "recorded" | "removed with copy" => {
                         for gun in guns { assert gun == facts.shared.plain_text("Recorded rifle") }
                         assert helmet == facts.shared.plain_text("Recorded helmet")
                         assert one.is_ok() && other.is_ok() && of_game.is_ok() && twice.is_ok() && (try own.check_order(.Units)).is_ok()

@@ -291,6 +291,7 @@ test "where a mod is gone the texts of all others come from the openings before 
         // The mod covers one file of the game's, so the other copy of that path is asked for only when the mod is gone, and says nothing even then.
         for (path, text) in [("$game/game_l_english.yml", "GAME: \"Game\""), ("$game/both_l_english.yml", "BOTH: \"Of the game\""), ("$addon/localisation/english/both_l_english.yml", "BOTH: \"Of the mod\"")] { content.layers.put(path, "\u{feff}l_english:\n $text\n")? }
         let (identity, packed) = content.layers.remembered_in(root)?
+        content.layers.forget_copies(root)
         for step in ["first", "gone", "gone again", "back"] {
             if step == "gone" { std.sys.Fs.rename(addon, "$root/away")? }
             if step == "back" { std.sys.Fs.rename("$root/away", addon)? }

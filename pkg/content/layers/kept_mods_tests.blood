@@ -3,7 +3,7 @@ namespace content.layers
 /// For cases about what is in doubt where nothing was kept of a mod: with its copy nothing of it is.
 fn forget_copies(root: str) needs { std.sys.Fs } { let _ = forget_kept_mods(ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }) }
 
-test "a mod with provinces of its own is read from what was kept of it once it is gone, and one without keeps nothing" {
+test "a missing mod is read from its copy whether or not it supplied provinces" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         for draws in [true, false] {
             let folder = std.r#test.TempDir.with_prefix("battleplan-kept-mod")?
@@ -30,12 +30,13 @@ test "a mod with provinces of its own is read from what was kept of it once it i
             let picture = try layers.read_art_file("gfx/flags/NEW.tga")
             let told = mount.lines.any({ line => line.contains("the copy that was kept") })
             let _ = mount.close()
-            assert told == draws && doubt == !draws && !(picture is .Ok(.Mounted { .. }))
+            assert told && !doubt && !(picture is .Ok(.Mounted { .. }))
             let places = ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }
             let kept = kept_mods(places)
-            assert kept.count == (if draws { 1u64 } else { 0 }) && mod_copies(places).is_empty() == !draws && kept.game_maps == 1 && forget_kept_mods(places) == KeptMods {}
+            assert kept.count == 1 && kept.game_maps == 1 && forget_kept_mods(places) == KeptMods {}
             assert respelled == map && listed is .Ok(files) && files.len() == 1
-            if draws { assert map == .Ok(b"0;1;1;1;land;false;unknown;0\n".to_vec()) && state == .Ok(b"state = { id = 2 }".to_vec()) } else { assert map == .Ok(b"0;0;0;0;land;false;unknown;0\n".to_vec()) }
+            assert state == .Ok(b"state = { id = 2 }".to_vec())
+            if draws { assert map == .Ok(b"0;1;1;1;land;false;unknown;0\n".to_vec()) } else { assert map == .Ok(b"0;0;0;0;land;false;unknown;0\n".to_vec()) }
         }
     }
 }
@@ -48,7 +49,7 @@ priv fn with_map_mod(root: str, number: str) needs { std.sys.Fs } fails { std.sy
 /// Kept copies can't be read just now.
 priv layer SilentCopies(): std.sys.Fs needs { std.sys.Fs } {
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
-        if path.ends_with(".zip") { fail std.sys.io(.Denied, path) }
+        if path.ends_with(".zip") || path.ends_with(".bpfiles") { fail std.sys.io(.Denied, path) }
         std.sys.Fs.read(path)?
     }
     ..
@@ -68,7 +69,7 @@ priv fn opened_without(root: str, identity: Identity, bytes: Vec<u8>) -> Vec<str
     out
 }
 /// The copies of mods alone: the game's own map lies beside them.
-priv fn mod_copies(places: ResolveOptions) -> Vec<str> needs { std.sys.Fs } { [path.clone() for path in kept_files(places) if !last_name(path).starts_with("game-")] }
+priv fn mod_copies(places: ResolveOptions) -> Vec<str> needs { std.sys.Fs } { files_kept(places, [".bpfiles"]) }
 test "a copy that is another state's or was damaged is not taken for the recording's, and is packed anew while the mod is there" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-kept-swapped")?
@@ -202,6 +203,154 @@ test "of two mods each gives way for the provinces that it brings itself, whatev
         put(first, "X")?
         with_second_mod(root, [("map/provinces.bmp", "Y"), ("events/a.txt", "a = 2")])?
         assert picture_of(root, identity, bytes)? == "Y "
+    }
+}
+priv fn frames_kept(places: ResolveOptions) -> u64 needs { std.sys.Fs } {
+    let frames: u64 = 0
+    for path in files_kept(places, [".bpdata"]) {
+        let .Some(data) = sound_data(path) else { return std.u64.MAX }
+        for slot in 0..std.bytes.load_u64_le(data, content.kept.HEAD) {
+            if slot_start(data, slot) < slot_start(data, slot + 1) { frames += 1 }
+        }
+    }
+    frames
+}
+test "two mods and two states share bytes, and only the last list releases them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-shared-files")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let places = places_in(root)
+        let own = "$root/steamapps/workshop/content/394360/111"
+        put("$own/localisation/english/a_l_english.yml", "l_english:")?
+        put("$own/localisation/french/a_l_french.yml", "l_french:")?
+        put("$own/common/unused/a.txt", "unused")?
+        with_second_mod(root, [("common/ideas/other.txt", "ideas = { b = 1 }")])?
+        let _ = remembered_in(root)?
+        let first = mod_copies(places)
+        assert first.len() == 2 && frames_kept(places) == 2
+        put("$own/common/ideas/mod.txt", "ideas = { b = 2 }")?
+        let _ = remembered_in(root)?
+        assert mod_copies(places).len() == 3 && frames_kept(places) == 3
+        let store = folder_of(first[0])
+        for path in first { std.sys.Fs.remove(path)? }
+        provide { SilentCopies } { collect_files(store, false) }
+        assert frames_kept(places) == 3
+        collect_files(store, false)
+        assert frames_kept(places) == 2 && whole_list(mod_copies(places)[0])
+        assert forget_kept_mods(places) == KeptMods {}
+    }
+}
+/// The previous pack can't be seen while a second state is being saved.
+priv layer SilentData(): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path.ends_with(".bpdata") { fail std.sys.io(.Denied, path) }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+test "a shared file may lie in either of two packs, whichever the list reads first" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-two-packs")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let places = places_in(root)
+        let own = "$root/steamapps/workshop/content/394360/111/common/ideas"
+        put("$own/one.txt", "one")?
+        let _ = remembered_in(root)?
+        std.sys.Fs.remove("$own/one.txt")?
+        put("$own/two.txt", "two")?
+        provide { SilentData } { let _ = remembered_in(root)? }
+        let copies = mod_copies(places)
+        assert copies.len() == 2 && frames_kept(places) == 4
+        let store = folder_of(copies[0])
+        let path = list_path(places.cache_dir, [7u8; 32], "english")
+        // A third list takes the distinct file of each pack, then the shared script of the first.
+        for order in [[0u64, 1], [1u64, 0]] {
+            let out = content.kept.begin(512)
+            push_word(mut out, 3)
+            let shared: Vec<u8> = []
+            for index in order {
+                let bytes = std.sys.Fs.read(copies[index])?
+                assert visit_files(bytes, { name, _, offset, _, _ =>
+                    let row = bytes[offset - name.len() - 16..offset + 72]
+                    if name == b"common/ideas/mod.txt" {
+                        if shared.is_empty() { shared.push_bytes(row) }
+                    } else { out.push_bytes(row) }
+                    true
+                })?
+            }
+            out.push_bytes(shared)
+            content.kept.write(path, std.hash.blake3(last_name(path)), move out)?
+            assert whole_list(path)
+        }
+        for copy in copies { std.sys.Fs.remove(copy)? }
+        collect_files(store, false)
+        assert frames_kept(places) == 3 && whole_list(path)
+    }
+}
+test "an interrupted copy leaves no list, and languages of one mod share the scripts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-interrupted-copy")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let places = places_in(root)
+        let workshop = "$root/steamapps/workshop/content/394360"
+        put("$workshop/111/localisation/english/a_l_english.yml", "l_english:")?
+        put("$workshop/111/localisation/french/a_l_french.yml", "l_french:")?
+        put("$workshop/222/descriptor.mod", "name=\"Unused\"\nremote_file_id=\"222\"\n")?
+        put("$workshop/222/common/ideas/unused.txt", "unused")?
+        let (mount, _) = gather(options_of(root))?
+        defer { let _ = mount.close() }
+        let stop = Stop.new()
+        assert mount.remember_some("english", stop)?
+        stop.request()
+        assert (try mount.remember_some("english", stop)).is_err() && mod_copies(places).is_empty()
+        let (identity, _) = remembered_in(root)?
+        let hash = identity.mods[0].hash
+        let caches = [places.cache_dir.clone()]
+        let english = list_path(places.cache_dir, hash, "english")
+        for language in ["", "english", "french"] { assert kept_mod_of(caches, hash, language)? is .Some(copy) && copy.path == english }
+        let (other, _) = gather(options_of(root))?
+        other.remember_names("french", Stop.new())
+        let _ = other.close()
+        assert mod_copies(places).len() == 2 && frames_kept(places) == 3
+        assert kept_mod_of(caches, hash, "french")? is .Some(copy) && copy.path == list_path(places.cache_dir, hash, "french")
+        std.sys.Fs.remove(english)?
+        collect_files(folder_of(english), false)
+        assert frames_kept(places) == 2 && whole_list(mod_copies(places)[0])
+        std.sys.Fs.remove(mod_copies(places)[0])?
+        assert kept_mod_of(caches, hash, "")? is .None
+        collect_files(folder_of(english), false)
+        assert frames_kept(places) == 0
+    }
+}
+test "a missing member invalidates the whole list and an older sealed zip still opens" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-old-zip")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        with_map_mod(root, "1")?
+        let (identity, bytes) = remembered_in(root)?
+        let places = places_in(root)
+        let hash = identity.mods[0].hash
+        let table = "0;1;1;1;land;false;unknown;0\n"
+        let shared = files_kept(places, [".bpdata"])[0]
+        std.sys.Fs.remove(shared)?
+        std.sys.Fs.remove("$root/player/mod/mine.mod")?
+        std.sys.Fs.remove_tree("$root/steamapps/workshop/content/394360/111")?
+        assert opened_without(root, identity, bytes)? == ["none", "none"]
+        let zip = make_stored_zip([("map/definition.csv", table.clone()), ("common/ideas/mod.txt", "ideas = { b = 1 }")])
+        let path = kept_mod_path(places.cache_dir, hash)
+        std.sys.Fs.write(path, zip)?
+        assert opened_without(root, identity, bytes)? == ["none", "none"]
+        content.kept.write(seal_path(path), hash, content.kept.kept_bytes(std.hash.blake3(zip)))?
+        assert opened_without(root, identity, bytes)? == [table.clone(), table.clone()]
+        assert forget_kept_mods(places) == KeptMods {}
     }
 }
 test "an installed mod that gave way to its copy is watched, and is taken again once it is the recording's" {
@@ -341,7 +490,7 @@ test "after a patch that moves provinces an older campaign keeps the game's own 
         with_game_map(root, "3")?
         put(events, "a = 1")?
         let (first, packed) = remembered_in(root)?
-        assert kept_mods(places_in(root)).game_maps == 1 && kept_mods(places_in(root)).count == 0
+        assert kept_mods(places_in(root)).game_maps == 1 && kept_mods(places_in(root)).count == 1
         assert told_by("map/provinces.bmp", root, first, packed)? == "picture 3 "
         // A patch that leaves the map alone: another state of the game, and the same map.
         put(events, "a = 2")?
@@ -386,14 +535,14 @@ test "a mod doesn't go back to its old table over the picture of a patched game 
         put("$own/definition.csv", now)?
         with_game_map(root, "4")?
         assert pair_of(root, identity, bytes)?.starts_with("$then ") && pair_of(root, identity, bytes)?.contains("picture 3")
-        for file in files_kept(places_in(root), ".game") { std.sys.Fs.remove(file)? }
+        for file in files_kept(places_in(root), [".game"]) { std.sys.Fs.remove(file)? }
         assert pair_of(root, identity, bytes)? == "$now | picture 4 "
         // One that brings both lies above the game, whatever became of that.
         with_game_map(root, "3")?
         put("$own/definition.csv", then)?
         put("$own/provinces.bmp", "the mod's then")?
         let (whole, more) = remembered_in(root)?
-        for file in files_kept(places_in(root), ".game") { std.sys.Fs.remove(file)? }
+        for file in files_kept(places_in(root), [".game"]) { std.sys.Fs.remove(file)? }
         put("$own/definition.csv", now)?
         put("$own/provinces.bmp", "the mod's now")?
         with_game_map(root, "4")?
@@ -403,7 +552,7 @@ test "a mod doesn't go back to its old table over the picture of a patched game 
 /// Of the copies whose name has `of` in it only so many reads go well.
 priv layer FadingCopies(of: str, left: std.sync.Atomic<u64>): std.sys.Fs needs { std.sys.Fs } {
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
-        if path.ends_with(".zip") && path.contains(of) {
+        if (path.ends_with(".zip") || path.ends_with(".bpfiles")) && path.contains(of) {
             if left.load(.Acquire) == 0 { fail std.sys.io(.Denied, path) }
             let _ = left.fetch_sub(1, .AcqRel)
         }
