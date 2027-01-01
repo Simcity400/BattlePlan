@@ -363,9 +363,6 @@ priv fn App.follow_asks(mut a: App) needs { Drawing } {
             Errands.send(.Encoders(backend.clone()))
         }
     }
-    let is_at_folders = a.state.location() == .Settings(.Folders)
-    if is_at_folders && !a.asked.are_kept_mods_asked { Errands.send(.KeptMods { places: a.resolving(), clears: false }) }
-    a.asked.are_kept_mods_asked = is_at_folders
     if a.state.location() == .Settings(.About) {
         if !a.asked.diagnostics_shown {
             a.asked.diagnostics_shown = true

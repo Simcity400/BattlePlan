@@ -41,10 +41,6 @@ test "after an update only names whose definitions are still the campaign's are 
         lay_file("$first/common/characters/of_mod.txt", "characters = { made_one = { name = \"Recorded Adviser\" } twice = { name = \"First Of Two\" } }")?
         lay_file("$first/common/units/b.txt", "sub_units = { made_tank = { sprite = a } }")?
         lay_file("$first/common/unit_leader/b.txt", "leader_traits = { made_trait = { cost = 1 } }")?
-        lay_file("$game/common/decisions/categories/choices.txt", "choices = { }")?
-        lay_file("$first/common/decisions/prices.txt", "choices = { fee = { cost = 25 } }")?
-        lay_file("$game/common/defines/a.lua", "NDefines = { Group = { rate = 2 } }")?
-        lay_file("$first/common/defines/b.lua", "NDefines.Group.rate = NDefines.Group.rate + 3")?
         lay_file("$second/localisation/english/replace/b_l_english.yml", words("gun: \"Generic rifle\""))?
         lay_file("$second/common/characters/of_other.txt", "characters = { made_two = { name = \"Other Adviser\" } }")?
         let (mount, found) = content.layers.gather(content.layers.GatherOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/recorder", dlc_order: .None })?
@@ -58,12 +54,9 @@ test "after an update only names whose definitions are still the campaign's are 
         mount.remember_names("english", content.layers.Stop.new())
         let _ = mount.close()
         let bytes = written?
-        let (french, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/french", dlc_order: .None })?
-        french.remember_names("french", content.layers.Stop.new())
-        let _ = french.close()
         let memory = content.layers.Memory.new()
         let stop = content.layers.Stop.new()
-        for step in ["recorded", "updated", "again", "other language", "index alone", "unseen", "one gone beside one unseen", "removed with copy", "removed", "removed unseen", "without the game", "empty installation"] {
+        for step in ["recorded", "updated", "again", "unseen", "one gone beside one unseen", "removed", "removed unseen", "without the game", "empty installation"] {
             if step == "updated" {
                 lay_file("$first/common/idea_tags/a.txt", "idea_categories = { services = { slot = people type = law } }")?
                 lay_file("$first/localisation/english/replace/a_l_english.yml", words("GER_gun: \"New rifle\""))?
@@ -71,22 +64,15 @@ test "after an update only names whose definitions are still the campaign's are 
                 lay_file("$first/common/characters/new.txt", "characters = { made_three = { name = \"New Adviser\" } }")?
                 lay_file("$first/common/units/b.txt", "sub_units = { made_gun = { sprite = a } made_tank = { sprite = a } }")?
                 lay_file("$first/common/unit_leader/b.txt", "leader_traits = { made_trait = { cost = 2 } }")?
-                lay_file("$first/common/decisions/prices.txt", "choices = { fee = { cost = 321 } }")?
-                lay_file("$first/common/defines/b.lua", "NDefines.Group.rate = 26")?
             }
-            if step == "index alone" { std.sys.Fs.rename("$root/recorder/kept-mods", "$root/saved")? }
             if step == "one gone beside one unseen" { std.sys.Fs.rename(second, "$root/aside")? }
-            if step == "removed with copy" {
-                std.sys.Fs.rename("$root/saved", "$root/recorder/kept-mods")?
+            if step == "removed" {
                 std.sys.Fs.rename("$root/aside", second)?
                 std.sys.Fs.remove_tree(first)?
             }
-            // With only the recorder's index left, the following cases must account for the missing definitions.
-            if step == "removed" { assert content.layers.forget_kept_mods(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/recorder" }).count == 0 }
             // The viewer has a cache of its own: what the recorder saw is known from the recorder's.
             let places = content.layers.ResolveOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$root/$step", recorder_dir: if step.ends_with("unseen") { "" } else { "$root/recorder" } }
             if step == "again" { places.cache_dir = "$root/updated" }
-            if step == "other language" { places.recorder_dir = "$root/french" }
             if step == "without the game" { places.game_dir = "" }
             if step == "empty installation" {
                 places.game_dir = "$root/empty"
@@ -95,16 +81,10 @@ test "after an update only names whose definitions are still the campaign's are 
             let pack = content.layers.Pack.open(.Held(bytes.clone()), bytes.len())?
             let files = Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
             defer files.close()
-            files.use_sample_words()
             let own = Content.nothing(files)
             defer own.close()
             own.read(files, [.Texts], stop)?
-            if step is "recorded" | "updated" | "again" | "other language" | "removed with copy" {
-                own.read(files, [.Decisions, .Defines], stop)?
-                assert own.decision("fee")? is .Some(offer) && offer.cost is .Some(cost) && "$cost" == "25"
-                assert own.define_fixed5("Group", "rate")? == 500000
-            }
-            if step is "recorded" | "updated" | "again" | "index alone" | "unseen" {
+            if step is "recorded" | "updated" | "again" | "unseen" {
                 let layers = files.layers()?
                 let (ideas, advisors) = content.politics.ideas.kept(layers, content.script.sample_names(), .Ok([]), [])?
                 let politics = Politics { ideas: ideas.to_static_lookup(), advisors, names: .Ok(content.politics.names.read(layers)?) }
@@ -113,7 +93,7 @@ test "after an update only names whose definitions are still the campaign's are 
                 let name = try own.idea_name(query)
                 assert own.idea_name(facts.rules.IdeaQuery { token: "named", ..query })? == .Some(.Key("known_name"))
                 // Where nobody noted down the campaign's files a name that is written there is that of today, and the page says so. One that is drawn from lists isn't told.
-                if step is "recorded" | "updated" | "again" { assert name == .Ok(.Some(.Key("minister"))) } else if step == "unseen" { assert name.is_err() }
+                if step == "recorded" { assert name == .Ok(.Some(.Key("minister"))) } else if step == "unseen" { assert name.is_err() }
                 else { assert name is .Err(refused) && refused.why.contains("idea_tags") }
                 let read: Result<content.events.Event, str> = match (try files.events.get(layers, content.script.sample_names(), "made.1")) { .Ok(found) => .Ok(found.clone()), .Err(refused) => .Err(refused.why.clone()) }
                 let events: std.BTreeMap<str, HeldEvent> = std.BTreeMap.new()
@@ -124,7 +104,7 @@ test "after an update only names whose definitions are still the campaign's are 
                 // The number of an answer may be that of another choice there.
                 assert if step == "unseen" { event.option_keys.len() == 1 && event.option_keys[0].is_err() } else { event.option_keys == [.Ok(.Some("made_answer"))] }
             }
-            if step == "index alone" {
+            if step is "updated" | "again" {
                 let counts = own.withheld_counts()
                 assert counts.contains("definitions") && counts.contains("2 texts")
             }
@@ -146,12 +126,7 @@ test "after an update only names whose definitions are still the campaign's are 
                 // The game's file still has him, but in the campaign another file did too.
                 let twice = try own.check_name(.Characters, "twice")
                 match step {
-                    "other language" => {
-                        assert one.is_ok() && other.is_ok() && (try own.check_order(.Units)).is_ok()
-                        assert helmet is .Known(key) && key.text().ends_with("helm")
-                        assert own.text_withheld("GER_helm", []) is .Some(why) && why.contains("english")
-                    }
-                    "recorded" | "updated" | "again" | "removed with copy" => {
+                    "recorded" => {
                         for gun in guns { assert gun == facts.shared.plain_text("Recorded rifle") }
                         assert helmet == facts.shared.plain_text("Recorded helmet")
                         assert one.is_ok() && other.is_ok() && of_game.is_ok() && twice.is_ok() && (try own.check_order(.Units)).is_ok()

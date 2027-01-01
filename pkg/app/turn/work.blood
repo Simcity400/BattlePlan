@@ -99,7 +99,6 @@ pub enum Work {
     GameKeys(settings.choices.Folders)
     Encoders(settings.choices.ExportBackend)
     MeasureCache { visit: u64, folders: Vec<str> }
-    KeptMods { places: content.layers.ResolveOptions, clears: bool }
     /// What the export dialog wants to know.
     Film(app.film.Errand)
     /// Opens a finished file, or shows it in its folder.
@@ -314,7 +313,6 @@ priv fn Work.run_with_stop(move work: Work, given: WorkGiven, findings: campaign
             inbox.put(.Encoders { found, backend })
         }
         .MeasureCache { visit, folders } => inbox.put(.CacheSize { visit, result: measure_cache(folders) })
-        .KeptMods { places, clears } => inbox.put(.KeptMods(if clears { content.layers.forget_kept_mods(places) } else { content.layers.kept_mods(places) }))
         .Film(errand) => inbox.put(.Found(provide { std.sys.Env.Fixed(app.agent.Variables.all()) } { (move errand).run(stop) }))
         .ShowFile { path, in_folder } => {
             let shown = if in_folder { try app.film.show_in_folder(path) } else { try app.film.open_file(path) }
@@ -748,7 +746,6 @@ pub linear enum Made {
     Fonts(glyph.InstalledFonts)
     Encoders { backend: settings.choices.ExportBackend, found: app.pages.Encoders }
     CacheSize { visit: u64, result: Result<(u64, Vec<str>), str> }
-    KeptMods(content.layers.KeptMods)
     GameSettings(Box<app.pages.GameSettings>)
     /// The player's own keys in the game. With the buttons of the interface that is shown they make `settings.keys.GameKeys` (`app.base.game_keys`).
     GameKeys(Result<content.settings.keybinds.Keybinds, str>)
@@ -801,7 +798,7 @@ pub fn Made.discard(move made: Made) needs { std.sys.Fs, wgpu.Gpu } {
         .Hand { opened, .. } => match move opened { .Ok(hand) => hand.close(), .Err(_) => {} }
         .Film { end, .. } => end.drop()
         .Events(_) | .Found(_) | .Library(_) | .Saved { .. } | .Filed { .. } | .FolderAnswered { .. } | .Shared(_) | .Detected(_) | .IsGame { .. } | .Looked { .. } | .Changed { .. } | .WatchBegan(_) | .Unwatched { .. } | .Ground { .. } => {}
-        .Fonts(_) | .Encoders { .. } | .CacheSize { .. } | .KeptMods(_) | .GameSettings(_) | .GameKeys(_) | .Mods(_, _) | .ModRead(_) | .Thumbnails(_) | .Pictures(_) | .Dev(_) | .Aircraft { .. } | .Failed { .. } | .Picked { .. } | .Controls(_) => {}
+        .Fonts(_) | .Encoders { .. } | .CacheSize { .. } | .GameSettings(_) | .GameKeys(_) | .Mods(_, _) | .ModRead(_) | .Thumbnails(_) | .Pictures(_) | .Dev(_) | .Aircraft { .. } | .Failed { .. } | .Picked { .. } | .Controls(_) => {}
     }
 }
 

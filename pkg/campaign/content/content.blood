@@ -243,8 +243,8 @@ pub fn session_facts(recording: record.file.Recording) -> Option<(u32, record.fi
 pub fn pack_of(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> content.layers.Pack needs { Reading, record.file.Reading } fails { content.Refused } {
     session_pack(recording, mut unpacker) catch { refused => fail content.Refused { why: match refused {
         .Absent => NO_FACTS.clone()
-        .Unsupported(format) => "The recording's game files are in format $format, which this build does not read"
-        .Unreadable { why, .. } => "The recording's copy of the game's files can't be read: $why"
+        .Unsupported(format) => "The recording's list of game files is in format $format, which this build does not read"
+        .Unreadable { why, .. } => "The recording's list of game files can't be read: $why"
     } } }
 }
 /// Opens the pack of game files in a recording. Of a pack that lies there as it is only the list is read.

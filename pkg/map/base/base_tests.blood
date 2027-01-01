@@ -332,22 +332,6 @@ test "the piece of the map below a picture holds what the picture shows, and ser
     }
 }
 
-test "a kept counter type atlas round-trips identically" {
-    let icons: std.BTreeMap<str, TypeSheet> = std.BTreeMap.new()
-    icons.insert("GFX_unit_infantry_icon_medium_white", TypeSheet { first: 0, frames: 2, texture: [2, 1], grid: [2, 1] })
-    let declared: std.BTreeSet<str> = std.BTreeSet.new()
-    let _ = declared.insert("GFX_unit_infantry_icon_medium_white")
-    let read = TypeAtlasRead {
-        atlas: TypeAtlas { size: [2, 1], count: 2, cells: [TypeCells { first: 0, corner: [0.0, 0.0], size: [1.0, 1.0], step: [1.0, 0.0] }], icons, declared, uncertain: false }
-        picture: content.image.Rgba { width: 2, height: 1, pixels: [1, 2, 3, 4, 5, 6, 7, 8] }
-        warnings: ["sample warning"]
-    }
-    let bytes = content.kept.kept_bytes(read)
-    let back: TypeAtlasRead = content.kept.kept_value(bytes)?
-    assert back == read
-    assert back.atlas.len() == 2 && back.atlas.uv(1) == [0.5f32, 0.0, 1.0, 1.0]
-}
-
 test "parallel RunPicture and terrain_marks match serial results across chunk boundaries" {
     provide { std.tasks.PoolTasks } {
         let total: u64 = 200_003

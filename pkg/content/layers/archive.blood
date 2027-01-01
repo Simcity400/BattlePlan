@@ -30,7 +30,7 @@ fn Record.encrypted(record: Record) -> bool { record.flags & 1 != 0 }
 /// What an archive holds. `at` finds a record by its exact name; a folder has none.
 struct Contents { records: Vec<Record>, at: Map<Vec<u8>, Option<u64>>, crypto: bool }
 
-priv linear struct Archive { fd: std.os.Fd, len: u64, held: std.bytes.Bytes, held_at: u64, pos: u64, list: str }
+priv linear struct Archive { fd: std.os.Fd, len: u64, held: std.bytes.Bytes, held_at: u64, pos: u64 }
 
 priv fn system(kind: std.sys.IoKind) -> content.Failure {
     let cause: content.Cause = match kind { .NotFound => .NotFound, .Denied => .Denied, _ => .System }
@@ -43,8 +43,7 @@ priv fn open_archive(path: str) -> Archive needs { std.sys.Fs } fails { content.
         std.sys.Fs.close_quiet(move fd)
         fail system(kind)
     } }
-    let list = if path.ends_with(".bpfiles") && last_name(folder_of(path)) == "kept-mods" { path.clone() } else { "" }
-    Archive { fd, len, held: std.bytes.Bytes.new(), held_at: 0, pos: 0, list }
+    Archive { fd, len, held: std.bytes.Bytes.new(), held_at: 0, pos: 0 }
 }
 priv fn close_archive(move archive: Archive) needs { std.sys.Fs } {
     let Archive { fd, .. } = move archive
@@ -198,7 +197,6 @@ priv fn grow(mut tree: Map<Vec<u8>, EntryKind>, name: [u8], directory: bool) -> 
 }
 
 priv fn archive_contents(mut archive: Archive) -> Contents needs { std.sys.Fs } fails { content.Failure } {
-    if !archive.list.is_empty() { return list_contents(archive.list)? }
     let directory = archive.directory()?
     let tree: Map<Vec<u8>, EntryKind> = Map.new()
     tree.insert([], .Parent)
@@ -325,43 +323,8 @@ priv fn Archive.data_of(mut archive: Archive, record: Record) -> Option<u64> nee
 }
 priv fn agrees(own: u32, central: u64) -> bool { own == 0 || own == std.u32.MAX || own.to_u64() == central }
 
-/// A directory of digests. Look at the table first so unrelated mods need no read of their data.
-priv fn file_table(path: str) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
-    let data = open_archive(path)?
-    defer close_archive(move data)
-    data.pos = content.kept.HEAD
-    let count = data.u64()?
-    if count > (data.len - TABLE) / SLOT { fail changed(path) }
-    data.bytes(count * SLOT)?
-}
-/// Read the slot and its frame through the same handle, even if a sweep replaces the pack in between.
-priv fn read_object(path: str, record: Record, place: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
-    let data = open_archive(joined(folder_of(path), data_name(digest_in(place, 32))))?
-    defer close_archive(move data)
-    let slot = std.bytes.load_u64_le(place, 64)
-    if data.len < TABLE || slot >= (data.len - TABLE) / SLOT { fail changed(record.name) }
-    data.pos = TABLE + slot * SLOT - 8
-    let row = data.bytes(SLOT + 8)?
-    let prior = std.bytes.load_u64_le(row, 0)
-    let end = std.bytes.load_u64_le(row, SLOT)
-    if slot == 0 && prior > (data.len - TABLE) / SLOT { fail changed(record.name) }
-    data.pos = if slot == 0 { TABLE + prior * SLOT } else { prior }
-    if data.pos >= end || end > data.len || row[8..40] != place[..32] { fail changed(record.name) }
-    let frame = data.bytes(end - data.pos)?
-    let .Some(out) = Vec.try_zeroed_u8(record.size) else { fail content.Failure.content("not enough memory for ${display(record.name)}") }
-    let unpacker = codec.zstd.Unpacker.new()
-    if !((try unpacker.unpack(frame, mut out)) is .Ok(length) && length == record.size) || std.crypto.sha256(out) != digest_in(place, 0) { fail changed(record.name) }
-    out
-}
-
 /// A record's file. Nothing for one that the game does not open, a wrong password included.
 priv fn archive_read(mut archive: Archive, record: Record, password: Option<Vec<u8>>) -> Option<Vec<u8>> needs { std.sys.Fs } fails { content.Failure } {
-    if !archive.list.is_empty() {
-        if password is .Some(_) { return .None }
-        archive.pos = record.local
-        let place = archive.bytes(72)?
-        return .Some(read_object(archive.list, record, place)?)
-    }
     let .Some(data) = archive.data_of(record)? else { return .None }
     archive.pos = data
     let keys: Option<Keys> = .None
@@ -423,10 +386,6 @@ priv fn Archive.inflate(mut archive: Archive, record: Record, mut keys: Option<K
 
 /// The digest that stands for a record: of its file, or of what the archive stores if nobody can open it.
 priv fn archive_digest(mut archive: Archive, record: Record) -> [u8; 32] needs { std.sys.Fs } fails { content.Failure } {
-    if !archive.list.is_empty() {
-        archive.pos = record.local
-        return digest_in(archive.bytes(32)?, 0)
-    }
     if !record.encrypted() && archive_read(mut archive, record, .None)? is .Some(bytes) { return std.crypto.sha256(bytes) }
     let hash = std.crypto.Sha256.new()
     hash.update(b"\0unopened archive record\0")

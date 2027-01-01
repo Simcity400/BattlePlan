@@ -51,7 +51,7 @@ fn Mount.compared(mount: Mount) -> Compared {
 }
 /// What this mount's comparison has found, for whoever else has mounted the same. None: it isn't done yet.
 pub fn Mount.finding(mount: Mount) -> Option<Finding> {
-    if !mount.is_compared() || mount.has_copies { return .None }
+    if !mount.is_compared() { return .None }
     if mount.recording is .Some(of) { .Some(Finding { of: of.clone(), found: mount.compared() }) } else { .None }
 }
 /// Whether this mount has put its own comparison off and belongs to the same recording and folders as `finding`.
@@ -311,8 +311,6 @@ priv fn Mount.finish_comparing(mount: Mount, move known: Vec<Comparing>, stop: S
         mark_loaded_unproven(mut layers, recording.identity.loaded, false, mut ignored_lines)
         let is_same = layers.len() == mount.layers.len() && [at for at in 0..mount.layers.len()].all({ at => layers[at].unproven == mount.layers[at].unproven && layers[at].art_unmounted == mount.layers[at].art_unmounted })
         is_same = is_same && names_withheld == mount.names_withheld
-        // A saved copy can supply the recorded files even where there was no earlier name index.
-        if is_same && changed.any({ one => one.kind == "Mod" && has_saved_state(mount.name_caches, one.recorded) }) { is_same = false }
         if !is_same {
             // Persist digests immediately so the re-mount compares at once without re-reading the game.
             let flush_mem = Memory.new()
@@ -338,7 +336,7 @@ priv fn Mount.finish_comparing(mount: Mount, move known: Vec<Comparing>, stop: S
     let other = mounted(recording.identity, .None, "", options, .Some(stop), mut memory, mut hashed, .Some(mount.packs[0]), true, .None)?
     let is_same = other.layers.len() == mount.layers.len() && [at for at in 0..mount.layers.len()].all({ at => other.layers[at].unproven == mount.layers[at].unproven && other.layers[at].art_unmounted == mount.layers[at].art_unmounted })
     // What was read before the comparison may have names of today that are not the campaign's: it is read anew, with the comparison known.
-    is_same = is_same && other.names_withheld == mount.names_withheld && !other.layers.any({ layer => layer.saved is .Some(_) })
+    is_same = is_same && other.names_withheld == mount.names_withheld
     // Only the other one has the digests, which the indexes of names are made with.
     let names = if is_same { other.forgotten_names(mount.packs[0].language_name()) } else { Remembering { language: "", folder: "" } }
     let found = Compared { changed: other.changed.clone(), lines: other.lines.clone(), base_uncompared: other.base_uncompared, names_of_today: other.names_of_today.clone() }

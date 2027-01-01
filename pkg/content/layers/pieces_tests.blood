@@ -456,13 +456,13 @@ test "the names for after an update are kept in pieces that can be broken off, a
         let made = name_indexes("$root/cache")
         let _ = mount.close()
         assert faults.is_empty() && broken_off is .Err(failure) && failure.cause is .Stopped && before == 0
-        // The large index and the copy each take more than one turn. The recorder's folder should suffice for both.
-        assert made > 0 && turns > 2 * made + 1 && mod_copies(places_in(root)).len() == 1
+        // Each index is read in a turn, that of the large mod in two; one turn looks whether the files are still the same; each is written in one, and the last of these says that it was.
+        assert made > 0 && turns == 2 * made + 1
         let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
         let other = mount_recorded(identity, .Some(move pack), "", ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/own", recorder_dir: "$root/cache" })?
-        other.remember_names("english", Stop.new())
+        let more = try other.remember_some("english", Stop.new())
         let _ = other.close()
-        assert name_indexes("$root/own") == 0 && !is_folder("$root/own/kept-mods")
+        assert more == .Ok(false) && name_indexes("$root/own") == 0
     }
 }
 

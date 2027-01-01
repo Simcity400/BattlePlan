@@ -44,12 +44,6 @@ pub struct Layer {
     priv prior: Option<PriorNames> = .None
     /// Of a mod that is gone: the folders that it had facts in, in small letters, as the recording names them, or for an older one as we kept them.
     priv had_folders: Option<Set<Vec<u8>>> = .None
-    /// A missing or updated mod whose facts come from a kept copy.
-    is_kept: bool = false
-    /// When it is still installed, this archive supplies the facts beside the installed art.
-    saved: Option<(str, FileStamp, Contents)> = .None
-    texts_missing: bool = false
-    plans_missing: bool = false
     /// Its files were read, so that their digests are known.
     priv hashed: bool
     priv inventory: Inventory
@@ -99,13 +93,6 @@ pub fn Layer.covered_files(layer: Layer) -> Vec<Vec<u8>> {
 }
 pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
 /// Whether a file of the layer is refused when it is not the one whose digest is known.
-/// Whether the case of the letters counts in its files' names, as in an archive. What we kept of a mod is packed, and goes on being the folder or the archive that the recording was made with.
-fn Layer.has_case(layer: Layer, path: [u8]) -> bool {
-    if layer.saved is .Some(_) && is_fact(path) { return !layer.was_folder() }
-    layer.source is .Archive(_) && (layer.saved is .Some(_) || !layer.was_folder())
-}
-fn Layer.from_saved(layer: Layer, path: [u8]) -> bool { layer.saved is .Some(_) && is_fact(path) }
-fn Layer.was_folder(layer: Layer) -> bool { layer.is_kept && !(layer.recorded is .Some(own) && own.archive) }
 fn Layer.verifies(layer: Layer) -> bool { layer.facts == .Own && (!layer.is_overlay() || layer.hashed) }
 
 /// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
@@ -155,7 +142,6 @@ pub linear struct Mount {
     pub hashed: HashStats = HashStats {}
     /// For a mount of a recording: whose layers these are and where they were looked for.
     priv recording: Option<Recording> = .None
-    priv has_copies: bool = false
     priv pieces: Pieces
     priv standing: Standing
 }
@@ -170,7 +156,7 @@ pub fn Mount.content_digest(mount: Mount) -> Option<[u8; 32]> {
     for at in mount.recorded.at {
         let layer: view Layer = mount.layers[at]
         let .Some(own) = layer.recorded else { return .None }
-        if layer.withheld is .Some(_) || layer.texts_missing || layer.plans_missing { return .None }
+        if layer.withheld is .Some(_) { return .None }
         put_named(mut all, layer.id, own.hash)
     }
     .Some(std.crypto.sha256(all))
@@ -197,7 +183,6 @@ fn Mount.files_digest(mount: Mount) -> Option<[u8; 32]> {
         put_named(mut all, layer.id, own.hash)
         put_line(mut all, layer.withheld ?? "")
         put_line(mut all, layer.unproven ?? "")
-        if layer.is_kept { all.push_bytes(layer_digest(layer)) }
     }
     for one in found.changed {
         put_line(mut all, one.kind)
@@ -218,14 +203,12 @@ priv fn put_named(mut all: Vec<u8>, name: str, digest: [u8; 32]) {
 pub linear struct FileSource {
     priv recording: Option<Recording>
     priv packs: Vec<[u8; 32]>
-    priv copies: Option<[u8; 32]>
     priv changed: std.sync.Shared<std.sync.Atomic<bool>>
 }
 pub fn Mount.source_for_windows(mount: Mount) -> FileSource {
     let recording: Option<Recording> = if mount.shown.is_empty() { mount.recording.clone() } else { .None }
-    FileSource { recording, packs: [pack.fingerprint for pack in mount.packs], copies: mount.copies_digest(), changed: mount.standing.changed.share() }
+    FileSource { recording, packs: [pack.fingerprint for pack in mount.packs], changed: mount.standing.changed.share() }
 }
-priv fn Mount.copies_digest(mount: Mount) -> Option<[u8; 32]> { if mount.has_copies { .Some(mount.layers().context_digest()) } else { .None } }
 pub fn FileSource.close(move source: FileSource) {
     let FileSource { changed, .. } = move source
     std.sync.Shared.release_atomic(move changed)
@@ -235,13 +218,12 @@ pub fn FileSource.gives_the_same(source: FileSource, other: Mount) -> bool {
     let .Some(one) = source.recording else { return false }
     let .Some(two) = other.recording else { return false }
     if one.identity != two.identity || one.options.game_dir != two.options.game_dir || one.options.user_dir != two.options.user_dir { return false }
-    if source.packs.len() != other.packs.len() || !other.shown.is_empty() || source.copies != other.copies_digest() { return false }
+    if source.packs.len() != other.packs.len() || !other.shown.is_empty() { return false }
     for at in 0..source.packs.len() { if source.packs[at] != other.packs[at].fingerprint { return false } }
     !other.has_changed() && !source.changed.with({ flag => flag.load(std.sync.Ordering.Acquire) })
 }
 /// Whether the facts are read from what the recording carries.
 fn Mount.carries_files(mount: Mount) -> bool {
-    if mount.has_copies { return true }
     for at in 0..mount.packs.len() { if !mount.packs[at].install_backed { return true } }
     false
 }

@@ -33,7 +33,7 @@ struct MapTarget {
 
 priv fn map_index(folder: str, key: [u8; 32]) -> str { joined(folder, "map-sources-${content.kept.tag(key)}.bin") }
 
-priv fn Layers.target_paths(layers: Layers) -> Vec<(str, str)> needs { content.Reading } {
+fn Layers.target_paths(layers: Layers) -> Vec<(str, str)> needs { content.Reading } {
     let out: Vec<(str, str)> = []
     if seen_below(layers, b"map/default.map").is_empty() { return out }
     let .Ok(map) = try content.map.terrain.read_default_map(layers.for_load()) else { return out }

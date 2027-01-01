@@ -164,10 +164,6 @@ priv fn read_copy_of(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { 
 }
 priv fn read_listed(mount: Mount, layer: Layer, index: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     let hit = Hit { layer: index, member: member_of(layer.inventory, path), path: path.to_vec(), password: .None, fact: .None }
-    if layer.from_saved(path) {
-        if hit.member is .None { fail not_found(path) }
-        return load(mount, layer, hit)?
-    }
     match layer.source {
         .Folder(root) => {
             // A path from the top of the drive is none of the layer's.
@@ -528,7 +524,7 @@ priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec
         let layer: view Layer = layers.mount.layers[index]
         let listing = files_below(layers.mount, layer, folder, endings)?
         let own: Set<Vec<u8>> = Set.new()
-        for path in listing { let _ = own.insert(if layer.has_case(path) { path.clone() } else { content.parser.lower(path) }) }
+        for path in listing { let _ = own.insert(if layer.source is .Archive(_) { path.clone() } else { content.parser.lower(path) }) }
         listings.push(listing)
         known.push(own)
     }
@@ -593,7 +589,7 @@ priv fn answering(layers: Layers, known: Vec<Set<Vec<u8>>>, path: Vec<u8>, lower
         at -= 1
         let layer: view Layer = layers.mount.layers[stack.at[at]]
         if hides(layers, layer, lower) { continue }
-        let asked: view Vec<u8> = if layer.has_case(path) { path } else { lower }
+        let asked: view Vec<u8> = if layer.source is .Archive(_) { path } else { lower }
         if known[at].contains(asked) { return .Some(at) }
         if replaces(layer, lower) { return .None }
     }
@@ -747,7 +743,7 @@ pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> 
 /// Whether the layer lists the file. The names in an archive count with their case, but for an unproven one.
 priv fn holds(layer: Layer, path: [u8], lower: Vec<u8>) -> bool {
     let .Some(at) = find_member(layer.inventory, lower) else { return false }
-    layer.inventory.is_covered(at) && (layer.unproven is .Some(_) || !layer.has_case(path) || member_of(layer.inventory, path) is .Some(_))
+    layer.inventory.is_covered(at) && (layer.unproven is .Some(_) || !(layer.source is .Archive(_)) || member_of(layer.inventory, path) is .Some(_))
 }
 
 /// Fails if somebody asked these reads to stop.
