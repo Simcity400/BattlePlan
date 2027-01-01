@@ -23,9 +23,16 @@ test "map hovers and presses keep the window pixel through a fractional display 
     let twice = live.to_interface(at)
     live.scale = 1.5
     let part = live.to_interface([100.25f32, 30.5f32])
+    live.scale = 1.0
+    live.ui_scale = 1.2
+    let edge = live.to_interface([1152.0f32, 1152.0f32])
+    let around = live.to_interface([1151.0f32, 1153.0f32])
     provide { wgpu.Calls, wgpu.Memory } { close_test_map(move live) }
     assert same == [775.0f32, 380.0f32] && twice == [387.5f32, 190.0f32]
     assert part == [75.1875f32, 22.875f32]
+    assert map.base.rect_holds([960.0, 960.0, 1.0, 1.0], edge)
+    assert !map.base.rect_holds([959.0, 959.0, 1.0, 1.0], edge)
+    assert around[0] < 960.0 && around[1] > 960.0
 }
 
 test "the map leaves the numbers alone and keeps actionable diagnostics on request" {
