@@ -1,0 +1,82 @@
+/// How high a building goes in a province, line by line, as the game adds it up.
+namespace map.windows.regions
+
+/// Up to which level buildings go, as far as the files say it: on a terrain and in a category of states (`limit_key`).
+fn read_level_limits(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> std.BTreeMap<str, i32> needs { content.Reading } fails { content.Failure } {
+    if layers.name_doubts().differs(["common/terrain", "common/state_category"]) is .Some(why) { fail content.Failure.content(why) }
+    let found: std.BTreeMap<str, i32> = std.BTreeMap.new()
+    let terrains = content.map.terrain.read_definitions(layers)?
+    for kind in terrains.categories {
+        let name = std.text.from_utf8_lossy(kind.name)
+        for (building, level) in kind.max_levels { found.insert(limit_key("terrain", name, std.text.from_utf8_lossy(building)), level) }
+    }
+    let categories = content.units.state_categories.read(layers, names)?
+    for at in 0..categories.names.len() {
+        let name = std.text.from_utf8_lossy(categories.names[at])
+        let levels = categories.max_levels(at) catch { content.Refused { why } => fail content.Failure.content(why) }
+        for (building, level) in levels { found.insert(limit_key("state", name, std.text.from_utf8_lossy(building)), level) }
+    }
+    found
+}
+priv fn limit_key(what: str, name: str, building: str) -> str { std.text.ascii_lower_str("$what $name $building") }
+
+/// What stands in the lines. `terrain`: what the ground allows with everything that adds to it, None if nobody can say that. `added`: how much of it isn't the ground's own.
+@derive(Copy, Eq)
+struct LevelRoom { most: i32, terrain: Option<i32>, added: i32, category: i32 }
+/// The game takes the lowest of three: what the building's definition allows, what the ground allows with what the state and the country add to it, and what the category of the state allows; only the last two grow with the building's own
+/// bonus. The recording has that lowest one. Where the ground is what holds the building down, its sum follows from it. Where it isn't, nobody sees what a country adds or takes there. The game itself does that to forts alone, a mod may do it to any
+/// building. None: the files say something else than the recording.
+fn level_room(most: i32, ground: i32, category: i32, limit: record.tables.domains.world.StateBuildingLimit, may_change: bool) -> Option<LevelRoom> {
+    let bonus = limit.bonus.to_i32()
+    let others = std.num.min(most, category + bonus)
+    if limit.current > others { return .None }
+    if limit.current < others {
+        let terrain = limit.current - bonus
+        return .Some(LevelRoom { most, terrain: .Some(terrain), added: terrain - ground, category })
+    }
+    if ground + bonus < others { return .Some(LevelRoom { most, terrain: .None, added: 0, category }) }
+    .Some(LevelRoom { most, terrain: if may_change { .None } else { .Some(ground) }, added: 0, category })
+}
+
+/// The lines below the title, each without its line end.
+fn Yard.level_lines(yard: Yard, mut out: map.windows.land_combat.host.Bindings, kind: content.names.buildings.BuildingType, name: str) -> str fails { content.Refused } {
+    let facts = yard.facts
+    let part = part_of(facts.desk.world)?
+    let limits = map.cards.lent(part.level_limits)?
+    // Another map may have laid the province on another ground.
+    facts.desk.world.basis().province_rules.key("${facts.province.id}")?
+    let grounds = map.cards.lent(part.province_terrains)?
+    let .Some(land) = grounds.get_cloned(facts.province.id) else { fail map.cards.refused("province ${facts.province.id} has no terrain in the content") }
+    let category = facts.category_word()?
+    let most = kind.base_maximum(facts.desk.world.basis().rules) catch { failure => fail map.cards.refused(failure.why) }
+    let ground = limits.get_cloned(limit_key("terrain", land, kind.name)) ?? most
+    let of_state = limits.get_cloned(limit_key("state", category, kind.name)) ?? most
+    let (limit, _) = yard.recorded_limit(kind)?
+    let found = level_room(most, ground, of_state, limit, kind.land_fort > 0 || kind.naval_fort > 0 || facts.desk.world.has_mods())
+    let .Some(room) = found else { fail map.cards.refused("the recorded level doesn't fit the files") }
+    let lines: Vec<str> = []
+    let first = facts.say("BUILDING_CURRENT_MAX_LEVEL", [("BUILDING", .Text(name.clone())), ("MAXLEVEL", .Int32(room.most))])?
+    lines.push(first)
+    if room.terrain is .Some(all) {
+        let ground_name = facts.say(land, [])?
+        let second = facts.say("BUILDING_TERRAIN_MAX_LEVEL", [("TERRAIN", .Text(ground_name)), ("MAXLEVEL", .Int32(all))])?
+        lines.push(second)
+        // What else the game would name here isn't recorded, nor whether a rule of the campaign stands in the ground's place.
+        if room.added == 0 {
+            let own = facts.say("BUILDING_TERRAIN_BASE_MAX_LEVEL", [("MAXLEVEL", .Int32(all))])?
+            lines.push("  $own")
+        } else { out.refuse("state view building tooltip: what changes the highest level of ${kind.name} on $land by ${room.added} is not recorded") }
+    } else { out.refuse("state view building tooltip: whether something changes the highest level of ${kind.name} on $land is not recorded") }
+    let key = "STATE_CATEGORY_$category"
+    if facts.desk.words.texts.defines(key) {
+        let category_name = facts.say(key, [])?
+        let last = facts.say("BUILDING_STATE_CATEGORY_MAX_LEVEL", [("CATEGORY", .Text(category_name)), ("MAXLEVEL", .Int32(room.category))])?
+        lines.push(last)
+    }
+    std.text.join(lines, "\n")
+}
+priv fn Facts.category_word(facts: Facts) -> str fails { content.Refused } {
+    let token = facts.state.category.require("States.category") catch { record.Invalid { why } => fail map.cards.refused(why) }
+    let .Some(word) = token else { fail map.cards.refused("the state category could not be read") }
+    map.cards.token_word(facts.frame(), word)?
+}

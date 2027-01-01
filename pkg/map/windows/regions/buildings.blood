@@ -421,12 +421,11 @@ fn shown_maximum(limit: record.tables.domains.world.StateBuildingLimit, provinci
     if provincial && !ours { limit.current } else { limit.maximum }
 }
 
-/// The highest level that the window names, up to which level we can build there, and whether the land is ours.
-priv fn Yard.building_room(yard: Yard, kind: content.names.buildings.BuildingType) -> (i32, i32, bool) fails { content.Refused } {
+/// What the recording has of how high the building goes here, and for which country.
+fn Yard.recorded_limit(yard: Yard, kind: content.names.buildings.BuildingType) -> (record.tables.domains.world.StateBuildingLimit, u32) fails { content.Refused } {
     let facts = yard.facts
     let provincial = kind.provincial()
     let limits = if provincial { province_limits_of(facts.state.province_limits, facts.province.id)? } else { limits_of(facts.state.building_limits)? }
-    let ours = facts.slot(limits.country)? == facts.ours()
     let found: Option<record.tables.domains.world.StateBuildingLimit> = .None
     for entry in limits.entries {
         if std.text.eq_ignore_ascii_case(map.cards.token_word(facts.frame(), entry.building_type)?, kind.name) {
@@ -435,8 +434,20 @@ priv fn Yard.building_room(yard: Yard, kind: content.names.buildings.BuildingTyp
         }
     }
     let .Some(limit) = found else { fail map.cards.refused("the maximum for ${kind.name} was unavailable when read") }
-    let is_friendly = ours || facts.desk.viewer.ties.shared(facts.ours(), facts.slot(limits.country)?)
-    (shown_maximum(limit, provincial, ours), buildable_up_to(limit.maximum, is_friendly), ours)
+    (limit, limits.country)
+}
+/// The highest level that the window names, up to which level we can build there, and whether the land is ours.
+priv fn Yard.building_room(yard: Yard, kind: content.names.buildings.BuildingType) -> (i32, i32, bool) fails { content.Refused } {
+    let facts = yard.facts
+    let (limit, country) = yard.recorded_limit(kind)?
+    let ours = facts.slot(country)? == facts.ours()
+    let is_friendly = ours || facts.desk.viewer.ties.shared(facts.ours(), facts.slot(country)?)
+    (shown_maximum(limit, kind.provincial(), ours), buildable_up_to(limit.maximum, is_friendly), ours)
+}
+/// Whether the land is ours, a friend's or a subject's.
+priv fn Facts.is_friendly(facts: Facts) -> bool fails { content.Refused } {
+    let controller = facts.slot(facts.state.controller)?
+    controller == facts.ours() || facts.desk.viewer.ties.shared(facts.ours(), controller)
 }
 /// Nobody builds in the land of a country that is neither in his faction nor his subject.
 fn buildable_up_to(maximum: i32, is_friendly: bool) -> i32 { if is_friendly { maximum } else { 0 } }
@@ -516,6 +527,8 @@ priv fn Yard.railway_row(yard: Yard, mut out: map.windows.land_combat.host.Bindi
         .Ok(text) => values.set_text("level", text.clone())
         .Err(refusal) => out.withhold_in(mut values, ["level"], "state view railway level: ${refusal.why}")
     }
+    // Grey like any other building's in a land where we can't build. Whether it is where every railway has its highest level nobody has seen.
+    if (try yard.facts.is_friendly()) == .Ok(false) { values.change("building_picture", { mut shown => shown.enabled = .Some(false) }) }
     match damage {
         .Ok(own) => {
             values.set_frame("damage_bar", frame_of(own.damage.wrapping_mul(100) / 100_000))

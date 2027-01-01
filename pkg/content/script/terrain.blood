@@ -37,6 +37,14 @@ pub struct TerrainCategory {
     pub class_adjusters: Vec<TerrainAdjuster>
     /// The bits of four floats.
     pub color: Result<[u32; 4], str>
+    /// Up to which level buildings go there, in the order of the file.
+    pub max_levels: Vec<(Vec<u8>, i32)> = []
+}
+/// Adds what a block `buildings_max_level` says, of a terrain or of a category of states. Of two words for one building the later counts.
+pub fn read_max_levels(mut levels: Vec<(Vec<u8>, i32)>, field: content.parser.Item) {
+    for member in members(field) {
+        if member.key is .Some(name) && member.value.scalar() is .Some(text) && content.parser.scan_i32(text).stored() is .Some(level) { levels.push((name.clone(), level)) }
+    }
 }
 @derive(Eq, content.kept.Keep)
 pub struct TerrainType {
@@ -176,7 +184,11 @@ priv fn TerrainDefinitions.read_category(mut definitions: TerrainDefinitions, en
             "combat_width" => 1
             "combat_support_width" => 2
             "supply_flow_penalty_factor" => 3
-            "ai_terrain_importance_factor" | "match_value" | "is_water" | "inland_sea" | "sound_type" | "buildings_max_level" => continue
+            "buildings_max_level" => {
+                read_max_levels(mut category.max_levels, field)
+                continue
+            }
+            "ai_terrain_importance_factor" | "match_value" | "is_water" | "inland_sea" | "sound_type" => continue
             _ => {
                 if opens { category.read_class(field) } else { category.modifiers.read(field) }
                 continue
