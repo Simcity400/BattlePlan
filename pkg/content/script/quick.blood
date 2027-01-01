@@ -199,6 +199,8 @@ priv fn Rulings.place(mut rulings: Rulings, own: u64) {
 }
 /// No scope has this number.
 priv const AROUND: u32 = std.u32.MAX
+/// What a rule does with the scope around a block, asked with none and with one that nothing has. That tells it for every scope as long as a rule only hands the scope on or sets one of its own, as these do; one that turned a
+/// single scope into another would pass here for handing it on, and has to say `Hangs.Value`.
 priv fn inside_of(scope: (Option<u32>) -> Option<u32>) -> Option<Inside> {
     let (none, some) = (scope(.None), scope(.Some(AROUND)))
     if none is .None && some == .Some(AROUND) { return .Some(.Same) }

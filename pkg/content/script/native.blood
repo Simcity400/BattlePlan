@@ -126,7 +126,9 @@ priv fn is_space(byte: u8) -> bool { byte == ' ' || byte >= 9 && byte <= 13 }
 
 priv fn after_mark(bytes: [u8], mode: Mode) -> u64 { if mode == .SkipMark && std.bytes.starts_with(bytes, b"\xef\xbb\xbf") { 3 } else { 0 } }
 
-pub fn lex(bytes: [u8], mode: Mode) -> Lexed { lexed_of(bytes[after_mark(bytes, mode)..]) }
+pub fn lex(bytes: [u8], mode: Mode) -> Lexed { lexed_of(bytes[after_mark(bytes, mode)..], false) }
+/// As `lex`, and `[[ .. ]]` is one token of program code.
+pub fn lex_effect(bytes: [u8], mode: Mode) -> Lexed { lexed_of(bytes[after_mark(bytes, mode)..], true) }
 
 priv fn single(byte: u8) -> Option<content.parser.Kind> {
     match byte {
@@ -161,11 +163,11 @@ pub fn Words.take(mut words: Words, mut token: Token) -> bool {
 }
 
 /// Every token of a text. The byte 0xff ends what is read, but not the file.
-priv fn lexed_of(bytes: [u8]) -> Lexed {
+priv fn lexed_of(bytes: [u8], code: bool) -> Lexed {
     let marks: Vec<Mark> = Vec.with_capacity(bytes.len() / 6)
     let odd: Vec<u8> = []
     let (at, line): (u64, u32) = (0, 1)
-    while next_mark(bytes, false, at, line, mut odd) is .Some(step) {
+    while next_mark(bytes, code, at, line, mut odd) is .Some(step) {
         at = step.at
         line = step.line
         marks.push(step.mark)
