@@ -716,8 +716,8 @@ priv fn App.measure_until_pictured(mut a: App, surfaces: bool, given: std.json.V
                 done.is_settling = true
                 return
             }
-            // As a window goes on: at once where the app says that its next turn is due. A sleep that nobody has would count as a part of what is measured.
-            .Continue => { let _ = around.inbox.wait(.Some((shown.next ?? 0.016).min(0.016))) }
+            // As a window goes on. A sleep that nobody has would count as a part of what is measured.
+            .Continue => { let _ = around.inbox.wait(.Some((a.rest_while_waiting(shown.next) ?? 0.016).min(0.016))) }
             .Done | .TimedOut | .Failed => {
                 let held = a.holds()
                 let entry = if surfaces { surfaced_entry(active, sample, held, a.own.held.len()) } else { pictured_entry(active, now, sample, held, a.own.held.len()) }

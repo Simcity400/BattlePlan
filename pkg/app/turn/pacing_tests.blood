@@ -113,6 +113,13 @@ test "nothing that moves for long is held back, nor an answer that is not whole"
     assert !is_held_back(true, false, true, .Some(0.0)) && !is_held_back(false, false, false, .Some(0.0))
     assert !is_held_back(true, false, false, .Some(0.5)) && !is_held_back(true, false, false, .None)
 }
+test "a picture that waits for something, and that no screen holds back, comes once in a beat" {
+    // A hundred a second: the turn took three of its ten milliseconds.
+    let .Some(left) = rest_of_beat(.Some(0.0), 3 * MS, .Some(100.0)) else { assert false }
+    assert (left - 0.007).abs() < 1e-9
+    assert rest_of_beat(.Some(0.0), 30 * MS, .Some(100.0)) == .Some(0.0) && rest_of_beat(.Some(0.0), 0, .None) == .Some(1.0 / 60.0)
+    assert rest_of_beat(.Some(0.5), 3 * MS, .Some(100.0)) == .Some(0.5) && rest_of_beat(.None, 3 * MS, .Some(100.0)) is .None
+}
 priv fn moved(x: f32) -> window.Told { .Input { window: MAIN, event: .Moved(window.input.Point { x, y: 0.0 }) } }
 priv fn pressed() -> window.Told { .Input { window: MAIN, event: .Button { at: window.input.Point { x: 1.0, y: 1.0 }, button: .Primary, pressed: true, mods: window.input.Mods {} } } }
 /// How long it slept, in nanoseconds.

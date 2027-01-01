@@ -1,0 +1,511 @@
+/// Random hands over the map's memories, without a window. A seed is a list of moves: jumps, steps, drags, steps of the memories that are begun, held back and taken in later. What outlives a memory in the app outlives it here: the room, the
+/// marks of changed rows, the steps that are begun. Behind each move every cell that was read is held against the file, and at the end everything has to come to rest. A list that finds something is shortened and told as it can be played again.
+namespace map.view
+
+/// Places in the sessions are parts of a thousand, so that a list fits any recording.
+@derive(Copy)
+priv enum Move {
+    /// Only so many hours on each side of the hand are held, as the app has it for every recording that isn't being written; what is farther goes. 0: all of them.
+    Around { hours: i64 }
+    /// So much is read in one piece of a plan. With small ones a plan is long under way, and more can happen beside it.
+    Pieces { bytes: u64 }
+    /// The hand goes there; `waits`: for so many steps it waits for the picture.
+    Go { session: u64, part: u64, waits: u64 }
+    Steps { by: i32, times: u64, waits: u64 }
+    /// So many steps of the shown memory. The answers of the last `back` are held back.
+    Works { times: u64, back: u64 }
+    /// What was held back comes, the last one first if `is_turned`.
+    Comes { is_turned: bool }
+    Beside { session: u64, part: u64, times: u64 }
+    /// A step for which there is no memory, and one whose drive says nothing (`SilentDrive`). Both have to be asked again.
+    Short
+    Silent
+    /// Time stands from now on, and the memory is filled for so many hours from the hand, or for none (-30), or time runs (0). As `rounds.blood` says it each turn.
+    Rests { hours: i32 }
+    /// The memory lets go of everything, or gives way to one of the same hour. The new one begins at once, while answers for the old one are still out.
+    LetsGo { times: u64, back: u64 }
+    Anew { times: u64, back: u64 }
+}
+priv fn Move.text(one: Move) -> str {
+    match one {
+        .Around { hours } => ".Around { hours: $hours }"
+        .Pieces { bytes } => ".Pieces { bytes: $bytes }"
+        .Go { session, part, waits } => ".Go { session: $session, part: $part, waits: $waits }"
+        .Steps { by, times, waits } => ".Steps { by: $by, times: $times, waits: $waits }"
+        .Works { times, back } => ".Works { times: $times, back: $back }"
+        .Comes { is_turned } => ".Comes { is_turned: $is_turned }"
+        .Beside { session, part, times } => ".Beside { session: $session, part: $part, times: $times }"
+        .Short => ".Short"
+        .Silent => ".Silent"
+        .Rests { hours } => ".Rests { hours: $hours }"
+        .LetsGo { times, back } => ".LetsGo { times: $times, back: $back }"
+        .Anew { times, back } => ".Anew { times: $times, back: $back }"
+    }
+}
+
+priv struct Hands {
+    at: record.file.RunHour
+    room: map.hour.Pair
+    /// How far it has gone through the changes of each table, and the hour that they count from.
+    reads: Vec<map.hour.RowsRead> = []
+    since: Option<map.hour.RowsHour> = .None
+    held: Held
+    begun: map.hour.StepBegun
+    beside: Vec<Held> = []
+    beside_begun: map.hour.StepBegun
+    late: Vec<HeldNews> = []
+    /// Whether one of them is of this very memory: then it is waited for before the next step begins, as in the app. Those of a memory that is gone can still be out.
+    is_awaited: bool = false
+    rests: i32 = 0
+    is_moving: bool = false
+    piece: u64 = 1_048_576
+    counts: Counts
+}
+/// What was held against the file, and how often the quick ways were taken. A course that compares nothing finds nothing.
+@derive(Copy, Eq)
+priv struct Counts { cells: u64 = 0, steps: u64 = 0, hours: u64 = 0, told: u64 = 0, memories: u64 = 0, late: u64 = 0, let_go: u64 = 0, found: u64 = 0 }
+
+priv const AROUND: [i64; 2] = [12, 200]
+priv const PIECES: [u64; 3] = [8_192, 131_072, 2_097_152]
+priv fn moves_of(seed: u64, count: u64) -> Vec<Move> {
+    let random = std.rand.seeded(seed)
+    let out: Vec<Move> = [Move.Around { hours: if seed % 2 == 1 { AROUND[random.below(2)] } else { 0 } }, .Pieces { bytes: PIECES[random.below(3)] }]
+    for _ in 0..count {
+        let (session, part) = (random.below(8), match random.below(6) { 0 => random.below(3), 1 => 1_000 - random.below(3), _ => random.below(1_001) })
+        let waits = if random.below(3) == 0 { 400 } else { random.below(4) }
+        // Mostly few: it is among the first steps of a memory that an answer for another one can do harm.
+        let (times, back) = (1 + random.below(if random.below(3) == 0 { 20 } else { 4 }), random.below(3))
+        out.push(match random.below(18) {
+            0 | 1 | 2 | 3 | 4 => Move.Go { session, part, waits }
+            5 | 6 => {
+                let by = 1 + random.below(40).to_i32()
+                .Steps { by: if random.below(2) == 0 { by } else { -by }, times: 1 + random.below(6), waits }
+            }
+            7 | 8 => .Works { times, back }
+            9 | 10 => .Comes { is_turned: random.below(2) == 0 }
+            11 => .Beside { session, part, times: 1 + random.below(30) }
+            12 => .Short
+            13 => .Silent
+            14 => .Rests { hours: random.below(4).to_i32() * 30 - 30 }
+            17 => .Pieces { bytes: PIECES[random.below(3)] }
+            15 => .LetsGo { times, back }
+            _ => .Anew { times, back }
+        })
+    }
+    out
+}
+
+priv fn place_in(on: record.file.Recording, session: u64, part: u64) -> record.file.RunHour {
+    let own = on.runs[session % on.runs.len()].directory
+    record.file.RunHour { run: own.run, hour: own.first + ((own.through - own.first).to_u64() * part / 1_000).to_i32() }
+}
+priv fn a_moment(on: record.file.Recording, at: record.file.RunHour) -> map.hour.Moment {
+    let read_from: i32 = at.hour
+    for run in on.runs { if run.directory.run == at.run { read_from = run.directory.first } }
+    map.hour.Moment { at, read_from }
+}
+
+priv fn Hands.begin(on: record.file.Recording, at: record.file.RunHour) -> Hands needs { record.file.Reading, std.tasks.Tasks } {
+    let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, a_moment(on, at))
+    let room = map.hour.Pair.of(held.history, held.all)
+    Hands { at, room, held, begun: map.hour.StepBegun.nothing(), beside_begun: map.hour.StepBegun.nothing(), counts: Counts {} }
+}
+
+/// The memory asks the computer's clock whether the hand has just moved, and how large the next piece may be. Here the course says both, or a slow computer would play another one.
+priv fn Hands.keeps_time(mut hands: Hands) {
+    hands.held.moved_at.store(if hands.is_moving { std.u64.MAX } else { 0 }, .Release)
+    hands.held.reads_as_told(hands.piece)
+    for own in mut hands.beside { own.reads_as_told(hands.piece) }
+}
+priv fn Held.reads_as_told(mut held: Held, bytes: u64) {
+    for plan in mut held.plans {
+        plan.pace.bytes = bytes
+        plan.pace.readers = 2
+        plan.pace.rate = 0
+        plan.look_hours = 48
+    }
+}
+
+priv fn Hands.works(mut hands: Hands, on: record.file.Recording, is_late: bool) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    if hands.rests == 0 { hands.held.resume_holding() } else { hands.held.defer_holding() }
+    hands.held.fill_at_rest(if hands.rests > 0 { .Some(hands.at.hour + hands.rests) } else { .None })
+    hands.keeps_time()
+    if hands.is_awaited { hands.takes_late() }
+    let .Some(step) = hands.held.next() else { return false }
+    hands.held.orders()
+    let news = hands.held.read_on_at_once(on, step, mut hands.begun) { _ => true }
+    if is_late {
+        hands.late.push(news)
+        hands.is_awaited = true
+        hands.counts.late += 1
+    } else {
+        let turns = hands.held.history.turns
+        let _ = hands.held.take(news)
+        // The eras of a lane got other places while its plan goes on: some went.
+        if hands.held.history.turns > turns && hands.held.history.plans > 0 { hands.counts.let_go += 1 }
+    }
+    hands.counts.steps += 1
+    true
+}
+priv fn Hands.works_on(mut hands: Hands, on: record.file.Recording, times: u64, back: u64) needs { record.file.Reading, std.tasks.Tasks } { for at in 0..times { if !hands.works(on, at + back >= times) { break } } }
+priv fn Hands.works_beside(mut hands: Hands, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
+    if hands.beside.is_empty() { return }
+    hands.keeps_time()
+    let .Some(step) = hands.beside[0].next() else { return }
+    hands.beside[0].orders()
+    let news = hands.beside[0].read_on_at_once(on, step, mut hands.beside_begun) { _ => true }
+    let _ = hands.beside[0].take(news)
+}
+priv fn Hands.takes_late(mut hands: Hands) {
+    while (try hands.late.pop()) is .Ok(news) { let _ = hands.held.take(news) }
+    hands.is_awaited = false
+    hands.keeps_time()
+}
+
+/// As `App.go_over`: what has come is taken in before the memories change places, and with a memory that is dropped goes what its step was at.
+priv fn Hands.goes_over(mut hands: Hands, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
+    hands.takes_late()
+    if !hands.beside.is_empty() && !hands.beside[0].is_of(hands.at.run) {
+        hands.beside = []
+        hands.beside_begun = map.hour.StepBegun.nothing()
+    }
+    let comes = (try hands.beside.pop()).ok() ?? hands.held.for_session(on, hands.at)
+    hands.beside.push(hands.held.trade(comes))
+    let begun = std.mem.replace(mut hands.begun, map.hour.StepBegun.nothing())
+    hands.begun = std.mem.replace(mut hands.beside_begun, begun)
+    hands.counts.memories += 1
+}
+
+priv const NOBODY: str = "nobody works any more, and the hour at the hand is not shown"
+/// Goes to the hour if the memory has it within so many steps, and holds what is shown against the file. None: it stayed where it was. What is wrong otherwise, or nothing.
+priv fn Hands.looks(mut hands: Hands, on: record.file.Recording, at: record.file.RunHour, waits: u64) -> Option<str> needs { record.file.Reading, std.tasks.Tasks } {
+    let before = hands.at
+    hands.at = at
+    hands.held.tell_at(at, before, hands.held.heights_now(), true, false, 0)
+    hands.keeps_time()
+    if hands.held.is_left_behind() { hands.goes_over(on) }
+    let (moment, all, left) = (a_moment(on, at), hands.held.all.clone(), waits)
+    // Looked at again behind one step, two more, four more: a look at each is most of the time and finds the same.
+    let (has_gone, pause) = (false, 1u64)
+    while true {
+        let _ = hands.room.shown.follow(hands.held.history)
+        let chosen = hands.room.shown.choose(all)
+        has_gone = hands.room.go_held(on, hands.held.history, moment, chosen)
+        if has_gone || left == 0 { break }
+        let steps: u64 = 0
+        while steps < std.num.min(pause, left) && hands.works(on, false) {
+            steps += 1
+            // Only behind a step may it know that the hand is in another session.
+            if hands.held.is_left_behind() { hands.goes_over(on) }
+        }
+        if steps == 0 { return if hands.rests == 0 && hands.late.is_empty() { .Some("$NOBODY: ${std.text.join(hands.room.spare.awaited(on, hands.held.history, chosen), ", ")}") } else { .None } }
+        left -= steps
+        pause *= 2
+    }
+    if has_gone { return .Some(if hands.room.shown.moment() == .Some(moment) { hands.compares(on, all) } else { "another hour is shown than the one that was asked for" }) }
+    // It stays where it was, and a step is under way for the hour that it waits for.
+    let _ = hands.works(on, true)
+    .None
+}
+/// Whether the rows of a table are known, without which no cell of it can be compared.
+priv fn Hands.is_counted(hands: Hands, table: u64) -> bool {
+    let own: view map.hour.TableHour = hands.room.shown.tables[table]
+    for at in own.from..own.to { if hands.room.shown.columns[at].column.field is .Alive | .Read && !hands.room.shown.columns[at].is_read { return false } }
+    own.is_read
+}
+/// Empty: every cell that was read is the file's, and the rows that are told as changed are those that somebody without a past is told.
+priv fn Hands.compares(mut hands: Hands, on: record.file.Recording, all: map.hour.Wanted) -> str needs { record.file.Reading, std.tasks.Tasks } {
+    let told = map.hour.Wanted.nothing()
+    for place in hands.room.shown.choose(all).columns { if hands.room.shown.columns[place].is_read && hands.is_counted(hands.room.shown.columns[place].table) { told.add(hands.room.shown.columns[place].column) } }
+    let chosen = hands.room.shown.choose(told)
+    let wrong = hands.room.shown.differences(hands.held.history, on, chosen, mut hands.counts.cells)
+    if !wrong.is_empty() { return "${wrong[0]} (${wrong.len()} in all)" }
+    hands.counts.hours += 1
+    let told_rows = try hands.rows_told(chosen)
+    match told_rows {
+        .Ok(wrong) => wrong
+        .Err(_) => "a table that was read is withheld at hour ${hands.at.hour}"
+    }
+}
+priv fn Hands.rows_told(mut hands: Hands, chosen: map.hour.Chosen) -> str fails { map.hour.Withheld } {
+    let hour = hands.room.shown.look(hands.held.history)
+    while hands.reads.len() < hands.room.shown.tables.len() { hands.reads.push(map.hour.RowsRead.nothing()) }
+    if hands.since is .Some(since) {
+        for place in chosen.tables {
+            if !hands.room.shown.tables[place].standing.has_values() { continue }
+            let table = hour.table_of(hands.room.shown.tables[place].table)?
+            let columns: Vec<record.file.Column> = []
+            for column in hands.room.shown.columns { if column.table == place && column.is_read { columns.push(column.column) } }
+            let (rows, plain, anew): (Vec<u32>, Vec<u32>, map.hour.RowsRead) = ([], [], map.hour.RowsRead.nothing())
+            let is_told = table.rows_changed(columns, since, std.u64.MAX, mut hands.reads[place], mut rows)?
+            let is_plain = table.rows_changed(columns, since, std.u64.MAX, mut anew, mut plain)?
+            if is_told != is_plain || is_told && !(plain.all({ row => rows.contains(row) }) && rows.all({ row => plain.contains(row) })) { return "the changed rows of table $place are told otherwise than to somebody without a past at hour ${hands.at.hour}" }
+            hands.counts.told += plain.len()
+        }
+    }
+    hands.since = hour.rows_hour()
+    ""
+}
+
+/// What is wrong behind this move, or nothing.
+priv fn Hands.does(mut hands: Hands, on: record.file.Recording, one: Move) -> str needs { record.file.Reading, std.tasks.Tasks } {
+    hands.is_moving = one is .Steps { .. }
+    match one {
+        .Around { hours } => hands.held.holds_around = if hours > 0 { .Some(hours) } else { .None }
+        .Pieces { bytes } => hands.piece = bytes
+        .Go { session, part, waits } => { return hands.looks(on, place_in(on, session, part), waits) ?? "" }
+        .Steps { by, times, waits } => {
+            for _ in 0..times {
+                let hour = hands.at.hour + by
+                for run in on.runs { if run.directory.run == hands.at.run { hour = std.num.min(std.num.max(hour, run.directory.first), run.directory.through) } }
+                let wrong = hands.looks(on, record.file.RunHour { run: hands.at.run, hour }, waits) ?? ""
+                if wrong != "" { return wrong }
+            }
+        }
+        .Works { times, back } => hands.works_on(on, times, back)
+        .Comes { is_turned } => {
+            if !is_turned { hands.late.reverse() }
+            hands.takes_late()
+        }
+        .Beside { session, part, times } => {
+            if hands.beside.is_empty() {
+                hands.beside.push(hands.held.for_session(on, place_in(on, session, part)))
+                hands.beside_begun = map.hour.StepBegun.nothing()
+            }
+            for _ in 0..times { hands.works_beside(on) }
+        }
+        .Short => {
+            if hands.is_awaited { hands.takes_late() }
+            if hands.held.next() is .Some(step) {
+                hands.held.orders()
+                let _ = hands.held.take(hands.held.read_on_at_once(on, step, mut hands.begun) { _ => false })
+            }
+        }
+        .Rests { hours } => hands.rests = hours
+        .Silent => {
+            if hands.is_awaited { hands.takes_late() }
+            if hands.held.next() is .Some(step) {
+                hands.held.orders()
+                let news = provide { SilentDrive } { hands.held.read_on_at_once(on, step, mut hands.begun) { _ => true } }
+                let _ = hands.held.take(news)
+            }
+        }
+        .LetsGo { times, back } => {
+            let _ = hands.held.let_go(on)
+            hands.begun = map.hour.StepBegun.nothing()
+            hands.is_awaited = false
+            hands.works_on(on, times, back)
+        }
+        .Anew { times, back } => {
+            if move hands.held.anew(on, a_moment(on, hands.at), { _ => true }) is .Some(own) { let _ = hands.held.give_way(own) }
+            hands.begun = map.hour.StepBegun.nothing()
+            hands.is_awaited = false
+            hands.works_on(on, times, back)
+        }
+    }
+    ""
+}
+
+/// Nobody does anything any more: what was asked for comes in some steps, and then the hour at the hand is shown.
+priv const MOST_STEPS: u64 = 1_000
+priv fn Hands.settles(mut hands: Hands, on: record.file.Recording) -> str needs { record.file.Reading, std.tasks.Tasks } {
+    hands.takes_late()
+    hands.rests = 0
+    hands.is_moving = false
+    hands.keeps_time()
+    let steps: u64 = 0
+    while hands.works(on, false) {
+        steps += 1
+        if steps > MOST_STEPS { return "it never comes to rest" }
+    }
+    let wrong = hands.looks(on, hands.at, 0) ?? NOBODY
+    if wrong == "" { hands.lacks(on) } else { wrong }
+}
+/// At rest the memory has all that the file has of the hour, but for logs: a column that it forgot would be read from the file at every hour, and nobody would see why that is slow. Of a table that has no values then the file tells why.
+priv fn Hands.lacks(mut hands: Hands, on: record.file.Recording) -> str needs { record.file.Reading, std.tasks.Tasks } {
+    let chosen = hands.room.shown.choose(hands.held.all)
+    let left: Vec<u64> = [at for at in chosen.columns if !hands.room.shown.columns[at].is_read]
+    hands.room.shown.finish(on, hands.held.history, hands.held.near, chosen)
+    for at in left {
+        let table: view map.hour.TableHour = hands.room.shown.tables[hands.room.shown.columns[at].table]
+        if hands.room.shown.columns[at].is_read && !table.is_log && table.standing.has_values() { return "the memory never brought ${hands.room.shown.name_of_column(at)}" }
+    }
+    ""
+}
+
+priv fn played(on: record.file.Recording, moves: [Move], mut counts: Counts) -> str needs { record.file.Reading, std.tasks.Tasks } {
+    let hands = Hands.begin(on, place_in(on, 0, 500))
+    let (wrong, at) = ("", 0u64)
+    while wrong == "" && at < moves.len() {
+        wrong = hands.does(on, moves[at])
+        at += 1
+    }
+    let where_ = if wrong == "" { "at the end" } else { "behind move $at" }
+    if wrong == "" { wrong = hands.settles(on) }
+    counts.cells += hands.counts.cells
+    counts.hours += hands.counts.hours
+    counts.told += hands.counts.told
+    counts.memories += hands.counts.memories
+    counts.late += hands.counts.late
+    counts.steps += hands.counts.steps
+    counts.let_go += hands.counts.let_go
+    if wrong == "" { "" } else { "$where_: $wrong" }
+}
+/// The fewest of these moves that still find something, and what: as far as that comes in some seconds, for a wait that nobody ends takes long each time.
+priv const MOST_TO_SHORTEN: u64 = 6_000
+priv fn shortened(on: record.file.Recording, moves: [Move], said: str) -> str needs { record.file.Reading, std.tasks.Tasks } {
+    let (left, last, at) = (moves.to_vec(), said.clone(), moves.len())
+    let counts = Counts {}
+    while at > 0 && counts.steps < MOST_TO_SHORTEN {
+        at -= 1
+        let fewer: Vec<Move> = []
+        for i in 0..left.len() { if i != at { fewer.push(left[i]) } }
+        let found = played(on, fewer, mut counts)
+        if found != "" {
+            left = fewer
+            last = found
+        }
+    }
+    "$last\n    [${std.text.join([one.text() for one in left], ", ")}]"
+}
+
+/// Courses over the recorded campaign that have found something. A seed would be another course as soon as the dice change, so these stand here in full.
+priv fn known_courses() -> Vec<Vec<Move>> {
+    [
+        // The clock told the hour of the session before: two memories had the same number.
+        [Move.Steps { by: 26, times: 1, waits: 400 }, .Go { session: 5, part: 808, waits: 400 }, .Go { session: 1, part: 366, waits: 2 }, .Steps { by: -29, times: 6, waits: 2 }, .Go { session: 5, part: 2, waits: 1 }].to_vec()
+        // A piece that was read for a memory that is gone comes while the next one fills.
+        [Move.Pieces { bytes: 8_192 }, .Go { session: 0, part: 100, waits: 0 }, .Works { times: 6, back: 1 }, .Anew { times: 4, back: 0 }, .Comes { is_turned: false }, .Go { session: 0, part: 900, waits: 400 }, .Go { session: 0, part: 20, waits: 400 }].to_vec()
+    ]
+}
+
+/// Three sessions with other numbers of rows in every table that the map reads: the second was loaded into the hours of the first, the third begins behind a gap.
+priv fn write_campaign(path: str, seed: u64) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let random = std.rand.seeded(seed)
+    let wanted = map.layers.run.LayerSet.of(shown_options("default"), at_height(100.0f32), CUTOFFS).wanted(.Every)
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
+    defer writer.close()
+    for (run, first, hours, most) in [(1u32, 1_000i32, 40i32, 9u64), (2, 1_025, 30, 4), (3, 5_000, 35, 21)] {
+        let at = writer.begin_run(run, record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
+        let places: Vec<(u64, u64)> = []
+        for one in record.write.hours.recorded_tables(.Full) {
+            if !wanted.tables.any({ own => own.table == .Recorded(one.store.to_u16()) }) { continue }
+            if writer.declare(at, one.declared.clone())? is .State(place) {
+                writer.runs[at].states[place.to_u64()].stand(.Complete)
+                places.push((place.to_u64(), one.store))
+            }
+        }
+        for hour in first..first + hours {
+            for (place, id) in places {
+                let times = if hour == first { most + id % 3 } else if random.below(30) == 0 { 1 + random.below(3) } else { 0 }
+                let table: record.tables.Table = std.arena.Ordinal.of(id)
+                for _ in 0..times {
+                    let row = writer.runs[at].states[place].born(record.file.Key { high: 0, low: random.below(2 * most) })?
+                    for field in 0..table.columns().len() {
+                        let value: record.write.Cell = if table.columns()[field].kind.is_number() { .Number(random.below(2).to_i64()) } else { .Bytes([]) }
+                        if hour == first || random.below(3) == 0 { writer.runs[at].states[place].set(row, field.to_u16(), value)? }
+                    }
+                    if hour > first && random.below(4) == 0 { writer.runs[at].states[place].died(row)? }
+                }
+            }
+            writer.end_hour(at, hour)?
+        }
+        writer.finish_run(run, [])?
+    }
+}
+
+/// Plays the known courses and those of the seeds over a recording. Which one is played now, and in the end what was found, lies in `note` (`note_down`): one that ends the program can't tell of itself.
+priv fn plays(path: str, note: str, seeds: (u64, u64), known: [Vec<Move>] = []) -> Counts needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+    defer on.close()
+    on.hold_epochs()
+    let (counts, found): (Counts, Vec<str>) = (Counts {}, [])
+    for at in 0..known.len() + seeds.1 - seeds.0 {
+        let moves = if at < known.len() { known[at].clone() } else { moves_of(seeds.0 + at - known.len(), MOVES) }
+        let name = if at < known.len() { "known course $at" } else { "course ${seeds.0 + at - known.len()}" }
+        note_down(note, "$name: [${std.text.join([one.text() for one in moves], ", ")}]")
+        let hours = counts.hours
+        let said = played(on, moves, mut counts)
+        if said != "" {
+            found.push("$name: $said")
+            if found.len() == 1 { found.push("  shortened: ${shortened(on, moves, said)}") }
+        } else if counts.hours == hours { found.push("$name: no hour was shown in the whole course") }
+    }
+    counts.found = found.len()
+    note_down(note, std.text.join(found, "\n"))
+    counts
+}
+/// What a test has to say, where whoever runs the tests looks when one fails (`run_tests.py`): a failed assert has no words there. Nothing when all is well.
+priv fn note_down(name: str, words: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.make_dir_all("build/said")
+    let _ = if words == "" { try std.sys.Fs.remove("build/said/$name.txt") } else { try std.sys.Fs.write("build/said/$name.txt", std.bytes.of_str(words)) }
+}
+priv const MOVES: u64 = 24
+/// Near half of what each of them does today. One that compares nothing finds nothing.
+priv fn Counts.are_enough(counts: Counts, hours: u64) -> bool { counts.hours >= hours && counts.cells > 0 && counts.told > 0 && (counts.memories > 0 || counts.let_go > 0) && counts.late > 0 }
+
+priv const RECORDED: str = "pkg/record/vectors/following.recording"
+
+test "over a recorded campaign the courses that have found something before see what the file has, and a course twice is the same work" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        assert plays(RECORDED, "hands-known", (0, 0), known_courses())?.found == 0
+        // Or nobody could play again what has gone wrong.
+        assert plays(RECORDED, "hands-once", (1, 2))? == plays(RECORDED, "hands-twice", (1, 2))?
+    }
+}
+test "random hands over a recorded campaign see what the file has, courses 1 to 4" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let counts = plays(RECORDED, "hands-1", (1, 5))?
+        assert counts.found == 0
+        assert counts.are_enough(23)
+    }
+}
+test "random hands over a recorded campaign see what the file has, courses 5, 6, 102 and 220" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        // The last two meet what the others don't: runs that come for a memory that is gone, and a mark of changes that was made in another one.
+        let counts = plays(RECORDED, "hands-5", (5, 7), [moves_of(102, MOVES), moves_of(220, MOVES)])?
+        assert counts.found == 0
+        assert counts.are_enough(20)
+    }
+}
+test "random hands over sessions of other sizes, a load and a gap see what the file has, courses 1 and 2" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-hands")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/made.recording"
+        write_campaign(path, 1)?
+        let counts = plays(path, "hands-made-1", (1, 3))?
+        assert counts.found == 0
+        assert counts.are_enough(13)
+    }
+}
+test "random hands over sessions of other sizes, a load and a gap see what the file has, courses 3 and 4" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-hands")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/made.recording"
+        write_campaign(path, 1)?
+        let counts = plays(path, "hands-made-3", (3, 5))?
+        assert counts.found == 0
+        assert counts.are_enough(10)
+    }
+}
+test "random hands over a long session of which only the hours near the hand are held see what the file has" {
+    provide { std.sys.Host, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-hands")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = "${folder.path()}/long.recording"
+        write_far_and_near_recording(path)?
+        let counts = plays(path, "hands-long", (0, 0), [near_course(1), near_course(2), near_course(3)])?
+        assert counts.found == 0
+        assert counts.let_go > 0 && counts.are_enough(10)
+    }
+}
+/// As the memory of every player is, unless the recording is being written.
+priv fn near_course(seed: u64) -> Vec<Move> {
+    let moves = moves_of(seed, MOVES)
+    moves[0] = .Around { hours: 200 }
+    moves
+}

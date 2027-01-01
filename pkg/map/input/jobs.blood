@@ -562,7 +562,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             MapDone.with(ticket, .Names(move index))
         }
         .NextHour(next) => {
-            if files.level is .Some(own) { (if next[0].is_awaited() { own } else { own.lowered() }).lend({ => prepare_hour(mut next[0], ahead, mut bench, given, files) }) } else { prepare_hour(mut next[0], ahead, mut bench, given, files) }
+            if files.level is .Some(own) { (if next[0].is_awaited(files.source) { own } else { own.lowered() }).lend({ => prepare_hour(mut next[0], ahead, mut bench, given, files) }) } else { prepare_hour(mut next[0], ahead, mut bench, given, files) }
             MapDone.with(ticket, .NextHour(move next))
         }
         .Scripts(asked) => {

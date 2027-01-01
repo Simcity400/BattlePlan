@@ -106,7 +106,8 @@ def dll_exports(path):
                 return offset + address - start
         raise Refused(f"no section holds the address {address:#x}")
 
-    table, size = struct.unpack_from("<II", data, head + 24 + 112)
+    tables = struct.unpack_from("<I", data, head + 24 + 108)[0] if first >= head + 24 + 120 else 0
+    table, size = struct.unpack_from("<II", data, head + 24 + 112) if tables else (0, 0)
     if not table:
         return set()
     functions, names, addresses, pointers, ordinals = struct.unpack_from("<IIIII", data, at(table) + 20)

@@ -58,6 +58,8 @@ class Library(unittest.TestCase):
         self.assertNotEqual(self.make(), first)
         source.write_text("namespace core\n", encoding="utf-8")
         self.assertEqual((self.make(), len(self.built)), (first, 2), "an earlier state is kept")
+        self.write("vendor/bgpu/pkg/build/more.blood", "namespace build\n")
+        self.assertNotEqual(self.make(), first, "a package of ours may be called build")
 
     def test_a_build_that_fails_leaves_nothing_that_looks_finished(self):
         self.answer = 1
