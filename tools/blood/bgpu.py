@@ -18,6 +18,7 @@ import tempfile
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import blood
+import graph
 from cargo_lib import lines
 from tickets import Refused
 
@@ -34,7 +35,7 @@ def mark(system, tests=False):
     """What the library is made of: another source, compiler, system or way to build it makes another one. A test is only part of
     what is proven."""
     found = sorted((path.relative_to(FOLDER).as_posix(), path) for path in FOLDER.rglob("*")
-                   if path.is_file() and not any(part.startswith(".blood") or part == "build" for part in path.relative_to(FOLDER).parts)
+                   if path.is_file() and not graph.is_generated(path.relative_to(FOLDER))
                    and (tests or not path.name.endswith("_tests.blood")))
     parts = [system.encode(), lines(blood.TREE / "toolchain" / "pin.toml"), lines(Path(__file__))]
     for name, path in found:

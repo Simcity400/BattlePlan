@@ -87,6 +87,9 @@ const LABEL: str = "wgpuThing"
         self.assertEqual(native_names.dll_exports(dll), {"one", "second"})
         self.assertEqual(native_names.dll_exports(dll), native_names.pe_exports(native_names.pe_headers(dll)))
         whole = dll.read_bytes()
+        head = int.from_bytes(whole[0x3C:0x40], "little")
+        dll.write_bytes(whole[:head + 132] + bytes(4) + whole[head + 136:])
+        self.assertEqual(native_names.dll_exports(dll), set(), "a library that says it has no tables")
         for broken in (b"", whole[:200], b"XX" + whole[2:]):
             dll.write_bytes(broken)
             with self.assertRaises(Refused):
