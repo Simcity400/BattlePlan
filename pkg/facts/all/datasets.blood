@@ -1236,6 +1236,8 @@ pub fn Dataset.handed_on_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProducedModels => facts.production.produced_models_handed_on_reads()
         .EquipmentLossesMonths { ledger, .. } => facts.land.losses_handed_on_reads(ledger)
         .LeaderCareer => facts.land.career_handed_on_reads()
+        .LeaderChoices => facts.land.choices_handed_on_reads()
+        .EquipmentLost { .. } => facts.production.lost_handed_on_reads()
         .Politics(.Focus) => facts.politics.focus_handed_on_reads()
         .CasualtyPairs | .CasualtyTotals => facts.wars.casualties_handed_on_reads()
         .Scoreboard => facts.wars.scoreboard_handed_on_reads()
