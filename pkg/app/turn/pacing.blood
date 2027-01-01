@@ -128,8 +128,6 @@ fn App.is_early(a: App, next: Option<f64>) -> bool needs { std.sys.Clock } { is_
 fn is_held_back(is_paced: bool, moves: bool, is_answering: bool, next: Option<f64>) -> bool { is_paced && !moves && !is_answering && next is .Some(own) && own <= 0.0 }
 /// Whether every beat has a new picture for a while, each with work of its own.
 fn App.moves(a: App) -> bool { a.is_hour_moving() || a.clock.now - a.own.maps.moved_at <= CAMERA_STANDS || a.said.is_page_gliding || a.said.laid.is_gliding || a.own.windows.is_playing() || a.ui.simulator_playing() || a.ui.dialogs.is_playing() }
-/// So long, in seconds, the map's camera has to have stood until nothing moves for long any more.
-priv const CAMERA_STANDS: f64 = 0.1
 /// Whether something that is to be read is still missing in the last picture: the next one isn't only there for what moves.
 fn App.is_answering(a: App) -> bool { a.clock.is_due || a.is_page_shown() && a.page.is_making() }
 /// How long no picture is handed over, in nanoseconds, for the last one waits for its beat still. Never while something moves for long, which wants one in hand, nor for a picture with a map in it, whose first half is with the card already.

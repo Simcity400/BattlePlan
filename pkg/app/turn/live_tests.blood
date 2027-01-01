@@ -221,8 +221,10 @@ test "on-demand part requests deliver only asked batches and stop when closed" {
 test "the place that a map opens at is no move of its camera" {
     let maps = Maps.new()
     let (far, near): ([f32; 3], [f32; 3]) = ([2800.0f32, 1000.0f32, 2900.0f32], [2800.0f32, 1000.0f32, 300.0f32])
+    // Nothing keeps the hours of a play away from a map that opens.
+    let is_placed = maps.camera_left(0.0) == 0.0
     maps.follow_camera(1.0, .Some(far), false)
-    let is_placed = maps.stood == .Some(far) && maps.moved_at == 1.0
+    is_placed = is_placed && maps.stood == .Some(far) && maps.moved_at == 1.0
     maps.has_drawn = true
     let lacking = map.input.MapStands { is_loading: false }
     let is_let = !is_whole_awaited(0.1, false, .Some(map.input.MapStands { is_seen_whole: true, ..lacking }))
@@ -232,7 +234,7 @@ test "the place that a map opens at is no move of its camera" {
     maps.follow_camera(4.0, .Some(near), true)
     let is_flown = maps.moved_at == 4.0 && maps.led_at == 3.0
     maps.follow_camera(5.0, .Some(near), false)
-    let is_at_rest = maps.moved_at == 4.0
+    let is_at_rest = maps.moved_at == 4.0 && maps.camera_left(4.0) > 0.09 && maps.camera_left(4.05) > 0.0 && maps.camera_left(4.2) == 0.0
     provide { wgpu.Calls, wgpu.Memory, glyph.shape.HarfBuzz } { maps.close() }
     assert is_placed && is_let && is_moved && is_flown && is_at_rest
 }
