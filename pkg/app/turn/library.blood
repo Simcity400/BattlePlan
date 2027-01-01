@@ -95,8 +95,8 @@ priv fn walked(folder: str, stop: record.write.Stop) -> Vec<FoundFile> needs { s
     found
 }
 
-/// One reader's word: the head of the file at this place, or that he has no more.
-priv enum Head { Read { at: u64, id: Result<settings.campaigns.RecordingId, campaign.open.NotStarted>, standing: Option<record.file.FormatStanding> }, Over }
+/// One reader's word: the head of the file at this place, or that he has no more. `Parts`: what is news of which files are parts of one campaign.
+priv enum Head { Parts(Vec<settings.library.LateRead>), Read { at: u64, id: Result<settings.campaigns.RecordingId, campaign.open.NotStarted>, standing: Option<record.file.FormatStanding> }, Over }
 priv fn read_heads(asked: [(u64, str)], next: std.sync.Atomic<u64>, heads: std.sync.Channel<Head>, stop: record.write.Stop) needs { record.file.Reading } {
     while !stop.is_asked() {
         let one = next.fetch_add(1, std.sync.Ordering.AcqRel)
@@ -111,10 +111,36 @@ priv fn hear(heads: std.sync.Channel<Head>, mut readers: u64, mut found: Vec<Fou
         match heads.recv_timeout(app.base.PATIENCE) {
             .Ok(.Read { at, id, standing }) => found[at].is_told(id, standing)
             .Ok(.Over) => readers -= 1
+            .Ok(.Parts(_)) => {}
             .Err(_) => return false
         }
     }
     true
+}
+/// Takes the rest once the list is out: the heads that came too late, and which files are parts of one campaign. The parts wait for no late file, and who waits for them is told when nothing comes.
+priv fn hear_rest(heads: std.sync.Channel<Head>, late: u64, mut found: Vec<FoundFile>, folder: settings.paths.Path, patience: u64, stop: record.write.Stop, inbox: Inbox) {
+    let (readers, is_parted, is_silent) = (late, false, false)
+    while readers > 0 || !is_parted {
+        let is_awaited = !is_parted && !is_silent
+        let word: Option<Head> = if is_awaited { heads.recv_timeout(patience).ok() } else { (try heads.recv()).ok() }
+        match move word {
+            .Some(.Read { at, id, standing }) => {
+                found[at].is_told(id, standing)
+                inbox.put(.Library(.Read { folder: folder.clone(), read: [settings.library.LateRead { entry: found[at].entry.clone(), stamp: found[at].stamp }] }))
+            }
+            .Some(.Over) => readers -= 1
+            .Some(.Parts(parts)) => {
+                is_parted = true
+                // What is new in the list is looked at once more, and then nothing is.
+                if !stop.is_asked() { inbox.put(.Library(if parts.is_empty() { .Parted { folder: folder.clone() } } else { .Read { folder: folder.clone(), read: move parts } })) }
+            }
+            .None => {
+                if !is_awaited { return }
+                is_silent = true
+                inbox.put(.Library(.Silent { folder: folder.clone() }))
+            }
+        }
+    }
 }
 /// Reads the heads and answers the job. A file that takes too long holds nobody up: the job is answered without it, and it is told when it is there.
 priv fn read_and_answer(move job: settings.library.LibraryEffect, move found: Vec<FoundFile>, stop: record.write.Stop, inbox: Inbox) needs { Outside } {
@@ -130,25 +156,15 @@ priv fn read_and_answer(move job: settings.library.LibraryEffect, move found: Ve
         let readers = std.num.min(std.tasks.Tasks.width(), asked.len())
         let reading = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..readers { reading.push_linear(fork { read_heads(asked, next, heads, stop) }) }
-        let is_whole = hear(heads, mut readers, mut found)
+        let _ = hear(heads, mut readers, mut found)
         let late: Vec<settings.paths.Path> = [named.entry.path.clone() for named in found if !named.is_read]
         let told = answer(move job, found, move late)
         let all: Vec<settings.library.Entry> = match told { .Listed { spare, .. } | .Looked { spare, .. } => spare.clone(), _ => [] }
         inbox.put(.Library(move told))
-        while !is_whole && readers > 0 {
-            match (try heads.recv()) {
-                .Ok(.Read { at, id, standing }) => {
-                    found[at].is_told(id, standing)
-                    inbox.put(.Library(.Read { folder: folder.clone(), read: [settings.library.LateRead { entry: found[at].entry.clone(), stamp: found[at].stamp }] }))
-                }
-                .Ok(.Over) => readers -= 1
-                .Err(_) => break
-            }
-        }
+        let parting = fork { let _ = heads.send(.Parts(parts_found(all, stop))) }
+        hear_rest(heads, readers, mut found, folder, app.base.PATIENCE, stop, inbox)
         for reader in move reading { std.tasks.Task.join_ok(move reader) }
-        let parts = parts_found(all, stop)
-        // What is new in the list is looked at once more, and then nothing is.
-        if !stop.is_asked() { inbox.put(.Library(if parts.is_empty() { .Parted { folder: folder.clone() } } else { .Read { folder: folder.clone(), read: move parts } })) }
+        std.tasks.Task.join_ok(move parting)
     }
     heads.release()
 }
@@ -210,9 +226,21 @@ priv fn answer(move job: settings.library.LibraryEffect, found: [FoundFile], mov
 fn read_library(move job: settings.library.LibraryEffect, default: str, stop: record.write.Stop, inbox: Inbox) needs { Outside, DriveWork } {
     let found: Option<Vec<FoundFile>> = match job {
         .List(list) => list_first(list, default, stop, inbox)
-        .Look(look) => .Some(named_by(look, stop))
+        .Look(look) => .Some(look_heard(look, stop, inbox))
     }
     if move found is .Some(own) { read_and_answer(move job, move own, stop, inbox) }
+}
+/// The drive may have fallen asleep since it was listed, and somebody may wait for what comes of this look.
+priv fn look_heard(look: settings.library.LookAt, stop: record.write.Stop, inbox: Inbox) -> Vec<FoundFile> needs { std.tasks.Tasks, std.sys.Fs, sys.files.Native, sys.opened.Native, sys.places.Native } {
+    let answers = std.sync.Channel.unbounded<Vec<FoundFile>>()
+    let found: Option<Vec<FoundFile>> = .None
+    scope {
+        let looking = fork { let _ = answers.send(named_by(look, stop)) }
+        found = answer_of<Vec<FoundFile>>(answers, stop, app.base.PATIENCE, { => inbox.put(.Library(.Silent { folder: look.folder.clone() })) })
+        std.tasks.Task.join_ok(move looking)
+    }
+    answers.release()
+    move found ?? []
 }
 /// Behind the notice about a folder whose recordings are to be listed.
 priv const LISTED_LATER: str = "Its recordings are listed as soon as it does."
@@ -244,6 +272,7 @@ priv fn list_first(list: settings.library.ListFolder, default: str, stop: record
     let about = app.base.silent_about(list.folder.text)
     let is_told = std.sync.Atomic.new(false)
     let came = answer_of<Result<Vec<FoundFile>, std.sys.IoError>>(answers, stop, app.base.PATIENCE, { =>
+        inbox.put(.Library(.Silent { folder: list.folder.clone() }))
         if list.names_first {
             is_told.store(true, std.sync.Ordering.Release)
             inbox.put(.Failed { about: about.clone(), why: "${app.base.unanswered(list.folder.text)} $LISTED_LATER" })
@@ -253,10 +282,8 @@ priv fn list_first(list: settings.library.ListFolder, default: str, stop: record
     let found = match move came {
         .Some(.Ok(files)) => files
         .Some(.Err(refused)) => {
-            if refused.kind is .NotFound && record.settings.same_path(list.folder.text, default) {
-                inbox.put(.Library(list.listed([], [])))
-                return .None
-            }
+            // An empty folder like any other: whoever waits for what is in it is told as well.
+            if refused.kind is .NotFound && record.settings.same_path(list.folder.text, default) { return .Some([]) }
             return list_failed(list, not_listed(refused).why, inbox)
         }
         .None => return .None

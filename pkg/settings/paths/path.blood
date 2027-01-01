@@ -266,6 +266,22 @@ pub fn Path.names(path: Path) -> (Option<view str>, Option<view str>) from { pat
     let folder: Option<Part> = if last.is_some() { last_part(bytes, front, mut end) } else { .None }
     (name_in(path.text, last), name_in(path.text, folder))
 }
+/// Whether it lies in the folder or somewhere below it, by the names alone.
+pub fn Path.lies_in(path: Path, folder: Path) -> bool {
+    let bytes: [u8] = path.text
+    let own = front_of(bytes)
+    goes_past(bytes, mut own, folder.text) && next_part(bytes, mut own).is_some()
+}
+/// Whether a path begins with all parts of another one, which `own` then stands behind.
+priv fn goes_past(bytes: [u8], mut own: Front, above: [u8]) -> bool {
+    let theirs = front_of(above)
+    if own.prefix is .Some(mine) && theirs.prefix is .Some(against) && !(compare_prefixes(bytes, mine, above, against) is .Equal) { return false }
+    loop {
+        let .Some(against) = next_part(above, mut theirs) else { return true }
+        let .Some(part) = next_part(bytes, mut own) else { return false }
+        if part.rank != against.rank || (part.rank is .Name && !(compare_spans(bytes, part.span, above, against.span) is .Equal)) { return false }
+    }
+}
 /// The folders between `root` and the one that holds the file, as they are written: `Path::parent` and `Path::strip_prefix`. Nothing for a
 /// file right in `root` or somewhere else.
 pub fn Path.way_from(path: Path, root: Path) -> Option<view str> from { path } {
@@ -274,14 +290,8 @@ pub fn Path.way_from(path: Path, root: Path) -> Option<view str> from { path } {
     let end = bytes.len()
     if last_part(bytes, front_of(bytes), mut end).is_none() { return .None }
     let folder = bytes[..end]
-    let (own, theirs) = (front_of(folder), front_of(above))
-    if own.prefix is .Some(mine) && theirs.prefix is .Some(against) && !(compare_prefixes(folder, mine, above, against) is .Equal) { return .None }
-    loop {
-        let wanted = next_part(above, mut theirs)
-        let .Some(against) = wanted else { break }
-        let part = next_part(folder, mut own)?
-        if part.rank != against.rank || (part.rank is .Name && !(compare_spans(folder, part.span, above, against.span) is .Equal)) { return .None }
-    }
+    let own = front_of(folder)
+    if !goes_past(folder, mut own, above) { return .None }
     let whole = front_of(folder)
     let first = next_part(folder, mut own)?
     // Behind `\\?\C:` the way begins with its separator.

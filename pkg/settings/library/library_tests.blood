@@ -60,8 +60,8 @@ test "which years lie in other files is not known before it was looked for, and 
     let job = job_of(library.set_folder(path("C:/r"))?)
     assert library.years_before(one.path) is .None
     let _ = library.take(job.listed([one.clone(), two.clone(), entry("b", "C:/r/alone.battleplan")], []))?
-    // Two name one campaign, and nobody has said yet how they belong together. A file elsewhere may still be told of.
-    assert library.years_before(two.path) is .None && library.years_before(path("C:/r/alone.battleplan")) == .Some(Years {}) && library.years_before(path("C:/elsewhere.battleplan")) is .None
+    // Two name one campaign, and nobody has said yet how they belong together. Of a file elsewhere nobody ever will.
+    assert library.years_before(two.path) is .None && library.years_before(path("C:/r/alone.battleplan")) == .Some(Years {}) && library.years_before(path("C:/elsewhere.battleplan")) == .Some(Years {})
     let before = Before { path: one.path.clone(), branch: 3, run: 2, first: 0, hour: 59 }
     let part = Part { first: 60, last: 90, opens: (60, 90), of: .Some(two.path.clone()), changed: [], before: .Some(before.clone()), rule: PART_RULE }
     let look = look_of(library.take(.Read { folder: job.folder.clone(), read: [LateRead { entry: Entry { part: .Some(part.clone()), ..two.clone() }, stamp: .None }] })?)
@@ -70,7 +70,24 @@ test "which years lie in other files is not known before it was looked for, and 
     // Nobody could say anything of the other one, so nobody waits for it any more, and it doesn't pass for a first part.
     let edition = library.edition()
     let _ = library.take(.Parted { folder: job.folder })?
-    assert library.years_before(one.path) == .Some(Years { is_unclear: true }) && library.years_before(path("C:/elsewhere.battleplan")) == .Some(Years {}) && library.edition() == edition + 1
+    assert library.years_before(one.path) == .Some(Years { is_unclear: true }) && library.edition() == edition + 1
+}
+test "nobody waits for ever for the years in other files: not for a folder or a file that doesn't answer, nor with a recording from elsewhere" {
+    let library = Library.new()
+    let (one, two, alone) = (entry("a", "C:/r/one.battleplan"), entry("a", "C:/r/two.battleplan"), entry("b", "C:/r/alone.battleplan"))
+    assert library.years_before(one.path) == .Some(Years {})
+    let job = job_of(library.set_folder(path("C:/r"))?)
+    assert library.years_before(one.path) is .None && library.years_before(path("C:/elsewhere.battleplan")) == .Some(Years {})
+    let edition = library.edition()
+    let _ = library.take(.Silent { folder: job.folder.clone() })?
+    assert library.years_before(one.path) == .Some(Years { is_unclear: true, is_guess: true }) && library.edition() == edition + 1
+    // It has answered after all, but for one file, which can be of any campaign.
+    let _ = library.take(job.listed([one.clone(), two, alone.clone(), entry("", "C:/r/late.battleplan")], [path("C:/r/late.battleplan")]))?
+    assert library.years_before(one.path) is .None && library.years_before(alone.path) == .Some(Years { is_unclear: true, is_guess: true })
+    let _ = library.take(.Silent { folder: job.folder.clone() })?
+    assert library.years_before(one.path) == .Some(Years { is_unclear: true, is_guess: true }) && (try library.take(.Silent { folder: job.folder.clone() })) is .Err(.Unchanged)
+    let _ = library.take(.Read { folder: job.folder, read: [LateRead { entry: entry("c", "C:/r/late.battleplan"), stamp: .None }] })?
+    assert library.years_before(alone.path) == .Some(Years {})
 }
 test "a file that answers late is taken when it does" {
     let library = Library.new()

@@ -8,8 +8,9 @@ namespace campaign.open
 pub struct Earlier { pub path: str, pub branch: u64, pub run: u32, pub hour: i32, pub campaign: str = "" }
 
 /// All of them. `is_unclear`: before the last of these, or before the file itself where there is none, lie years that nobody can place: two histories have the hour of the save, or the file is gone.
+/// `is_guess`: the folder or one of its files doesn't answer, so this is only for who knows nothing yet.
 @derive(Eq)
-pub struct YearsBefore { pub files: Vec<Earlier> = [], pub is_unclear: bool = false }
+pub struct YearsBefore { pub files: Vec<Earlier> = [], pub is_unclear: bool = false, pub is_guess: bool = false }
 /// Whether somebody has said it to a campaign. One that is opened for questions alone is told nothing.
 @derive(Copy, Eq)
 enum YearsKnown { Untold, Awaited, Told }

@@ -18,9 +18,9 @@ pub fn Shelf.course(shelf: Shelf, path: settings.paths.Path, first: i32, last: i
     links.reverse()
     links
 }
-/// What lies before the history that a file opens with, in other files: the latest first. `is_unclear`: before the last of them, or before the file itself, lies something that nobody can place.
+/// What lies before the history that a file opens with, in other files: the latest first. `is_guess`: somebody doesn't answer, so it can be otherwise. `is_unclear`: before the last of them, or before the file itself, lies something that nobody can place.
 @derive(Eq)
-pub struct Years { pub files: Vec<Before> = [], pub is_unclear: bool = false }
+pub struct Years { pub files: Vec<Before> = [], pub is_unclear: bool = false, pub is_guess: bool = false }
 fn Shelf.years_before(shelf: Shelf, path: settings.paths.Path) -> Years {
     let out = Years {}
     let (own, first): (settings.paths.Path, Option<i32>) = (path.clone(), .None)

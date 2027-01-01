@@ -67,3 +67,70 @@ test "a folder is watched until another one is, and that one until the end" {
         assert first && second
     }
 }
+
+/// What the list hears within five seconds.
+priv fn list_hears(inbox: Inbox) -> str needs { std.sys.Fs, wgpu.Gpu } {
+    match move inbox.made.recv_timeout(5_000_000_000) {
+        .Ok(made) => match move made {
+            .Library(.Parted { .. }) => "parted"
+            .Library(.Silent { .. }) => "silent"
+            .Library(.Read { read, .. }) => "read ${read.len()}"
+            other => {
+                other.discard()
+                "something else"
+            }
+        }
+        .Err(_) => "nothing"
+    }
+}
+test "which files belong together is told while one of them doesn't answer, and when nobody can say it that is told too" {
+    provide { std.sys.Host, std.tasks.PoolTasks, wgpu.Calls, wgpu.Memory } {
+        let folder = settings.paths.Path.of("C:/r")
+        for is_known in [true, false] {
+            let (inbox, heads, stop) = (Inbox.new(), std.sync.Channel.unbounded<Head>(), record.write.Stop.new())
+            let told: Vec<str> = []
+            scope {
+                // One reader sits in a file of a drive that sleeps.
+                let listening = fork {
+                    let found: Vec<FoundFile> = [FoundFile { entry: entry_of("C:/r/late.battleplan", .None), stamp: .None, is_read: false }]
+                    hear_rest(heads, 1, mut found, folder, 20_000_000, stop, inbox)
+                }
+                if is_known { let _ = heads.send(.Parts([])) }
+                told.push(list_hears(inbox))
+                let _ = heads.send(.Read { at: 0, id: .Ok(settings.campaigns.RecordingId { text: "a" }), standing: .None })
+                told.push(list_hears(inbox))
+                let _ = heads.send(.Over)
+                if !is_known {
+                    let _ = heads.send(.Parts([]))
+                    told.push(list_hears(inbox))
+                }
+                std.tasks.Task.join_ok(move listening)
+            }
+            heads.release()
+            inbox.close()
+            assert told == (if is_known { ["parted", "read 1"] } else { ["silent", "read 1", "parted"] })
+        }
+    }
+}
+
+test "who opens the first recording of a folder that was missing when it was listed doesn't wait for the years before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, app.agent.Foreign, app.agent.Taken(std.sys.EnvMap.empty()), std.Unsafe, DriveWork, wgpu.Calls, wgpu.Memory } {
+        let room = std.r#test.TempDir.with_prefix("first")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/Recordings"
+        let library = settings.library.Library.new()
+        let wanted = library.set_folder(settings.paths.Path.of(folder))?
+        let inbox = Inbox.new()
+        if move wanted is .Some(job) { read_library(move job, folder, record.write.Stop.new(), inbox) }
+        let first = settings.paths.Path.of("$folder/first.battleplan")
+        let is_awaited = library.years_before(first) is .None
+        while move inbox.next_made() is .Some(made) {
+            match move made {
+                .Library(answer) => { let _ = try library.take(move answer) }
+                other => other.discard()
+            }
+        }
+        inbox.close()
+        assert is_awaited && library.kind() == "listed" && library.years_before(first) == .Some(settings.library.Years {})
+    }
+}
