@@ -1012,12 +1012,12 @@ fn App.newer_ask(a: App, hours: StillHours) -> Option<NewerAsk> {
 fn App.wants_held_steps(a: App) -> bool { a.is_hour_moving() || a.makes_films() }
 /// A film writes what it reads.
 priv fn App.makes_films(a: App) -> bool { a.own.maps.is_for_films || !a.own.films.runs.is_empty() }
-/// Up to which hour the memory is filled while time stands: what the speed that is set plays in `PLAYED_FROM_REST`. None while somebody waits for something, and in a turn in which somebody touches something: a step ends as soon as he does, so nobody has to wait whether he is done. Not for a recording under way: the
+/// Up to which hour the memory is filled while time stands: what the speed that is set plays in `map.view.PLAYED_FROM_REST`. None while somebody waits for something, and in a turn in which somebody touches something: a step ends as soon as he does, so nobody has to wait whether he is done. Not for a recording under way: the
 /// game needs the computer.
 fn App.fills_to(a: App, line: record.hour.Line) -> Option<i32> {
     if line.live || !a.may_fill_at_rest() || a.is_touched() || a.said.is_short || a.own.maps.gave_back_at is .Some(at) && a.own.maps.rests_at == .Some(at) { return .None }
     let sample = a.state.map_sample()?
-    let hour = sample.hour().to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
+    let hour = sample.hour().to_f64() + a.state.playback().speed().hours_per_second() * map.view.PLAYED_FROM_REST
     .Some(std.num.min(hour.min(2.0e9).to_i64().to_i32(), line.through()))
 }
 /// While time stands the hours that are held for a play go back to the system as soon as that says that memory is short. The shown one stays.
@@ -1034,7 +1034,6 @@ fn App.may_fill_at_rest(a: App) -> bool { !a.wants_held_steps() && a.may_hold_ho
 fn has_all_seen(stands: Option<map.input.MapStands>, awaits_page: bool) -> bool { !awaits_page && stands is .Some(own) && own.is_seen_whole }
 /// Whether somebody moves the mouse, the view or the hour just now, or was heard in this turn.
 fn App.is_touched(a: App) -> bool { a.shell.by_hand.max(a.own.maps.moved_at).max(a.own.maps.rests_from) >= a.clock.now }
-priv const PLAYED_FROM_REST: f64 = 8.0
 /// Until the first whole picture was seen, behind a jump until that one is whole, and while a page lacks something (`App.may_hold_hours`), only what the shown hour itself lacks is worked out: a step of the hours takes up to a second, and that picture's flags would stand behind it.
 fn may_begin(due: map.view.HeldDue, may_hold: bool) -> bool { may_hold || due is .Past(_) }
 /// Leave the workers to the requested hour while the hand moves. At rest read only the hour on screen.
@@ -1324,7 +1323,7 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
 /// The first hour of the session that the play is about to enter.
 priv fn App.border_ahead(a: App, line: record.hour.Line, hand: record.file.RunHour) -> Option<record.file.RunHour> {
     let at = line.stretches.find_index({ own => own.run == hand.run && own.first <= hand.hour && hand.hour <= own.last })?
-    let reaches = hand.hour.to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
+    let reaches = hand.hour.to_f64() + a.state.playback().speed().hours_per_second() * map.view.PLAYED_FROM_REST
     if at + 1 == line.stretches.len() || line.stretches[at].last.to_f64() >= reaches { return .None }
     .Some(record.file.RunHour { run: line.stretches[at + 1].run, hour: line.stretches[at + 1].first })
 }

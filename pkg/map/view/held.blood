@@ -399,10 +399,14 @@ priv fn Held.wanted_until(held: Held) -> Option<i64> {
     let ahead = held.plays_ahead.load(.Acquire)
     if ahead == 0 || held.holds_all.load(.Acquire) { .None } else { .Some(std.num.min(held.asked_now().hour.to_i64() + ahead, std.i32.MAX.to_i64())) }
 }
+/// So many seconds of play the memory has at a rest, for whoever presses Play.
+pub const PLAYED_FROM_REST: f64 = 4.0
+/// A play has a quarter more: then nothing is left to be filled when it is stopped, while somebody goes back by single steps.
+priv const PLAYED_ON: f64 = 1.25 * PLAYED_FROM_REST
 /// How far the memory is filled from now on, by who looks: a play needs what it comes to soon, and nothing that lies behind it or a year ahead.
 priv fn Held.follow_play(held: Held, asks: [PastAsk]) {
-    let ahead: i32 = 0
-    for ask in asks { if ask.moves == .Plays { ahead = std.num.max(ahead, held.hours_ahead(ask)) } }
+    let ahead: u64 = 0
+    for ask in asks { if ask.moves == .Plays { ahead = std.num.max(ahead, std.num.max((ask.speed * PLAYED_ON).clamp(0.0, 1.0e6).to_u64(), LEAST_AHEAD)) } }
     held.plays_ahead.store(ahead.to_i64(), .Release)
 }
 priv fn Held.next_until(held: Held, until: i64) -> Option<HoldStep> {

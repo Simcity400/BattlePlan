@@ -2796,8 +2796,8 @@ test "a play fills the memory for the hours that it comes to and for no others, 
         let none: Vec<u32> = []
         let (pair, filled): (map.hour.Pair, u64) = (map.hour.Pair.of(held.history, held.all), 0)
         let (shown, in_play): (Vec<i32>, Vec<(u64, Vec<str>)>) = ([], [])
-        // A day a second, then a month: there the hand leaves in a moment what a day had asked for.
-        for (hour, speed) in [(1_200i32, 24.0), (1_224, 24.0), (1_400, 24.0), (1_401, 720.0), (3_000, 720.0)] {
+        // A day a second, then a week: there the hand leaves in a moment what a day had asked for.
+        for (hour, speed) in [(1_200i32, 24.0), (1_224, 24.0), (1_400, 24.0), (1_401, 168.0), (3_000, 168.0)] {
             held.tell(in_first_run(hour), in_first_run(hour), held.heights_now(), false, false)
             let ask = PastAsk { countries: none, at: .Some(in_first_run(hour)), moves: .Plays, speed }
             while held.due(on, [ask], true) is .Some(.Step(step)) {
