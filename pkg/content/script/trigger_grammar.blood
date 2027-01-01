@@ -104,6 +104,25 @@ priv fn Shaper.load(mut shaper: Shaper, field: content.script.native.Field, key:
     shaper.trigger_field(field, key, load)
 }
 
+/// On what `shape` hangs for this key. A limit counts here as the first of its conditional.
+fn Shaper.hangs_on(shaper: Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Hangs {
+    let key = field.word()
+    match node {
+        .Trigger | .Limit(_) => shaper.load_hangs_on(field)
+        .Conditional(_) => if key == "limit" { .Key } else { shaper.load_hangs_on(field) }
+        .Modifier => if key is "factor" | "add" { .Key } else { shaper.load_hangs_on(field) }
+        .Mtth | .ScalarFields | .BoundLocalization => .Key
+        // What is compared, and in which building, stands in the value.
+        .Class(_, _) if key is "compare" | "building" | "level" => .Value
+        .Class(_, reader) => if reader is .ThenLoadKey(_) { shaper.load_hangs_on(field) } else { .Key }
+        _ => .Value
+    }
+}
+priv fn Shaper.load_hangs_on(shaper: Shaper, field: content.script.native.Field) -> content.script.native.Hangs {
+    // This one asks for the sign between the key and its value.
+    if content.script.key_names.load_key(shaper.words, shaper.names, field) is .Coded(_, .Own(0x140477CA0)) { .Value } else { .Key }
+}
+
 priv fn Shaper.conditional(mut shaper: Shaper) -> content.script.native.Shape<Node> {
     shaper.limits.push(.Empty)
     .Body(Node.Conditional(shaper.limits.len() - 1))

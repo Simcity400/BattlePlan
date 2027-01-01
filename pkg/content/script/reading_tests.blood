@@ -35,6 +35,15 @@ test "a definition at the end of a block takes the closing brace for the next ke
     let read = placed("block = { a = 1 @x = 5 } b = 2 } c = 3")
     assert shown(read.items) == "block(a=1 }=1 ==1) c=3"
 }
+test "a sum that breaks off with its file stops the reading" {
+    for text in ["a = { value = { value", "a = { value = { value = {", "a = { value = { value }", "a = { value"] {
+        let read = content.script.native.read<()>(Vocabulary.none(), text, .KeepMark, .File(()), .None, { _, _ => .Expression })
+        assert read.unsettled is .Some(_) || read.misreads.len() > 0
+    }
+    let read = content.script.native.read<()>(Vocabulary.none(), "a = { value = { value = 1 add = 2 } multiply = 3 } b = 4", .KeepMark, .File(()), .None, { _, _ => .Expression })
+    assert read.unsettled is .None && read.misreads.is_empty() && read.items.len() == 2
+}
+
 test "a block that nobody reads ends at its own brace, whatever stands in it" {
     let read = placed("@open = { 1 } passed = { a = { b } \"}\" = 2 # }\n c = [[ } d = 3 passed = { x = @open y } z } e = 4 passed = { f = { g")
     // The variable holds an open brace, so the block that names it needs one more to close.
@@ -92,7 +101,7 @@ test "the battalions of a division read as before when an update has changed one
         }
         names.sub_units = if known == .Nobody { .None } else { .Some(units) }
         let class = content.script.native.Token.slot()
-        let .Some(shaper) = content.script.effect_keys.value_readers.Shaper.new(0x140BF5D60, words, .Some(names), class) else { assert false; return }
+        let .Some(shaper) = content.script.effect_keys.value_readers.Shaper.new(0x140BF5D60, words, .Some(names), class.word()) else { assert false; return }
         let read = content.script.native.read<content.script.effect_keys.value_readers.Node>(words, "made_foot = { x = 0 y = 1 } made_guns = { x = 1 y = 0 }", .KeepMark, .File(.Units(.Regiments, .Point)), .Some(names), { node, field => shaper.shape(node, field) })
         if known == .Nobody { assert read.unsettled is .Some(_) } else { assert read.unsettled is .None && shown(read.items) == "made_foot(x=0 y=1) made_guns()" }
     }

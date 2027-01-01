@@ -9,8 +9,12 @@ pub struct Reader {
     /// Keys of which nobody knows whether the game takes them, each once, and why.
     pub unknown: Vec<(str, str)>
 }
-pub fn Reader.new(words: content.script.Vocabulary, move lexed: content.script.native.Lexed) -> Reader from { words } {
-    Reader { native: content.script.native.Reader.new(move lexed), words, read_ok: true, unknown: [] }
+pub fn Reader.new(words: content.script.Vocabulary, bytes: [u8]) -> Reader from { words, bytes } {
+    Reader { native: content.script.native.Reader.new(bytes, .KeepMark), words, read_ok: true, unknown: [] }
+}
+/// The same for shaders, in which program code is one token.
+pub fn Reader.of_code(words: content.script.Vocabulary, bytes: [u8]) -> Reader from { words, bytes } {
+    Reader { native: content.script.native.Reader.of_code(bytes, .KeepMark), words, read_ok: true, unknown: [] }
 }
 
 pub fn read_string(text: [u8]) -> Vec<u8> { content.parser.read_string(text) }
@@ -24,13 +28,13 @@ pub fn display(token: content.script.native.Token) -> str {
 pub fn Reader.ends_block(mut reader: Reader) -> bool { reader.native.peek_ends_block() }
 pub fn Reader.read(mut reader: Reader) -> content.script.native.Token {
     reader.read_ok = reader.native.advance()
-    reader.native.current.clone()
+    reader.native.token(reader.native.current)
 }
 /// The next token, or the value of the variable it names.
 pub fn Reader.take(mut reader: Reader) -> content.script.native.Token {
     reader.read_ok = reader.native.advance()
     reader.native.settle_current()
-    reader.native.current.clone()
+    reader.native.token(reader.native.current)
 }
 /// The game passes over what it does not expect.
 pub fn Reader.unexpected(mut reader: Reader) { reader.native.skip_reported() }
@@ -49,7 +53,7 @@ pub fn Reader.word_of(mut reader: Reader, token: content.script.native.Token) ->
 }
 /// The word of the key that `next_key` has read.
 pub fn Reader.word(mut reader: Reader) -> str {
-    let key = reader.native.key.clone()
+    let key = reader.native.token(reader.native.key)
     reader.word_of(key)
 }
 /// The texts up to the end of the block.

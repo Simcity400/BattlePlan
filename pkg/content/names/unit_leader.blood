@@ -275,7 +275,7 @@ priv fn skill_slot(key: str) -> Option<u64> {
     }
 }
 
-priv fn reference_of(current: content.script.native.Token) -> Result<TraitReference, str> {
+priv fn reference_of(current: content.script.native.Word) -> Result<TraitReference, str> {
     let shown = content.script.native.lossy(content.parser.c_string(current.text))
     if current.kind != .Bare || !content.parser.looked_up(current.text, false) || current.starts_with_at() { return .Ok(.Null(shown)) }
     match (try std.text.from_utf8_slice(current.text)) { .Ok(name) => .Ok(.Name(name)), .Err(_) => .Err("advisor trait $shown is a name that is not UTF-8") }
@@ -395,7 +395,7 @@ priv fn Traits.register(mut traits: Traits, words: content.script.Vocabulary, by
     let _ = content.script.native.read<Pass>(words, bytes, .KeepMark, .File(Pass.Top), .None, { pass, field => match pass {
         .Top => if field.keyword_is("leader_traits") { .Object(Pass.Table) } else { .Skip }
         .Table => {
-            names.push(field.key.text.clone())
+            names.push(field.key.text.to_vec())
             .Skip
         }
     } })

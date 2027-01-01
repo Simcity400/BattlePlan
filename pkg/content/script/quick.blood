@@ -1,0 +1,360 @@
+/// Reads blocks of effects and conditions quickly, as long as they are written as nearly all are: each field a key, an operator and a value, and nothing in them that is read otherwise than it was written.
+///
+/// What a key means there is asked once, and not for each field. At the first field of any other kind nothing has happened yet, and the reader goes through the block in full: that way knows the slips, the variables and what
+/// stops a reading. So whoever asks gets the same from both. Most blocks are kept by nobody; of these it only says where they end.
+namespace content.script.native
+
+/// On what it hangs how a field is read.
+@derive(Copy, Eq)
+pub enum Hangs {
+    /// On the key, and on whether a block follows.
+    Key
+    /// On the value as well.
+    Value
+    /// On the fields before it.
+    Before
+}
+
+/// A piece of `Rulings.texts`.
+@derive(Copy)
+priv struct Text { from: u32, to: u32 }
+/// By whose rules the fields of a block are read.
+@derive(Copy)
+priv enum Rules {
+    Effects
+    /// Those of the effect with this number, or of a block inside it.
+    Keys(u32)
+    Helper(u32, content.script.effect_keys.key_readers.grammar.Helper)
+    Province(u32)
+    Triggers(content.script.trigger_grammar.Node)
+    /// Those at this address, for the effect whose name lies there in `Rulings.texts`.
+    Values(u64, Text)
+}
+/// The scope inside a block against that around it.
+@derive(Copy)
+priv enum Inside { Same, Scope(Option<u32>) }
+@derive(Copy)
+priv enum Ruling {
+    /// There is nothing behind the value.
+    One
+    Skip
+    /// `keeps`: whether the last entry counts as the value that was read last.
+    List { keeps: bool }
+    /// `once`: a second such block is read by what the first one holds.
+    Block { rules: u16, inside: Inside, once: bool }
+    Full
+}
+@derive(Copy)
+priv struct Ruled { hash: u32, rules: u16, opens: bool, key: Text, ruling: Ruling }
+/// What is known of keys, for one vocabulary and one set of names; a file's reader may go on with what another one has learned. `places`: where a key stands in `all`, one more than that, by its hash.
+pub struct Rulings { priv rules: Vec<Rules> = [], priv all: Vec<Ruled> = [], priv places: Vec<u32> = [], priv texts: Vec<u8> = [] }
+pub fn Rulings.nothing() -> Rulings { Rulings {} }
+@inline
+priv fn Rulings.text(rulings: Rulings, text: Text) -> [u8] from { rulings } { rulings.texts.view_of()[text.from.to_u64()..text.to.to_u64()] }
+priv fn Rulings.hold(mut rulings: Rulings, text: [u8]) -> Text {
+    let from = rulings.texts.len().to_u32()
+    rulings.texts.push_bytes(text)
+    Text { from, to: rulings.texts.len().to_u32() }
+}
+
+/// A block that is open. `key`, `operator`: of the field whose value it is.
+@derive(Copy)
+priv struct Frame { rules: u16, scope: Option<u32>, has_limit: bool, key: Mark, operator: content.parser.Operator }
+
+/// What a field asks for, before its rules have a number.
+priv enum Asked { One, Skip, List { keeps: bool }, Rules(Rules), Effects, Keys(u32), Values(u64), Full }
+
+priv fn asked_inside(rules: Option<Rules>) -> Asked { if rules is .Some(own) { .Rules(own) } else { .Full } }
+priv fn asked_by<S>(shape: Shape<S>, opens: bool, inner: (S) -> Option<Rules>) -> Asked {
+    match shape {
+        .One | .Current => if opens { .Full } else { .One }
+        .Skip | .SkipIfOpen | .Discard => if opens { .Skip } else { .One }
+        .RawSkip => if opens { .Skip } else { .Full }
+        .ListIfOpen => if opens { .List { keeps: true } } else { .One }
+        .List | .ValueList => if opens { .List { keeps: true } } else { .Full }
+        .RawList => if opens { .List { keeps: false } } else { .Full }
+        .Object(node) => if opens { asked_inside(inner(node)) } else { .Full }
+        .Body(node) => if opens { asked_inside(inner(node)) } else { .Full }
+        .ObjectOrSkip(node) => if opens { asked_inside(inner(node)) } else { .Full }
+        .ObjectIfOpen(node) => if opens { asked_inside(inner(node)) } else { .One }
+        .Trigger => if opens { .Rules(.Triggers(.Trigger)) } else { .Full }
+        .MtthModifier => if opens { .Rules(.Triggers(.Modifier)) } else { .Full }
+        .Effect => if opens { .Effects } else { .Full }
+        .EffectKeys(token) => if opens { .Keys(token) } else { .Full }
+        .EffectValueKeys(address) => if opens { .Values(address) } else { .Full }
+        _ => .Full
+    }
+}
+priv fn trigger_rules(node: content.script.trigger_grammar.Node) -> Option<Rules> {
+    match node {
+        .Conditional(_) => .Some(.Triggers(.Conditional(0)))
+        .Limit(_) => .Some(.Triggers(.Trigger))
+        .Trigger | .Modifier | .Class(_, _) | .Mtth | .ScalarFields | .BoundLocalization => .Some(.Triggers(node))
+        _ => .None
+    }
+}
+priv fn key_rules(token: u32, node: content.script.effect_keys.key_readers.Node) -> Option<Rules> {
+    match node {
+        .Keys => .Some(.Keys(token))
+        // A condition is read there as anywhere else.
+        .Limit => .Some(.Triggers(.Trigger))
+        .Helper(helper) => .Some(.Helper(token, helper))
+        .Province => .Some(.Province(token))
+        .Trigger(node) => trigger_rules(node)
+        _ => .None
+    }
+}
+priv fn Rulings.are_same(rulings: Rulings, a: Rules, b: Rules) -> bool {
+    match a {
+        .Effects => b is .Effects
+        .Keys(token) => b is .Keys(other) && token == other
+        .Helper(token, helper) => b is .Helper(other, another) && token == other && helper == another
+        .Province(token) => b is .Province(other) && token == other
+        .Triggers(node) => b is .Triggers(other) && node == other
+        .Values(address, class) => b is .Values(other, another) && address == other && rulings.text(class) == rulings.text(another)
+    }
+}
+priv fn Rulings.number(mut rulings: Rulings, rules: Rules) -> u16 {
+    for at in 0..rulings.rules.len() { if rulings.are_same(rulings.rules[at], rules) { return at.to_u16() } }
+    rulings.rules.push(rules)
+    (rulings.rules.len() - 1).to_u16()
+}
+
+/// A word, as far as it is one of those that nearly all are: letters, a brace or a sign. `hash`: of its text.
+@derive(Copy)
+priv struct Quick { mark: Mark, at: u64, line: u32, hash: u32 }
+/// None for what has to be looked at closely: quotes, comments, ends and signs that are rare.
+@inline
+@overflow(wrap)
+priv fn quick(bytes: [u8], from: u64, from_line: u32) -> Option<Quick> {
+    let (at, line, end) = (from, from_line, bytes.len())
+    while at < end {
+        let byte = bytes[at]
+        if byte == '\n' { line += 1 } else if !(byte == ' ' || byte == '\t' || byte == '\r') { break }
+        at += 1
+    }
+    if at == end { return .None }
+    let first = bytes[at]
+    let kind: content.parser.Kind = match first { '{' => .Open, '}' => .Close, '=' => .Equals, _ => .Bare }
+    if kind != .Bare { return .Some(Quick { mark: Mark { kind, quoted: false, line, from: at, to: at + 1, byte_end: at + 1 }, at: at + 1, line, hash: 0 }) }
+    if first == '?' { return .None }
+    let start = at
+    let hash: u32 = 0x811c_9dc5
+    while at < end && !ends_word(bytes[at]) {
+        hash = (hash ^ bytes[at].to_u32()) * 0x0100_0193
+        at += 1
+    }
+    if at == start || at == end || bytes[at] == 0xff { return .None }
+    .Some(Quick { mark: Mark { kind: .Bare, quoted: false, line, from: start, to: at, byte_end: at }, at, line, hash })
+}
+/// The next word, whatever it is.
+@inline
+priv fn Reader.glance(mut reader: Reader, source: [u8], at: u64, line: u32) -> Option<Quick> {
+    if quick(source, at, line) is .Some(own) { return .Some(own) }
+    let step = reader.look(at, line)?
+    .Some(Quick { mark: step.mark, at: step.at, line: step.line, hash: 0 })
+}
+@inline
+@overflow(wrap)
+priv fn mixed(hash: u32, rules: u16, opens: bool) -> u32 {
+    let own = (hash ^ rules.to_u32() << 1 ^ (if opens { 1u32 } else { 0 })) * 0x9e37_79b1
+    own ^ own >> 15
+}
+/// The ruling for a key, which is asked for where it isn't known.
+@inline
+priv fn Rulings.of(mut rulings: Rulings, reader: Reader, given: Given, frame: Frame, key: Mark, letters: u32, value: Mark, operator: content.parser.Operator) -> Ruling {
+    let opens = value.kind == .Open
+    let text = given.source[key.from..key.to]
+    let hash = mixed(letters, frame.rules, opens)
+    let room = rulings.places.len()
+    if room > 0 {
+        let at = hash.to_u64() & (room - 1)
+        while rulings.places[at] != 0 {
+            let own = rulings.all[rulings.places[at].to_u64() - 1]
+            if own.hash == hash && own.rules == frame.rules && own.opens == opens && rulings.text(own.key) == text { return own.ruling }
+            at = (at + 1) & (room - 1)
+        }
+    }
+    let (ruling, hangs) = rulings.ask(reader, given, frame, key, value, operator)
+    if hangs == .Key {
+        let held = rulings.hold(text)
+        rulings.keep(Ruled { hash, rules: frame.rules, opens, key: held, ruling })
+    }
+    ruling
+}
+priv fn Rulings.keep(mut rulings: Rulings, own: Ruled) {
+    rulings.all.push(own)
+    let room = rulings.places.len()
+    if rulings.all.len() * 2 > room {
+        room = std.num.max(room * 2, 256)
+        rulings.places = Vec.filled(room, 0u32)
+        for at in 0..rulings.all.len() { rulings.place(at) }
+    } else { rulings.place(rulings.all.len() - 1) }
+}
+priv fn Rulings.place(mut rulings: Rulings, own: u64) {
+    let last = rulings.places.len() - 1
+    let at = rulings.all[own].hash.to_u64() & last
+    while rulings.places[at] != 0 { at = (at + 1) & last }
+    rulings.places[at] = own.to_u32() + 1
+}
+/// No scope has this number.
+priv const AROUND: u32 = std.u32.MAX
+priv fn inside_of(scope: (Option<u32>) -> Option<u32>) -> Option<Inside> {
+    let (none, some) = (scope(.None), scope(.Some(AROUND)))
+    if none is .None && some == .Some(AROUND) { return .Some(.Same) }
+    if none == some { .Some(.Scope(none)) } else { .None }
+}
+priv fn Rulings.ask(mut rulings: Rulings, reader: Reader, given: Given, frame: Frame, key: Mark, value: Mark, operator: content.parser.Operator) -> (Ruling, Hangs) {
+    let opens = value.kind == .Open
+    let word = reader.word(value)
+    let field = Field { key: reader.word(key), value: word, fresh: true, operator, current: word, effect_scope: frame.scope }
+    let rules = rulings.rules[frame.rules.to_u64()]
+    let (asked, hangs): (Asked, Hangs) = match rules {
+        .Effects => (asked_by<()>(content.script.effect_keys.shape(given.words, given.names, field), opens, { _ => .None }), content.script.effect_keys.hangs_on(given.words, field))
+        .Keys(token) => keys_asked(given, token, .Keys, field, opens)
+        .Helper(token, helper) => keys_asked(given, token, .Helper(helper), field, opens)
+        .Province(token) => keys_asked(given, token, .Province, field, opens)
+        .Triggers(node) => {
+            let shaper = content.script.trigger_grammar.Shaper.new(given.words, given.names)
+            let hangs = shaper.hangs_on(node, field)
+            // A limit is read into the conditional that it stands in, of which there is none here.
+            let own = if node is .Conditional(_) && field.keyword_is("limit") { Asked.Rules(.Triggers(.Trigger)) } else { asked_by(shaper.shape(node, field), opens, { inner => trigger_rules(inner) }) }
+            (if opens || !(own is .Rules(_)) { own } else { .Full }, hangs)
+        }
+        .Values(address, class) => {
+            let name = rulings.text(class).to_vec()
+            let named = Word { kind: .Bare, text: name, line: 0, quoted: false }
+            match content.script.effect_keys.value_readers.Shaper.new(address, given.words, given.names, named) {
+                .Some(shaper) => {
+                    let hangs = shaper.hangs_on(field)
+                    (asked_by(shaper.shape(.Root, field), opens, { inner => if inner is .Keys(nested) { .Some(.Values(nested, class)) } else { .None } }), hangs)
+                }
+                .None => (.Full, .Key)
+            }
+        }
+    }
+    if hangs == .Before { return (.Full, .Value) }
+    let (own, inside): (Rules, Option<Inside>) = match asked {
+        .One => return (.One, hangs)
+        .Skip => return (.Skip, hangs)
+        .List { keeps } => return (.List { keeps }, hangs)
+        .Full => return (.Full, hangs)
+        .Rules(own) => (own, .Some(.Same))
+        .Effects => (.Effects, inside_of({ around => content.script.effect_keys.value_readers.body_scope(given.words, given.names, field.key, around) }))
+        .Keys(token) => (.Keys(token), inside_of({ around => content.script.effect_keys.value_readers.read_script_scope(given.words, token, around) }))
+        .Values(address) => (.Values(address, rulings.hold(field.key.text)), .Some(.Same))
+    }
+    let .Some(inside) = inside else { return (.Full, hangs) }
+    (.Block { rules: rulings.number(own), inside, once: field.keyword_is("limit") }, hangs)
+}
+priv fn keys_asked(given: Given, token: u32, node: content.script.effect_keys.key_readers.Node, field: Field, opens: bool) -> (Asked, Hangs) {
+    let shaper = content.script.effect_keys.key_readers.Shaper.new(given.words, given.names, token)
+    let hangs = shaper.hangs_on(node, field)
+    (asked_by(shaper.shape(node, field), opens, { inner => key_rules(token, inner) }), hangs)
+}
+
+/// The fields of the block that has just been opened, by the rules of effects; none of them where nobody keeps any. Nothing where the block has to be read in full, and then nothing of it has been taken.
+fn Reader.quick_effects(mut reader: Reader, given: Given) -> Option<Vec<content.parser.Item>> { if reader.may_be_quick() { reader.quick_block(given, .Effects) } else { .None } }
+fn Reader.quick_keys(mut reader: Reader, given: Given, token: u32) -> Option<Vec<content.parser.Item>> { if reader.may_be_quick() { reader.quick_block(given, .Keys(token)) } else { .None } }
+fn Reader.quick_triggers(mut reader: Reader, given: Given, top: content.script.trigger_grammar.Node) -> Option<Vec<content.parser.Item>> { if reader.may_be_quick() { reader.quick_block(given, .Triggers(top)) } else { .None } }
+@inline
+priv fn Reader.may_be_quick(reader: Reader) -> bool { !reader.pending && reader.unknown_blocks.is_empty() && !reader.has_code && reader.current.kind == .Open && !reader.is_unsettled() }
+
+priv fn Reader.quick_block(mut reader: Reader, given: Given, top: Rules) -> Option<Vec<content.parser.Item>> {
+    let rulings = std.mem.replace(mut reader.rulings, Rulings {})
+    let first = Frame { rules: rulings.number(top), scope: reader.effect_scope, has_limit: false, key: Mark.slot(), operator: .Equals }
+    let read = reader.quick_from(given, first, mut rulings)
+    reader.rulings = rulings
+    read
+}
+priv fn Reader.field_item(reader: Reader, key: Mark, operator: content.parser.Operator, move value: content.parser.Value, kind: content.parser.Kind) -> content.parser.Item {
+    content.parser.Item { key: .Some(reader.text(key).to_vec()), key_quoted: false, operator, value, kind }
+}
+priv fn Reader.quick_from(mut reader: Reader, given: Given, first: Frame, mut rulings: Rulings) -> Option<Vec<content.parser.Item>> {
+    let keeps_items = !reader.discard_items
+    // Those of the block that is open now, and of the blocks around it.
+    let (items, around): (Vec<content.parser.Item>, Vec<Vec<content.parser.Item>>) = ([], [])
+    let frames: Vec<Frame> = []
+    let frame = first
+    let (at, line) = (reader.at, reader.at_line)
+    let (last_key, last_value, last_operator) = (reader.key, reader.value, reader.operator)
+    let has_fields = false
+    loop {
+        let .Some(head) = reader.glance(given.source, at, line) else { return .None }
+        if head.mark.kind == .Close {
+            if (try frames.pop()) is .Ok(outer) {
+                if keeps_items {
+                    let inner = std.mem.replace(mut items, (try around.pop()).ok() ?? [])
+                    items.push(reader.field_item(frame.key, frame.operator, .Block(inner), .Open))
+                }
+                frame = outer
+                at = head.at
+                line = head.line
+                continue
+            }
+            reader.go_behind(Step { mark: head.mark, at: head.at, line: head.line })
+            reader.current = head.mark
+            if has_fields {
+                reader.key = last_key
+                reader.value = last_value
+                reader.operator = last_operator
+                reader.key_shown = true
+                reader.value_shown = true
+            }
+            return .Some(items)
+        }
+        if head.mark.kind != .Bare || given.source[head.mark.from] == '@' { return .None }
+        let .Some(sign) = reader.glance(given.source, head.at, head.line) else { return .None }
+        if !sign.mark.is_operator() { return .None }
+        let .Some(tail) = reader.glance(given.source, sign.at, sign.line) else { return .None }
+        let value = tail.mark
+        if value.kind is .Close | .End || reader.starts_with_at(value) { return .None }
+        has_fields = true
+        last_key = head.mark
+        last_value = value
+        last_operator = sign.mark.operator()
+        at = tail.at
+        line = tail.line
+        match rulings.of(reader, given, frame, head.mark, head.hash, value, last_operator) {
+            .One => if keeps_items { items.push(reader.field_item(head.mark, last_operator, .Scalar(reader.text(value).to_vec()), value.kind)) }
+            .Full => return .None
+            .Skip => {
+                if keeps_items { items.push(reader.field_item(head.mark, last_operator, .Block([]), .Open)) }
+                let depth: u64 = 1
+                while depth > 0 {
+                    let .Some(step) = reader.glance(given.source, at, line) else { return .None }
+                    match step.mark.kind {
+                        .Open => depth += 1
+                        .Close => depth -= 1
+                        .End => return .None
+                        _ => if reader.starts_with_at(step.mark) { return .None }
+                    }
+                    at = step.at
+                    line = step.line
+                }
+            }
+            .List { keeps } => {
+                let entries: Vec<content.parser.Item> = []
+                loop {
+                let .Some(step) = reader.glance(given.source, at, line) else { return .None }
+                if step.mark.kind is .Open | .End || reader.starts_with_at(step.mark) { return .None }
+                at = step.at
+                line = step.line
+                if step.mark.kind == .Close { break }
+                if keeps { last_value = step.mark }
+                if keeps_items { entries.push(unnamed(.Scalar(reader.text(step.mark).to_vec()), step.mark.kind)) }
+                }
+                if keeps_items { items.push(reader.field_item(head.mark, last_operator, .Block(entries), .Open)) }
+            }
+            .Block { rules, inside, once } => {
+                if once {
+                    if frame.has_limit { return .None }
+                    frame.has_limit = true
+                }
+                frames.push(frame)
+                if keeps_items { around.push(std.mem.replace(mut items, [])) }
+                frame = Frame { rules, scope: match inside { .Same => frame.scope, .Scope(own) => own }, has_limit: false, key: head.mark, operator: last_operator }
+            }
+        }
+    }
+}

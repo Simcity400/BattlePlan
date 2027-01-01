@@ -240,7 +240,7 @@ pub fn File.new() -> File { File { includes: [], stages: [Stage.new(), Stage.new
 priv fn in_stage(word: str) -> bool { word is "samplers" | "vertexstruct" | "constantbuffer" | "maincode" | "code" }
 pub fn parse(words: content.script.Vocabulary, bytes: [u8]) -> File fails { content.Refused } {
     let _ = words.keyword_table() catch { content.Refused { why } => fail content.Refused { why: "the shader file grammar is read through the game's keyword table: $why" } }
-    let reader = content.gui.reader.Reader.new(words, content.script.native.lex_effect(bytes, .KeepMark))
+    let reader = content.gui.reader.Reader.of_code(words, bytes)
     let file = File.new()
     while reader.native.next_key() {
         let word = reader.word()
@@ -281,15 +281,15 @@ priv fn read_shader(mut reader: content.gui.reader.Reader, mut stage: Stage) {
 }
 /// The name that stands between a key and its block.
 priv fn read_name(mut reader: content.gui.reader.Reader) -> Vec<u8> {
-    let name = reader.native.current.c_str().to_vec()
+    let name = content.parser.c_string(reader.native.text(reader.native.current)).to_vec()
     let _ = reader.take()
     name
 }
-priv fn read_code(reader: content.gui.reader.Reader) -> Vec<u8> { if reader.native.current.kind == .Code { reader.native.current.text.clone() } else { [] } }
+priv fn read_code(reader: content.gui.reader.Reader) -> Vec<u8> { if reader.native.current.kind == .Code { reader.native.text(reader.native.current).to_vec() } else { [] } }
 priv fn read_stage(mut reader: content.gui.reader.Reader, word: str, mut stage: Stage) {
     match word {
         "samplers" => while reader.native.next_key() {
-            let name = reader.native.key.c_str().to_vec()
+            let name = content.parser.c_string(reader.native.text(reader.native.key)).to_vec()
             stage.samplers.push(read_sampler(mut reader, name))
         }
         "vertexstruct" => stage.vertex_structs.push(read_vertex_struct(mut reader))
@@ -314,7 +314,7 @@ priv fn read_sampler(mut reader: content.gui.reader.Reader, move name: Vec<u8>) 
     let row = SamplerRow { name, kind: 0, index: 0, lod_bias: 0.0, min_lod: 0, max_lod: 1024, max_anisotropy: -1, mag: .Linear, min: .Linear, mip: .Linear, address_u: .Wrap, address_v: .Wrap }
     while reader.native.next_key() {
         let word = reader.word()
-        let text = reader.native.value.text.clone()
+        let text = reader.native.text(reader.native.value).to_vec()
         match word {
             "index" => row.index = content.parser.scan_u32(text).stored() ?? row.index
             "type" => row.kind = place(text, ["2d", "cube", "3d"]) ?? (if place(text, ["shadow"]) is .Some(_) { 0 } else { row.kind })
@@ -383,7 +383,7 @@ priv fn read_technique(mut reader: content.gui.reader.Reader, move name: Vec<u8>
     let out = Technique { name, vertex_shader: [], pixel_shader: [], blend_state: std.bytes.of_str("BlendState"), depth_stencil_state: std.bytes.of_str("DepthStencilState"), rasterizer_state: std.bytes.of_str("RasterizerState"), defines: [] }
     while reader.native.next_key() {
         let word = reader.word()
-        let text = content.gui.reader.read_string(reader.native.value.text)
+        let text = content.gui.reader.read_string(reader.native.text(reader.native.value))
         match word {
             "vertexshader" => out.vertex_shader = text
             "pixelshader" => out.pixel_shader = text
@@ -414,7 +414,7 @@ priv fn read_blend(mut reader: content.gui.reader.Reader) -> BlendState {
     let state = BlendState.new()
     while reader.native.next_key() {
         let word = reader.word()
-        let text = reader.native.value.text.clone()
+        let text = reader.native.text(reader.native.value).to_vec()
         match word {
             "blendenable" => state.enable = said(text, state.enable)
             "alphatest" | "alphatocoverage" => state.alpha_test = said(text, state.alpha_test)
@@ -434,7 +434,7 @@ priv fn read_depth_stencil(mut reader: content.gui.reader.Reader) -> DepthStenci
     let state = DepthStencilState.new()
     while reader.native.next_key() {
         let word = reader.word()
-        let text = reader.native.value.text.clone()
+        let text = reader.native.text(reader.native.value).to_vec()
         match word {
             "depthenable" => state.depth_enable = said(text, state.depth_enable)
             "depthwritemask" => state.depth_write_mask = place(text, ["depth_write_zero", "depth_write_all"]) ?? state.depth_write_mask
@@ -456,7 +456,7 @@ priv fn read_rasterizer(mut reader: content.gui.reader.Reader) -> RasterizerStat
     let state = RasterizerState.new()
     while reader.native.next_key() {
         let word = reader.word()
-        let text = reader.native.value.text.clone()
+        let text = reader.native.text(reader.native.value).to_vec()
         match word {
             "fillmode" => if place(text, ["fill_wireframe", "fill_solid"]) is .Some(own) { state.fill_mode = own + 1 }
             "cullmode" => state.cull_mode = place(text, ["cull_none", "cull_front", "cull_back"]) ?? place(text, ["none", "front", "back"]) ?? state.cull_mode
