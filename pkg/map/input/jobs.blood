@@ -443,8 +443,7 @@ fn MapJob.is_for_hand(job: MapJob) -> bool { !job.peeks && (job.opens || job.wha
 /// At which level it is done. What a hand has asked for goes before everything: it gets a processor as soon as the picture itself does, also on a computer that is full. So does the hour that a picture waits for. None: at the lane's own.
 priv fn MapJob.level(job: MapJob, files: MapFiles) -> Option<sys.process.Standing> {
     let own = files.level?
-    if job.is_for_hand() { return .Some(own) }
-    if job.what is .NextHour(next) { .Some(if next[0].is_awaited(files.source) { own } else { own.lowered() }) } else { .None }
+    if job.is_for_hand() || job.what is .NextHour(next) && next[0].is_awaited(files.source) { .Some(own) } else { .None }
 }
 /// Whether it reads a few rows or small tables. Then nobody builds the entire hour from nothing for it: that takes 400 to 700 million cycles, a click 4, the window of a state some 50, and the next hour out of this one 15.
 /// What nobody waits for (`Ahead`) doesn't either: building can't be broken off, and a click would stand behind it. At rest the hour is unpacked besides, table by table (`StateShelf.unpack`).
@@ -1012,7 +1011,9 @@ pub fn MapQueue.work(queue: MapQueue, which: MapLane, mut benches: Vec<MapBench>
     // What a job has made goes to the card from here, so that no picture waits for it.
     let hand = files.load.card.again()
     let_go_benches(mut benches, others)
-    queue.serve(which, { move job => do_job(move job, mut benches, given, files, others, mut hand, done) })
+    // An hour's lane keeps its level from job to job. At that of everybody else it would stand behind them each time that it wakes, for as long as one of them may hold a processor.
+    let level = if which == .Hours && files.level is .Some(own) { own.lowered() } else { sys.process.standing() }
+    level.lend({ => queue.serve(which, { move job => do_job(move job, mut benches, given, files, others, mut hand, done) }) })
     hand.close()
 }
 /// Benches of campaigns that have gone.
