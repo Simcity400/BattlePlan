@@ -34,6 +34,9 @@ permissions:
 env:
   PYTHONUTF8: '1'
   NEW_MOST_GB: '13'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: checkout.workers
+  GIT_CONFIG_VALUE_0: '0'
 
 jobs:
   here:
@@ -120,6 +123,13 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && github.sha == github.event.pull_request.head.sha && '0' || '2' }}
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/
+            /e2e/
+            /.github/
+            package.blood
+            workspace.blood
       - if: ${{ !fromJSON(inputs.leg).tests && inputs.exact != '' }}
         shell: bash
         env:
