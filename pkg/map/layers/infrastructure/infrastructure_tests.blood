@@ -101,13 +101,13 @@ test "the first kind of weather counts, and regions rise" {
 
 priv fn some_display() -> record.tables.domains.weather.WeatherDisplay { record.tables.domains.weather.WeatherDisplay { width: 2, height: 2, refresh_interval: 500000, refresh_identity: 9, edges: [1, 2, 3, 4, 5, 6] } }
 
-test "each province gets its snow and mud, and one that the map does not have is told" {
+test "each province gets its snow and mud, and one that the map does not have is left out" {
     let (provinces, known): (Vec<u32>, Vec<bool>) = (Vec.filled(4, 0u32), Vec.filled(4, false))
     let laid = lay_snow([0, 3, 1], [0, 255, 7], [0, 2, 0], mut provinces, mut known)
-    assert laid == LaidSnow { snowed: 2, muddy: 1, beyond: .None }
+    assert laid == LaidSnow { snowed: 2, muddy: 1 }
     assert provinces == [0u32, 7, 0, 255 | 2 << 8] && known == [true, true, false, true]
-    let beyond = lay_snow([9, 4, 2], [1, 1, 1], [0, 0, 0], mut provinces, mut known)
-    assert beyond.beyond == .Some(4)
+    // The map has neither a fourth province nor a ninth. The second has its snow all the same.
+    assert lay_snow([9, 4, 2], [1, 1, 1], [0, 0, 0], mut provinces, mut known) == LaidSnow { snowed: 1, muddy: 0 } && provinces[2] == 1 && known[2]
 }
 
 test "the edge of a map of another size is refused" {
