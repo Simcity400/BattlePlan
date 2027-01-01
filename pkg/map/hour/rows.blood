@@ -166,6 +166,18 @@ fn RowsNews.add(mut news: RowsNews, rows: RowsOfTable, run: u32, move blocks: Ve
         }
         .Ok(keys) => {
             news.read += keys.len()
+            if rows.runs.is_empty() && rows.keys.is_empty() && news.keys.is_empty() {
+                // Nobody had a row before, so each has the number of its place. Who reads one hour of a session that no memory has does this for all tables, with some hundred thousand keys.
+                let order = row_order(keys, 0, [])
+                if are_different(keys, order) {
+                    begun.numbers = up_to(keys.len())
+                    begun.order = order
+                    news.keys = move keys
+                    news.runs.push(.Read(move begun))
+                    return
+                }
+            }
+            if added.len() == 0 { for at in 0..news.keys.len() { added.insert(news.keys[at], (rows.keys.len() + at).to_u32()) } }
             begun.numbers.reserve(keys.len())
             // A run that has grown begins with the rows that it had.
             if had is .Some(at) { begun.numbers.append_copy(rows.runs[at].numbers) }
@@ -185,6 +197,15 @@ fn RowsNews.add(mut news: RowsNews, rows: RowsOfTable, run: u32, move blocks: Ve
         }
     }
     news.runs.push(.Read(move begun))
+}
+
+/// Whether no key stands there twice. `order`: of `row_order`.
+priv fn are_different(keys: [record.file.Key], order: [u32]) -> bool {
+    for at in 1..keys.len() {
+        let (one, other) = if order.is_empty() { (at - 1, at) } else { (order[at - 1].to_u64(), order[at].to_u64()) }
+        if keys[one] == keys[other] { return false }
+    }
+    true
 }
 
 /// How many of the first keys are those of `numbers`.
