@@ -215,6 +215,35 @@ pub enum Figure {
     /// The column has nothing for this row, not even a reason.
     Nothing
 }
+impl record.rows.Value for Figure {
+    fn zero() -> Figure { .Nothing }
+    fn put(x: Figure, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .Nothing => out.push_byte(0)
+            .Known(own) => { out.push_byte(1); record.rows.Value.put(own, mut out)? }
+            .Large(own) => { out.push_byte(2); record.rows.Value.put(own, mut out)? }
+            .None { remark, why, label } => {
+                out.push_byte(3)
+                out.push_byte(std.arena.Ordinal.index(remark).to_u8())
+                record.rows.Value.put(why, mut out)?
+                record.rows.Value.put(label, mut out)?
+            }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> Figure fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .Nothing
+            1 => .Known(record.rows.Value.take(bytes, mut at)?)
+            2 => .Large(record.rows.Value.take(bytes, mut at)?)
+            3 => {
+                let remark: Remark = match record.codec.take_byte(bytes, mut at)? { 0 => .NotRecorded, 1 => .NotApplicable, 2 => .Pending, _ => fail record.Invalid { why: "a remark that is none" } }
+                let why: str = record.rows.Value.take(bytes, mut at)?
+                .None { remark, why, label: record.rows.Value.take(bytes, mut at)? }
+            }
+            _ => fail record.Invalid { why: "a figure that is none" }
+        }
+    }
+}
 /// Stands in `Figures.said` for `Figure.Nothing`.
 pub const NOTHING: u16 = 65_535
 pub const TOO_LARGE: str = "The figure is too large to show"

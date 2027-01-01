@@ -72,11 +72,15 @@ impl facts.sweep.Lasting for DivisionsSeen {
         let snap_hours: Vec<i32> = [own.hour for own in found.kills_snapshots]
         let first_ok = if found.first_kills_hour is .Some(hour) { hour >= first && hour <= through && found.first_kills.all({ own => own.hour == hour }) } else { found.first_kills.is_empty() }
         in_leader_order(left, first, through) && in_leader_order(caused, first, through) && in_leader_order(fills, first, through) && facts.sweep.in_hours(snap_hours, first, through) && first_ok
-            && found.last.all({ own => own.hour > first && own.country > 0 && [own.country, own.flag, own.name, own.naming, own.unread, own.tag, own.literal, own.key, own.template_unread, own.unit_name, own.awards].all({ number => is_kept(number, texts) }) })
-            && found.last.all({ own => [own.medals_unread, own.experience_unread, own.casualties_unread, own.kills_unread, own.entries_unread].all({ number => is_kept(number, texts) }) })
+            && found.last.all({ own => own.hour > first && own.names_texts(texts) })
             && found.causes.all({ own => own.word.to_u64() < EVENT_WORDS.len() })
     }
     fn memory(found: DivisionsSeen) -> u64 { facts.sweep.list_bytes(found.last) + facts.sweep.list_bytes(found.causes) + facts.sweep.list_bytes(found.kill_fills) + facts.sweep.list_bytes(found.first_kills) + facts.sweep.list_bytes(found.kills_snapshots) + facts.sweep.texts_bytes(found.texts) }
+}
+/// Whether every text that it names is among so many.
+priv fn SeenDivision.names_texts(own: SeenDivision, texts: u64) -> bool {
+    own.country > 0 && [own.country, own.flag, own.name, own.naming, own.unread, own.tag, own.literal, own.key, own.template_unread, own.unit_name, own.awards].all({ number => is_kept(number, texts) })
+        && [own.medals_unread, own.experience_unread, own.casualties_unread, own.kills_unread, own.entries_unread].all({ number => is_kept(number, texts) })
 }
 /// The latest kill fill for `division` recorded in `[since, hour]`.
 priv fn DivisionsSeen.kill_fill_of(found: DivisionsSeen, division: u64, since: i32, hour: i32) -> Option<SeenKillFill> {
@@ -475,14 +479,29 @@ priv fn DivisionSweep.seen_now(mut sweep: DivisionSweep, tables: facts.kit.Table
 /// A division that was gone when the line left a run, or with `stood` one that was on the map then and is gone if the next run does not
 /// have it. What is known of it stands at `place` in the finding of `run`, or with none in `DivisionEntry.left`. `cause`: how it went, for
 /// `put_gone`. `killed`: over all runs up to then.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 priv struct GoneDivision { division: u64, run: Option<u32>, place: u32, cause: u32, killed: GoneKills, kills_why: u32, stood: bool }
 @derive(Copy, Eq)
 priv enum GoneKills { Known(i64), Unknown }
+impl record.rows.Value for GoneKills {
+    fn zero() -> GoneKills { .Unknown }
+    fn put(x: GoneKills, mut out: std.bytes.Bytes) fails { record.Invalid } { record.rows.Value.put(if x is .Known(men) { Option.Some(men) } else { Option<i64>.None }, mut out)? }
+    fn take(bytes: [u8], mut at: u64) -> GoneKills fails { record.Invalid } {
+        let men: Option<i64> = record.rows.Value.take(bytes, mut at)?
+        if men is .Some(own) { .Known(own) } else { .Unknown }
+    }
+}
 /// `gone` by division. `left`: what the tables said of divisions when the line left a run, for those of which no finding tells. `causes`: what
 /// was said of divisions that still stand on the map.
+@derive(record.rows.Value)
 pub struct DivisionEntry { gone: Vec<GoneDivision>, left: DivisionsSeen, causes: Map<u64, u8>, kills: facts.kit.Banked<u64> }
 pub fn DivisionEntry.first() -> DivisionEntry { DivisionEntry { gone: [], left: DivisionsSeen { last: [], causes: [], kill_fills: [], first_kills_hour: .None, first_kills: [], kills_snapshots: [], texts: [] }, causes: Map.new(), kills: facts.kit.Banked.nothing(2) } }
+/// Whether everything that it names is there.
+pub fn DivisionEntry.is_sound(entry: DivisionEntry) -> bool {
+    let texts = entry.left.texts.len()
+    entry.left.last.all({ own => own.names_texts(texts) }) && entry.kills.is_sound(2) && facts.kit.each_once(entry.gone.len(), { a, b => entry.gone[a].division < entry.gone[b].division })
+        && entry.gone.all({ gone => gone.cause <= 256 && is_kept(gone.kills_why, texts) && (gone.run is .Some(_) || gone.place.to_u64() < entry.left.last.len()) })
+}
 priv fn DivisionEntry.gone_of(entry: DivisionEntry, division: u64) -> Option<u64> {
     let at = entry.gone.view_of().partition_point({ own => own.division < division })
     if at < entry.gone.len() && entry.gone[at].division == division { .Some(at) } else { .None }

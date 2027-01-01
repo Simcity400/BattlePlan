@@ -1,0 +1,26 @@
+namespace past
+
+/// Tells the runs that ended what they take over from those before them (`facts.all.brought`), a dataset after the other, all in one revision. It needs none of the game's files: it is what an opening works out, out of the same
+/// hands. A run that was told goes on from the state of the one before it, so behind an evening of play only that evening's is worked out.
+fn tell_brought(mut own: campaign.open.Campaign, stops: Stops, mut writing: Writing, mut unpacker: record.file.Unpacker) needs { Telling } fails { NotTold } {
+    let tables: Vec<record.write.FoundTable> = []
+    for dataset in own.untold_states() {
+        if stops.are_asked() { break }
+        own.want([dataset], [])
+        let missing = own.missing()
+        loop {
+            let made = provide { campaign.making.NothingRead } { try campaign.open.make(own.recording, mut missing, stops.hours) }
+            match move made {
+                .Ok(.Some(piece)) => { let _ = own.take(move piece) }
+                .Ok(.None) => break
+                // Somebody asked to stop, or the drive is silent: the next pass goes on with what is lacking.
+                .Err(_) => break
+            }
+        }
+        if own.is_made(dataset) { tables.append_move(own.states_of(dataset)) }
+    }
+    if tables.is_empty() { return }
+    let count = tables.len()
+    let lost = writing.put([], move tables, .None, mut unpacker)?
+    writing.logs += count - std.num.min(lost, count)
+}

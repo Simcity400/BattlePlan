@@ -48,13 +48,14 @@ const RANK: u64 = 6
 const UNIT_COST: u64 = 7
 const DECIMALS: [u8; 8] = [0, 0, 0, 0, 5, 0, 0, 5]
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct Made { units: game.number.Wide, exact: bool }
 priv fn Made.and(made: Made, more: Made) -> Made {
     Made { units: made.units.wrapping_add(more.units), exact: made.exact && more.exact }
 }
 
 /// What the runs before this one made, by line.
+@derive(record.rows.Value)
 pub struct LineTotals { made: Map<u64, Made> }
 pub fn LineTotals.nothing() -> LineTotals { LineTotals { made: Map.new() } }
 

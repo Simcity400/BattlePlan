@@ -44,6 +44,18 @@ pub struct ConvoyHistory {
     whose: Vec<(i32, u32)>
 }
 pub fn ConvoyHistory.new() -> ConvoyHistory { ConvoyHistory { rows: [], totals: Map.new(), buckets: Map.new(), changes: [], whose: [] } }
+/// Its rows alone: all else is counted from them.
+impl record.rows.Value for ConvoyHistory {
+    fn zero() -> ConvoyHistory { ConvoyHistory.new() }
+    fn put(x: ConvoyHistory, mut out: std.bytes.Bytes) fails { record.Invalid } { record.rows.Value.put(x.rows, mut out)? }
+    fn take(bytes: [u8], mut at: u64) -> ConvoyHistory fails { record.Invalid } {
+        let rows: Vec<ConvoyReading> = record.rows.Value.take(bytes, mut at)?
+        if !facts.kit.each_once(rows.len(), { a, b => rows[a].hour <= rows[b].hour }) { fail record.Invalid { why: "convoys that stand in no order" } }
+        let history = ConvoyHistory.new()
+        for row in rows { history.note(row) }
+        history
+    }
+}
 pub fn ConvoyHistory.read(mut history: ConvoyHistory, found: Option<view NavalCounts>) {
     if found is .Some(counts) { for row in counts.convoys { history.note(row) } }
 }

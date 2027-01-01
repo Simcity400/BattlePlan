@@ -10,6 +10,9 @@ pub const Wide.ZERO: Wide = Wide { bits: uint.U128.ZERO }
 @inline
 pub fn Wide.from_i64(x: i64) -> Wide { Wide { bits: uint.U128.from_halves((x >> 63).to_u64(), x.to_u64()) } }
 pub fn Wide.from_u64(x: u64) -> Wide { Wide { bits: uint.U128.from_u64(x) } }
+/// Its two halves, the high one with the sign.
+pub fn Wide.halves(x: Wide) -> (i64, u64) { (x.bits.high_u64().to_i64(), x.bits.low_u64()) }
+pub fn Wide.of_halves(high: i64, low: u64) -> Wide { Wide { bits: uint.U128.from_halves(high.to_u64(), low) } }
 /// The low half, as `as i64` takes it.
 @inline
 pub fn Wide.to_i64_wrapping(x: Wide) -> i64 { x.bits.low_u64().to_i64() }

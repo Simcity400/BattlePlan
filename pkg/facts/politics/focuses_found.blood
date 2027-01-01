@@ -354,14 +354,16 @@ priv fn once_in_both<T: std.Eq>(before: [T], now: [T], at: u64) -> Dating {
 }
 
 /// The list of a country as the runs before left it. `follows`: it was whole in the hour that was handed over, and no hour was missed since.
+@derive(record.rows.Value)
 struct ListBefore { country: u32, follows: bool, done: Vec<(Vec<u8>, Option<i32>)> }
 /// The focus that was in progress then, and since when it gains what it gains.
 struct PaceBefore { country: u32, focus: Vec<u8>, progress: i64, gain: Option<i64>, since: i32 }
 /// How a country starts in the run. `steady`: a day without a step makes the gain 0.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct PaceStart { country: u32, gain: Option<i64>, since: i32, steady: bool }
 /// The hours in which the focuses of the runs before were completed, and the pace of those in progress. `dates`: for each of `FocusFound.first`
 /// of its run. `lists`: those that the first readable hour of the run found no other for. They count until it does.
+@derive(record.rows.Value)
 pub struct FocusEntry { dates: Vec<Option<i32>>, starts: Vec<PaceStart>, lists: Vec<ListBefore> }
 /// A line that begins with a run: what is completed in the first list is dated by it. `next`: what was found in that run.
 pub fn FocusEntry.first(from: i32, next: Option<view FocusFound>) -> FocusEntry { if next is .Some(found) { focus_entry_of(from, true, [], [], found) } else { FocusEntry { dates: [], starts: [], lists: [] } } }

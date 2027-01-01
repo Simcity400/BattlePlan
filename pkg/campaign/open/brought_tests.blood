@@ -1,0 +1,194 @@
+/// What the recording holds of what its runs take over (`facts.all.brought`) against what an opening works out, on a campaign in which a save is loaded twice and the first of these goes on over another load.
+namespace campaign.open
+
+priv const TYPES: facts.all.Dataset = .ProducedTypes { refits: true }
+/// By run: the run before it with the hour of the save, and its first and last hour. Each makes as many in an hour as its number says, and one more.
+priv const LOADED_TWICE: [(Option<(u32, i32)>, i32, i32); 4] = [(.None, 1_100, 1_133), (.Some((0, 1_130)), 1_130, 1_160), (.Some((0, 1_130)), 1_130, 1_170), (.Some((1, 1_150)), 1_150, 1_180)]
+/// `is_over`: the last run ended too. `more`: what the second run made beside that.
+priv fn write_two_loads(path: str, is_over: bool, more: i64 = 0) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = record.write.Writer.create(move file, record.write.LIVE_RULES)?
+    defer writer.close()
+    let all = std.u32.MAX.to_u64()
+    for number in 0..LOADED_TWICE.len() {
+        let (before, first, through) = LOADED_TWICE[number]
+        let start = record.file.RunStart { first, ..record.file.RunStart.nowhere() }
+        if before is .Some(own) {
+            start.join = .Some(record.file.Parent { run: own.0, hour: own.1, evidence: 0 })
+            start.carried = true
+            start.loaded = .Some(own.1)
+        }
+        let at = writer.begin_run(number.to_u32(), start)?
+        let clock = declared(mut writer, at, facts.kit.CLOCK, [COUNTER])?
+        let holders = declared(mut writer, at, facts.kit.TAG_HOLDERS, [facts.kit.HOLDING_READS[0]])?
+        let values = declared(mut writer, at, facts.kit.PRODUCED_VALUES, facts.kit.PRODUCED_VALUES.every_field())?
+        let focus = declared(mut writer, at, facts.kit.FOCUS, [facts.kit.FOCUS.field("completed_count")])?
+        let completed = declared(mut writer, at, facts.kit.COMPLETED_FOCUSES, [facts.kit.COMPLETED_FOCUSES.field("token")])?
+        for hour in first..=through {
+            put(mut writer, at, clock, 0, [(COUNTER, hour.to_i64())])?
+            // Each country completes one focus, in another hour.
+            for (slot, country, tag, since) in [(5u32, 11u32, "GER", 1_102i32), (6, 12, "ITA", 1_120)] {
+                let row = writer.runs[at].states[holders].born(facts.kit.holder(1, slot, country))?
+                writer.runs[at].states[holders].set(row, facts.kit.HOLDING_READS[0].column, .Bytes(std.bytes.of_str(tag)))?
+                put(mut writer, at, focus, country.to_u64(), [(facts.kit.FOCUS.field("completed_count"), if hour >= since { 1 } else { 0 })])?
+                if hour < since { continue }
+                let done = writer.runs[at].states[completed].born(record.file.Key { high: 0, low: country.to_u64() << 32 })?
+                writer.runs[at].states[completed].set(done, facts.kit.COMPLETED_FOCUSES.field("token").column, .Bytes(std.bytes.of_str("${tag}_army")))?
+            }
+            put(mut writer, at, values, all << 32, [(facts.kit.PRODUCED_VALUES.field("since"), first.to_i64()), (facts.kit.PRODUCED_VALUES.field("as_of"), hour.to_i64())])?
+            put(mut writer, at, values, (11u64 << 32) | 7, [(facts.kit.PRODUCED_VALUES.field("units"), (hour - first).to_i64() * (number.to_i64() + 1) + (if number == 1 { more } else { 0 }))])?
+            writer.end_hour(at, hour)?
+        }
+        if number + 1 < LOADED_TWICE.len() || is_over { writer.finish_run(number.to_u32(), [])? }
+    }
+    writer.commit()?
+}
+priv fn put_in(path: str, tables: Vec<record.write.FoundTable>) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail record.write.NotWritten.Held(why) }
+    defer container.close()
+    let file = std.sys.Fs.open(path, .ReadWrite) catch { error => fail record.write.NotWritten.File(error) }
+    let writer = record.write.Writer.resume(move file, container, record.write.LIVE_RULES)?
+    defer writer.close()
+    // What is told may only take a part of the file, so it needs some bytes that are nothing of the kind.
+    let (noise, last) = (std.bytes.Bytes.new(), 1u64)
+    for _ in 0..16_384 {
+        last ^= last << 13
+        last ^= last >> 7
+        last ^= last << 17
+        noise.push_u64_le(last)
+    }
+    // What another one has taken the place of counts as the recording's own.
+    for bytes in [noise.view_of(), noise.view_of()[..8]] {
+        writer.put_named("noise", bytes)?
+        writer.commit()?
+    }
+    assert writer.add_found(tables)?.is_empty()
+    writer.commit()?
+}
+/// What every line shows in some hours of each of its runs, how many states of loads it took out of the recording, and whether some were lacking. `told`: these as they were worked out.
+priv fn shown_by(path: str, mut told: Vec<record.write.FoundTable>) -> (Vec<str>, u64, bool) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.NotOpened, NotOpened, NoAnswer } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let own = waved_from(path, mut unpacker)?
+    defer own.close()
+    let is_lacking = own.untold_states().contains(TYPES)
+    own.prepare([TYPES])?
+    let (rows, states): (Vec<str>, u64) = ([], 0)
+    let ground = Ground { on: own.recording, kept: own.kept, lines: own.lines, found: own.found }
+    for line in 0..own.lines.len() {
+        for stretch in 0..own.lines[line].stretches.len() {
+            let here = own.lines[line].stretches[stretch]
+            if stretch > 0 && ground.told_state(TYPES, own.lines[line], stretch) is .Some(_) { states += 1 }
+            for hour in [here.first, here.first + 5, here.last] {
+                let said = facts.all.Answers.nothing()
+                own.answers(line, hour, facts.all.Questions.of([TYPES]), mut said)?
+                let answer: view facts.kit.Answer = said.of[0].answer
+                rows.push("$line $hour ${if answer.keys.is_empty() { "nothing" } else { "${answer.figures[0].units[0]} ${answer.figures[0].said[0]}" }}")
+            }
+        }
+    }
+    told.append_move(own.states_of(TYPES))
+    (rows, states, is_lacking)
+}
+/// The same table with other bytes.
+priv fn with_bytes(table: record.write.FoundTable, bytes: [u8]) -> record.write.FoundTable fails { record.Invalid } {
+    let Option.Some(own) = TYPES.brought_table(table.run, bytes) else { fail record.Invalid { why: "no table" } }
+    own
+}
+
+test "what runs take over is the same told and worked out, for a save that was loaded twice too, and a state that is damaged, of another way or of another version is worked out" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        write_two_loads("plain", true)?
+        let made: Vec<record.write.FoundTable> = []
+        let (plain, none, lacks) = shown_by("plain", mut made)?
+        let runs: Vec<u32> = [table.run for table in made]
+        assert none == 0 && lacks && runs.len() == 3 && [1u32, 2, 3].all({ run => runs.contains(run) })
+        // 30 hours by one, 20 by two, 30 by four; and beside it 30 by one and 40 by three.
+        assert plain.any({ row => row.contains(" 1180 18700000 0") }) && plain.any({ row => row.contains(" 1170 14900000 0") })
+        write_two_loads("told", true)?
+        put_in("told", made)?
+        let again: Vec<record.write.FoundTable> = []
+        let (told, states, still_lacks) = shown_by("told", mut again)?
+        assert told == plain && states >= 3 && !still_lacks && again.is_empty()
+
+        let third = made.find_index({ table => table.run == 3 }) ?? 9
+        let bytes: Vec<u8> = made[third].columns[0].bytes(0).to_vec()
+        // One whose sum is another is believed: this is what the proof over whole recordings looks for.
+        write_two_loads("more", true, 1)?
+        let others: Vec<record.write.FoundTable> = []
+        let (higher, _, _) = shown_by("more", mut others)?
+        let off: Vec<u8> = others[others.find_index({ table => table.run == 3 }) ?? 9].columns[0].bytes(0).to_vec()
+        write_two_loads("off", true)?
+        put_in("off", [with_bytes(made[third], off)?])?
+        let (wrong, one, _) = shown_by("off", mut again)?
+        assert one >= 1 && wrong != plain && higher.any({ row => row.contains(" 1180 18800000 0") && wrong.contains(row) })
+        // One that is cut off, has something behind it, is of another run or is nothing is worked out.
+        let other = made.find_index({ table => table.run == 2 }) ?? 9
+        let longer = bytes.clone()
+        longer.push(0)
+        for (name, hurt) in [("cut", bytes.slice(0, bytes.len() - 1)), ("longer", longer), ("swapped", made[other].columns[0].bytes(0).to_vec()), ("empty", [])] {
+            write_two_loads(name, true)?
+            put_in(name, [with_bytes(made[third], hurt)?])?
+            let (shown, taken, _) = shown_by(name, mut again)?
+            assert shown == plain && taken == 0
+        }
+        write_two_loads("older", true)?
+        put_in("older", [record.write.FoundTable { version: 1, ..with_bytes(made[third], off)? }])?
+        again.clear()
+        let (older, left, is_lacking) = shown_by("older", mut again)?
+        assert older == plain && left == 0 && is_lacking && again.len() == 3
+        // Nobody tells it of a run that is still recorded.
+        write_two_loads("running", false)?
+        again.clear()
+        let (running, _, _) = shown_by("running", mut again)?
+        assert running == plain && again.len() == 2 && again.all({ table => table.run != 3 })
+    }
+}
+
+/// What the focuses of one country say in some hours of every line, made ready for that country alone.
+priv fn focuses_of_one(path: str, slot: u32) -> (Vec<facts.kit.Answer>, bool) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.NotOpened, NotOpened, NoAnswer, NotMade } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let own = waved_from(path, mut unpacker)?
+    defer own.close()
+    let (told, in_part): (Vec<facts.kit.Answer>, bool) = ([], true)
+    for line in 0..own.lines.len() {
+        let asked = facts.all.Questions { rows: [facts.all.Question { dataset: .Politics(.Focus), which: facts.kit.Which.countries([slot]) }] }
+        let parts = own.parts_of(line, asked)
+        let _ = own.want_parts(parts)
+        let missing = own.missing()
+        loop {
+            let .Some(made) = make(own.recording, mut missing, record.write.Stop.new())? else { break }
+            let _ = own.take(move made)
+        }
+        in_part = in_part && parts.len() == 1 && own.is_told_in_part(parts[0])
+        for stretch in own.lines[line].stretches {
+            let said = facts.all.Answers.nothing()
+            own.answers(line, stretch.last, asked, mut said)?
+            told.push(said.of[0].answer.clone())
+        }
+    }
+    (told, in_part)
+}
+test "a country whose focuses are made ready alone keeps its own dates over a load, though the recording holds those of all" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, facts.kit.Plain(.Ok(12)) } {
+        write_two_loads("plain", true)?
+        write_two_loads("held", true)?
+        let tables: Vec<record.write.FoundTable> = []
+        {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let own = waved_from("plain", mut unpacker)?
+            defer own.close()
+            own.prepare([.Politics(.Focus)])?
+            tables.append_move(own.states_of(.Politics(.Focus)))
+        }
+        assert tables.len() == 3
+        put_in("held", tables)?
+        for slot in [5u32, 6] {
+            let ((right, is_part), (shown, is_part_too)) = (focuses_of_one("plain", slot)?, focuses_of_one("held", slot)?)
+            assert is_part && is_part_too && right.len() == shown.len() && right.len() >= 5
+            for at in 0..right.len() { assert !right[at].keys.is_empty() && shown[at].shows_the_same(right[at]) }
+        }
+    }
+}

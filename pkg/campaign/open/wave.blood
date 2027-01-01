@@ -265,14 +265,17 @@ fn HeldDue.tell(due: HeldDue, on: record.file.Recording, hours: record.hour.Hour
 fn join_runs(on: record.file.Recording, lines: Vec<record.hour.Line>, shown: u64, datasets: [facts.all.Dataset], logs: [facts.all.Dataset], tenures: bool, loads: Vec<LoadTold>, hours: record.hour.HoursShelf, beside: [facts.all.Dataset], stop: record.write.Stop, mut found: Vec<facts.all.Found>, before: YearsBefore, known_years: [BeforeSave], known_holders: Option<Vec<facts.all.HeldBefore>>, which: facts.kit.Which = .All) -> Joined needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
     if stop.is_asked() { fail Unmade.Stopped }
     let (kept, since, known) = (record.hour.Kept.nothing(), on.container.asked(), loads.clone())
-    let shared = if beside.is_empty() { datasets } else { beside }
+    // Whoever has been told what his runs take over looks at no load.
+    let has_earlier = !before.files.is_empty() || before.is_unclear
+    let open: Vec<facts.all.Dataset> = [dataset for dataset in datasets if has_earlier && dataset.goes_over_save() || !are_states_told(on, lines, told_under(dataset), which)]
+    let shared: [facts.all.Dataset] = if beside.is_empty() { open } else { beside }
     let has_joins = lines.any({ line => line.stretches.len() >= 2 })
     let has_loads = has_joins && lines.any({ line => line.joins.any({ join => !join.rereads }) })
-    let needs_joins = has_joins && datasets.any({ dataset => dataset.carry() != .Nothing && dataset.hands_on_tables() })
-    let needs_loads = has_loads && datasets.any({ dataset => dataset.carry().takes_load_hour() && checks_of(dataset.descriptor().name) is .Some(_) })
+    let needs_joins = has_joins && open.any({ dataset => dataset.carry() != .Nothing && dataset.hands_on_tables() })
+    let needs_loads = has_loads && open.any({ dataset => dataset.carry().takes_load_hour() && checks_of(dataset.descriptor().name) is .Some(_) })
     let together = if needs_joins || needs_loads { wishes_at_joins(shared, has_loads) } else { [] }
     let load_together = if needs_loads { wishes_at_loads(shared) } else { [] }
-    let news = Ground { on, kept, lines, found, loads: loads.clone(), hours: .Some(hours), together: together.clone(), load_together, which: which.clone() }.look_at_loads(datasets, stop)?
+    let news = Ground { on, kept, lines, found, loads: loads.clone(), hours: .Some(hours), together: together.clone(), load_together, which: which.clone() }.look_at_loads(open, stop)?
     known.append_copy(news)
     join_logs(on, kept, lines, logs, known, stop, mut found)?
     let entries = Entries.nothing()

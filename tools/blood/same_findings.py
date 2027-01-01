@@ -3,6 +3,7 @@ of a new campaign then sweeps the whole campaign for it, and nothing says so.
 
     python tools/blood/same_findings.py APP RECORDER
     python tools/blood/same_findings.py --steps EARLIER NOW
+    python tools/blood/same_findings.py --states EARLIER NOW
     python tools/blood/same_findings.py --against BASE
 
 APP, RECORDER, EARLIER, NOW, BASE: a branch or commit of this repository, or `.` for the files of this worktree. Reads source text alone, in about a second.
@@ -19,10 +20,14 @@ same version, by its file and name: raise the version, and every recording gets 
 rests on is found by the names in its source, from the drawings that say `is_plain` and from the lines that stand in columns on; a finding
 has a version of its own and is no part of it. Records and spaces make no difference, and neither do columns that a recorded table got at its end.
 
+--states: what runs take over at loads lies in recordings as well (`facts.all.brought`), under one version for all of it, BROUGHT_VERSION. Refused is a declaration by which such a state is made, handed on, written or read and that
+changed since under the same version. How a run follows another (JOINS) belongs to it, how tables are read out of a file does not.
+
 The hours before a save can be drawn from an earlier recording now; what a file stores is drawn from its own as before. All 134 logs of uk8 (65,766,394 bytes) matched byte for byte.
 VERIFIED identifies the complete declaration lists in that order. An edit to either list goes through the usual check.
---against BASE: validate all finding versions in `.` and run `--steps` against the merge-base with BASE when BASE has `steps.blood`. A shallow clone holds no merge-base; there it is BASE itself.
+--against BASE: validate all finding versions in `.` and run `--steps` and `--states` against the merge-base with BASE when BASE has `steps.blood`. A shallow clone holds no merge-base; there it is BASE itself.
 """
+import functools
 import hashlib
 import re
 import subprocess
@@ -36,6 +41,9 @@ import graph
 PREFIX = "" if (ROOT / "workspace.blood").is_file() else "blood/"
 FACTS = f"{PREFIX}pkg/facts"
 STEPS = f"{FACTS}/all/steps.blood"
+BROUGHT = f"{FACTS}/all/brought.blood"
+JOINS = f"{PREFIX}pkg/campaign/open/joins.blood"
+JOIN_RULES = ("way_into_run", "own_from", "passage", "taken_over", "can_hand_over", "seam_of", "hour_before", "follows", "join_into", "log_boundary", "from_earlier", "Ground.begins", "Ground.air_history", "Ground.entry_made", "Ground.handed_on", "Ground.carried")
 OTHERS = {"map-engaged": (f"{PREFIX}pkg/record/derive/engaged/stored.blood", "FOUND_VERSION"), "map-looks": (f"{PREFIX}pkg/record/looks/section.blood", "VERSION"), "chart-steps": (STEPS, "STEPS_VERSION")}
 LASTING = re.compile(r"^impl (?:[\w.]+\.)?Lasting for [^\n]*\{\n(.*?)^\}", re.S | re.M)
 NAME = re.compile(r"fn name\(\) -> str \{ \"([a-z0-9-]+)\" \}")
@@ -92,7 +100,7 @@ def package_folders(side):
 def sources(side):
     """The source of one side by its path: findings, their transitive packages, and other versioned stores."""
     folders = package_folders(side)
-    wanted = [*folders, *(path for path, _ in OTHERS.values() if not any(path.startswith(folder + "/") for folder in folders))]
+    wanted = [*folders, *(path for path in [JOINS, *(path for path, _ in OTHERS.values())] if not any(path.startswith(folder + "/") for folder in folders))]
     if side == ".":
         paths = git("ls-files", "-co", "--exclude-standard", "--", *wanted).decode().splitlines()
         return {path: (ROOT / path).read_bytes().replace(b"\r\n", b"\n") for path in paths if path.endswith(".blood") and (ROOT / path).is_file()}
@@ -131,18 +139,21 @@ def differences(app, recorder):
     return [f"{path}: another source under the same versions" for path in paths]
 
 
-def declarations(files):
-    """What each folder of the findings declares, by (folder, name): the texts without records and spaces, and where they stand. An `impl` is named by its type and trait."""
+@functools.cache
+def declared_in(raw):
+    """What one file declares, in its order: the name and the text without records and spaces."""
+    text = SPOKEN.sub(lambda own: own[1] or "", raw.decode())
+    begins = [*DECLARED.finditer(text)]
+    return [(f"{own[5].split('.')[-1]} as {own[4].split('.')[-1]}" if own[3] else own[2], " ".join(text[own.start():after.start() if after else len(text)].split())) for own, after in zip(begins, [*begins[1:], None])]
+
+
+def declarations(files, under=FACTS + "/"):
+    """What each folder of the findings declares, by (folder, name): the texts, and where they stand. An `impl` is named by its type and trait."""
     found = {}
     for path, raw in files.items():
-        if not path.startswith(FACTS + "/") or path.endswith("_tests.blood"): continue
-        text, folder = SPOKEN.sub(lambda own: own[1] or "", raw.decode()), path[len(FACTS) + 1:].split("/")[0]
-        begins = [*DECLARED.finditer(text)]
-        for own, after in zip(begins, [*begins[1:], None]):
-            body = " ".join(text[own.start():after.start() if after else len(text)].split())
-            name = f"{own[5].split('.')[-1]} as {own[4].split('.')[-1]}" if own[3] else own[2]
-            held = found.setdefault((folder, name), [path, ""])
-            held[1] += body
+        if not path.startswith(under) or path.endswith("_tests.blood"): continue
+        folder = path[len(FACTS) + 1:].split("/")[0]
+        for name, body in declared_in(raw): found.setdefault((folder, name), [path, ""])[1] += body
     return found
 
 
@@ -175,6 +186,58 @@ def drawn_by(files):
     return {key: all_of[key] for key in {*reached, *(key for key in all_of if key[0] == "all" and key[1].endswith("over_time"))}}
 
 
+NAMED = re.compile(r"(?<![\w.])(?:facts\.(\w+)\.)?([A-Z]\w*|[a-z_]\w*(?=[(<]))(?:\.([a-z_]\w*))?")
+NO_RULES = tuple(f"/kit/{name}.blood" for name in ("read", "answer", "names", "table_at", "table_columns", "holding", "block", "step_block", "content", "points", "paging"))
+KEPT = re.compile(r"(?<![\w.])facts\.(\w+)\.(\w+)\.is_sound")
+
+
+@functools.cache
+def named_in(body): return NAMED.findall(body)
+
+
+def states_by(files):
+    """All that the states rest on which runs take over, by (folder, name), and the types that they are. A finding has a version of its own, and that is mixed into theirs: of one only what states ask it is part of this.
+
+    How a table is read and what an answer looks like is nobody's rule for a sum (NO_RULES). A small word is a function where it is called, and else a value of the same name. A method belongs to a type that is named beside it, or to one that a field of such a type has."""
+    all_of = declarations(files)
+    first = lambda key: (key[0], re.split(r"\.| as ", key[1])[0])
+    if ("all", "Dataset.state_of") not in all_of: raise Refused(f"{BROUGHT} is not there")
+    states = {*KEPT.findall(all_of["all", "Dataset.state_of"][1]), ("production", "LineTotals"), ("politics", "FocusEntry")}
+    apart = {first(key) for key in all_of if key[1].endswith((" as Lasting", " as Drawing"))}
+    ways, types = {}, {}
+    for key in all_of:
+        if first(key) != key: (types if " as " in key[1] else ways).setdefault(first(key), []).append(key)
+    makes = ("handed_on", "first", "nothing", "is_sound")
+    words = {key: [(folder or key[0], name, more) for folder, name, more in named_in(body)] for key, (_, body) in all_of.items()}
+    named = {key: {(folder, name) for folder, name, _ in own} for key, own in words.items()}
+    asked = [*states, *((folder, f"{name}.{way}") for folder, name in states for way in makes), *(key for key in all_of if key[1].startswith("scoreboard_") and key[1].endswith(("_entry", "handed_on")))]
+    reached, seen = set(), set()
+    while asked:
+        key = asked.pop()
+        if key in seen: continue
+        seen.add(key)
+        if key not in all_of or key in apart or " as " in key[1] and first(key) in apart or key[0] in ("all", "sweep") or all_of[key][0].endswith(NO_RULES): continue
+        reached.add(key)
+        body = all_of[key][1]
+        asked += types.get(first(key), [])
+        for folder, name, more in words[key]: asked += [(folder, name), *([(folder, f"{name}.{more}")] if more else [])]
+        here = {first(key), *named[key]}
+        owners = {*here, *(more for own in here for more in named.get(own, ()))} & ways.keys()
+        called = set(CALLED.findall(body))
+        for owner in owners: asked += [way for way in ways[owner] if way[1].split(".")[-1] in called]
+    joins = {("joins", name): held for (_, name), held in declarations(files, JOINS).items() if name in JOIN_RULES}
+    if len(joins) != len(JOIN_RULES): raise Refused(f"{JOINS}: {', '.join(sorted({*JOIN_RULES} - {name for _, name in joins}))} is not there")
+    return {**{key: all_of[key] for key in reached}, **{key: all_of[key] for key in [("all", "Entry.told"), ("all", "Dataset.state_of")]}, **joins}, states
+
+
+def changed_states(earlier, now):
+    """The declarations that the states of runs rest on and that changed while no version did, a line for each."""
+    marks = lambda files: (re.search(rb"^pub const BROUGHT_VERSION: u32 = (\d+)$", files.get(BROUGHT, b""), re.M) or [b"", b""])[1]
+    if marks(earlier) != marks(now): return []
+    before, after = states_by(earlier)[0], states_by(now)[0]
+    return [f"{(after.get(key) or before[key])[0]}: {key[1]} is another one, and BROUGHT_VERSION is {marks(now).decode()} as before" for key in others(before, after)]
+
+
 VERIFIED = (
     "01d64ec1100318ba63616cf9f446b27f78dcd11854c684773c3699745664cb03",
     "aa078cd7918d2bcc8b67f2c05f7cc9acfae28ca1d477241670613912384a6d29",
@@ -200,6 +263,20 @@ def steps_digest(drawn):
     return digest.hexdigest()
 
 
+def plainly(body): return re.sub(r"@derive\(\) ?", "", re.sub(r"@record\.rows\.Cell\([^)]*\) ?|(?<=[(, ])(?:record\.rows\.(?:Value|Cell)|std\.arena\.Ordinal)(?:, |(?=\)))|, (?:record\.rows\.(?:Value|Cell)|std\.arena\.Ordinal)(?=[,)])", "", body))
+
+
+def others(before, after):
+    """What changed between two lists of declarations, in the order of its places. A type that can be written into a file now and could not before is the same one: nobody asked it for its bytes."""
+    was_mute = lambda key: (own := before.get((key[0], key[1].split(" as ")[0]))) and "record.rows.Value" not in own[1].split("{")[0] and (key[0], key[1].split(" as ")[0] + " as Value") not in before
+    def is_same(key):
+        one, other = before.get(key, ["", None])[1], after.get(key, ["", None])[1]
+        if one == other: return True
+        if one is None: return key[1].endswith(" as Value") and bool(was_mute(key))
+        return other is not None and (only_longer(one, other) or bool(was_mute(key)) and plainly(one) == plainly(other))
+    return sorted((key for key in {*before, *after} if not is_same(key)), key=lambda key: ((after.get(key) or before[key])[0], key[1]))
+
+
 def changed_steps(earlier, now):
     """The declarations that the steps of charts rest on and that changed while their version did not, a line for each."""
     version = lambda files: versions(files)["chart-steps"]
@@ -207,40 +284,37 @@ def changed_steps(earlier, now):
     before, after = drawn_by(earlier), drawn_by(now)
     if (steps_digest(before), steps_digest(after)) == VERIFIED:
         return []
-    keys = sorted({*before, *after}, key=lambda key: ((after.get(key) or before[key])[0], key[1]))
-    return [f"{(after.get(key) or before[key])[0]}: {key[1]} is another one, and STEPS_VERSION is {version(now)} as before" for key in keys if before.get(key, ["", None])[1] != after.get(key, ["", None])[1] and not (key in before and key in after and only_longer(before[key][1], after[key][1]))]
+    return [f"{(after.get(key) or before[key])[0]}: {key[1]} is another one, and STEPS_VERSION is {version(now)} as before" for key in others(before, after)]
+
+
+def told(lines, what):
+    for line in lines: print(line)
+    print(f"REFUSED: {len(lines)} changes to what {what} tell, without another version" if lines else f"ok: {what} tell what they told, or have another version")
+    return 1 if lines else 0
+
+
+KINDS = {"--steps": (STEPS, changed_steps, "the steps of charts"), "--states": (BROUGHT, changed_states, "the states that runs take over")}
 
 
 def main(words):
-    if words[:1] == ["--against"] and len(words) == 2:
-        try:
+    try:
+        if words[:1] == ["--against"] and len(words) == 2:
             own = sources(".")
             found = versions(own)
             is_shallow = git("rev-parse", "--is-shallow-repository").strip() == b"true"
             base = git("rev-parse", words[1]).decode().strip() if is_shallow else git("merge-base", words[1], "HEAD").decode().strip()
-            has_steps = subprocess.run(["git", "cat-file", "-e", f"{base}:{STEPS}"], cwd=ROOT, capture_output=True).returncode == 0
-            if not has_steps:
-                print(f"ok: {len(found)} findings checked ({base[:10]} predates {STEPS})")
-                return 0
-            lines = changed_steps(sources(base), own)
-        except Refused as why:
-            print(f"REFUSED: {why}")
-            return 2
-        for line in lines: print(line)
-        print(f"REFUSED: {len(lines)} changes to what the steps of charts tell, without another version" if lines else "ok: the steps of charts tell what they told, or have another version")
-        return 1 if lines else 0
-    is_steps = words[:1] == ["--steps"]
-    if len(words) != 2 + is_steps: sys.exit(__doc__)
-    if is_steps:
-        try:
-            lines = changed_steps(*(sources(side) for side in words[1:]))
-        except Refused as why:
-            print(f"REFUSED: {why}")
-            return 2
-        for line in lines: print(line)
-        print(f"REFUSED: {len(lines)} changes to what the steps of charts tell, without another version" if lines else "ok: the steps of charts tell what they told, or have another version")
-        return 1 if lines else 0
-    try:
+            earlier, ended = None, 0
+            for path, changed, what in KINDS.values():
+                if subprocess.run(["git", "cat-file", "-e", f"{base}:{path}"], cwd=ROOT, capture_output=True).returncode:
+                    print(f"ok: {len(found)} findings checked ({base[:10]} predates {path})")
+                    continue
+                earlier = earlier or sources(base)
+                ended = max(ended, told(changed(earlier, own), what))
+            return ended
+        if words and words[0] in KINDS and len(words) == 3:
+            _, changed, what = KINDS[words[0]]
+            return told(changed(*(sources(side) for side in words[1:])), what)
+        if len(words) != 2: sys.exit(__doc__)
         app, recorder = (sources(side) for side in words)
         lines = differences(app, recorder)
     except Refused as why:

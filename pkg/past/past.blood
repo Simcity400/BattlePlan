@@ -35,12 +35,15 @@ pub fn tell(path: str, places: content.layers.ResolveOptions, shades: shade.Stor
             own.close()
             Told.Refused("the recording is another one than the one that was updated")
         }
-        .Ok((own, records)) => {
+        .Ok((opened, records)) => {
+            let own = opened
             let writing = Writing { path: path.clone(), revision: own.recording.container.revision(), runs: 0, logs: 0, most }
+            // First, for it is the quickest and needs no file of the game.
+            let brought = try tell_brought(mut own, stops, mut writing, mut unpacker)
             // An opening puts the comparison of the files off (`compares_later`); what is kept for good waits for it.
             let done = try tell_all(own, records, content.layers.ResolveOptions { compares_later: false, ..places.clone() }, shades, stops, mut writing, mut unpacker)
             own.close()
-            writing.outcome(done, stops)
+            writing.outcome(if brought is .Err(_) { brought } else { done }, stops)
         }
     }
     unpacker.close()

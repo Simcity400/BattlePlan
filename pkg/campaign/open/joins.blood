@@ -176,13 +176,8 @@ priv fn enter_canon(dataset: facts.all.Dataset, war_superset: Option<facts.all.D
     if dataset is .WarParticipants && war_superset is .Some(sup) { return sup }
     dataset.entry_of()
 }
-priv fn needs_content_at_join(canon: facts.all.Dataset) -> bool {
-    match canon {
-        .CasualtyTotals | .CasualtyPairs | .ProducedModels | .ProductionSpending { .. } | .ProductionLines | .ConstructionSpending
-            | .DivisionChoices | .LeaderChoices | .LeaderCareer | .Scoreboard => false
-        _ => canon.descriptor().needs_content
-    }
-}
+/// Whoever has a told state is worked out without them, so that what is told and what is worked out can never differ by the game's files.
+priv fn needs_content_at_join(canon: facts.all.Dataset) -> bool { if canon.has_told_state() || canon is .CasualtyTotals | .CasualtyPairs { false } else { canon.descriptor().needs_content } }
 
 /// Works out what every line brings into each of its runs, and returns the datasets for which a table could not be read at a join.
 fn Ground.enter(ground: Ground, datasets: [facts.all.Dataset], stop: record.write.Stop, mut out: Entries) -> Vec<facts.all.Dataset> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
@@ -191,7 +186,7 @@ fn Ground.enter(ground: Ground, datasets: [facts.all.Dataset], stop: record.writ
     let (plain, naming): (Vec<facts.all.Dataset>, Vec<facts.all.Dataset>) = ([], [])
     for dataset in datasets {
         let canon = enter_canon(dataset, war_superset)
-        if needs_content_at_join(canon) {
+        if needs_content_at_join(canon) || canon.state_asks_start() && !says_start(ground.on) {
             if !naming.contains(canon) { naming.push(canon) }
         } else {
             if !plain.contains(canon) { plain.push(canon) }
@@ -252,7 +247,7 @@ priv fn Ground.hours_left(ground: Ground, datasets: [facts.all.Dataset]) -> Vec<
             if stretch == 0 || twin_of(ground.lines.view_of(), line, stretch) is .Some(_) { continue }
             let .Some(parent) = ground.on.run(held.stretches[stretch - 1].run) else { continue }
             for dataset in datasets {
-                if dataset.carry() == .Nothing || !dataset.hands_on_tables() { continue }
+                if dataset.carry() == .Nothing || !dataset.hands_on_tables() || ground.names_state(dataset, held, stretch) { continue }
                 let .Over(over) = passage(dataset.carry(), held, stretch, parent.directory, ground.is_unbroken(held, stretch, dataset)?) else { continue }
                 if !hours.contains((own, over.at)) { hours.push((own, over.at)) }
             }
@@ -485,6 +480,47 @@ priv fn Ground.except_repeated(ground: Ground, move brought: facts.all.Brought, 
     }
 }
 
+/// How a line comes into its run at `stretch`: the runs before with their hours, where it begins here, and the joins between them. Two lines with the same one bring the same.
+priv fn way_into_run(line: record.hour.Line, stretch: u64) -> Vec<i64> {
+    let way: Vec<i64> = []
+    for at in 0..=stretch {
+        let own = line.stretches[at]
+        for number in [own.run.to_i64(), own.first.to_i64(), if at == stretch { 0i64 } else { own.last.to_i64() }, own.read_from.to_i64(), own.began.to_i64()] { way.push(number) }
+        for join in line.joins { if join.child == own.run { for number in [join.hour.to_i64(), join.parent.to_i64(), if join.carried { 1i64 } else { 0 }, if join.rereads { 1i64 } else { 0 }] { way.push(number) } } }
+    }
+    way
+}
+/// Whether what comes from an earlier recording counts for a dataset, which no state in this one knows of.
+priv fn Ground.adds_earlier(ground: Ground, dataset: facts.all.Dataset) -> bool { ground.before is .Some(_) && dataset.goes_over_save() }
+/// Whether every run of the recording says when the campaign began.
+fn says_start(on: record.file.Recording) -> bool {
+    on.runs.all({ run => if run.directory.table(.Recorded(facts.kit.CAMPAIGN.id)) is .Some(table) { table.columns.any({ column => column.field == .Value(facts.kit.CAMPAIGN_START.column) }) } else { false } })
+}
+/// How a state of this dataset is called, where this recording can have one and it fits what is made ready. `which`: for whom that is.
+priv fn called_in(on: record.file.Recording, dataset: facts.all.Dataset, which: facts.kit.Which = .All) -> Option<(str, u32)> { if (dataset.state_asks_start() && !says_start(on)) || (dataset.state_names_rows() && !which.is_all()) { .None } else { dataset.brought_called() } }
+/// Whether the recording names a state that counts here, so that nobody has to look at the load. Reads nothing: one that turns out damaged is worked out.
+priv fn Ground.names_state(ground: Ground, dataset: facts.all.Dataset, line: record.hour.Line, stretch: u64) -> bool { !ground.adds_earlier(dataset) && names_state_of(ground.on, line, stretch, dataset, ground.which) }
+priv fn names_state_of(on: record.file.Recording, line: record.hour.Line, stretch: u64, dataset: facts.all.Dataset, which: facts.kit.Which) -> bool {
+    let (.Some(called), .Some(run)) = (called_in(on, dataset, which), on.run(line.stretches[stretch].run)) else { return false }
+    facts.sweep.is_named_in(on, run, called)
+}
+/// What the run was told that it takes over, if the recording has it for this way.
+fn Ground.told_state(ground: Ground, dataset: facts.all.Dataset, line: record.hour.Line, stretch: u64) -> Option<facts.all.Entry> needs { record.file.Reading, std.tasks.Tasks } {
+    if ground.adds_earlier(dataset) { return .None }
+    let called = called_in(ground.on, dataset, ground.which)?
+    let run = ground.on.run(line.stretches[stretch].run)?
+    let held = facts.sweep.held_in(ground.on, run, [called])
+    let parts = held[0].clone()?
+    if parts.len() == 1 { dataset.state_of(parts[0], way_into_run(line, stretch)) } else { .None }
+}
+/// Whether the recording names a state of every run of these lines into which something goes, so that nobody has to look at a load for the dataset.
+fn are_states_told(on: record.file.Recording, lines: [record.hour.Line], dataset: facts.all.Dataset, which: facts.kit.Which) -> bool {
+    for line in lines { for stretch in 1..line.stretches.len() { if !names_state_of(on, line, stretch, dataset, which) { return false } } }
+    true
+}
+/// The dataset under which a state is kept, for one that is asked for.
+fn told_under(dataset: facts.all.Dataset) -> facts.all.Dataset { enter_canon(dataset, .None) }
+
 /// What a line brings into its run at `stretch`, for any dataset. How runs follow each other is known here alone; what a
 /// dataset makes of it stands in `facts.all`. `entries`: those of its earlier runs among them.
 fn Ground.entry_made(ground: Ground, entries: Entries, line: u64, stretch: u64, dataset: facts.all.Dataset, mut leaving: Leaving) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
@@ -505,6 +541,7 @@ fn Ground.entry_made(ground: Ground, entries: Entries, line: u64, stretch: u64, 
         begun.years = years
         return begun
     }
+    if ground.told_state(dataset, held, stretch) is .Some(told) { return told }
     let .Some(parent) = ground.on.run(held.stretches[stretch - 1].run) else { return ground.begins(dataset, run, own, true)? }
     let over = match passage(dataset.carry(), held, stretch, parent.directory, ground.is_unbroken(held, stretch, dataset)?) {
         .Anew { lost } => return ground.begins(dataset, run, own, lost)?
@@ -596,4 +633,38 @@ priv fn Ground.carried(ground: Ground, dataset: facts.all.Dataset, tables: facts
 /// The same way into the next run, but as of an earlier hour: what happened between the two is not known.
 fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {
     facts.kit.Handover { at: record.file.RunHour { run: over.at.run, hour }, whole: false, joined: false, ..over }
+}
+
+/// The datasets of which a run that ended has not been told what it takes over.
+pub fn Campaign.untold_states(own: Campaign) -> Vec<facts.all.Dataset> {
+    let all: Vec<facts.all.Dataset> = []
+    for dataset in facts.all.every_dataset() {
+        let canon = told_under(dataset)
+        let .Some(called) = called_in(own.recording, canon) else { continue }
+        if all.contains(canon) { continue }
+        let is_lacking = false
+        for line in own.lines { for stretch in 1..line.stretches.len() { if own.recording.run(line.stretches[stretch].run) is .Some(run) && run.directory.finished && !facts.sweep.is_named_in(own.recording, run, called) { is_lacking = true } } }
+        if is_lacking { all.push(canon) }
+    }
+    all
+}
+/// The states of a dataset that is made ready, for the runs that ended and lack them. None of one for which something could not be read.
+pub fn Campaign.states_of(own: Campaign, dataset: facts.all.Dataset) -> Vec<record.write.FoundTable> {
+    let (tables, done): (Vec<record.write.FoundTable>, Vec<u32>) = ([], [])
+    if own.unsure.contains(dataset) { return tables }
+    let .Some(called) = called_in(own.recording, dataset) else { return tables }
+    for line in own.lines {
+        for stretch in 1..line.stretches.len() {
+            let .Some(run) = own.recording.run(line.stretches[stretch].run) else { continue }
+            let number = run.directory.run
+            if done.contains(number) || !run.directory.finished || facts.sweep.is_named_in(own.recording, run, called) { continue }
+            let .Some(place) = own.places.get_cloned(EntryKey { line: line.id, stretch, dataset }) else { continue }
+            let .Some(bytes) = own.entries[place].told(way_into_run(line, stretch)) else { continue }
+            if dataset.brought_table(number, bytes) is .Some(table) {
+                tables.push(table)
+                done.push(number)
+            }
+        }
+    }
+    tables
 }

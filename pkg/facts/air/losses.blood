@@ -108,7 +108,7 @@ fn held_around(dark: [facts.kit.DarkHours], struck: [i32], hour: i32) -> record.
 }
 
 /// Whose losses a row of `AirLossTotals` holds.
-@derive(Copy, Eq, Ord, Hash)
+@derive(Copy, Eq, Ord, Hash, record.rows.Value)
 pub struct AirLossKey { pub slot: u32, pub country: u32, pub area: u32, pub cause: u32 }
 priv fn loss_key(key: record.file.Key) -> AirLossKey { AirLossKey { slot: (key.high >> 32).to_u32(), country: key.high.to_u32(), area: (key.low >> 32).to_u32(), cause: key.low.to_u32() } }
 /// What a row counted: aircraft shot down and lost, in hundred-thousandths, nothing where a part was not recorded.
@@ -118,6 +118,7 @@ priv fn both(one: Option<i64>, other: Option<i64>) -> Option<game.number.Wide> {
 priv fn count_in(table: facts.kit.TableAt, row: u32) -> LossCount { LossCount { dealt: both(table.number(DEALT_KNOWN, row), table.number(DEALT_UNKNOWN, row)), taken: both(table.number(TAKEN_KNOWN, row), table.number(TAKEN_UNKNOWN, row)) } }
 
 /// `last_day`: only where the next run lies in another recording, what is counted here of the day that is left, and which day that is. The save keeps the last days itself, and the next run counts them again from there.
+@derive(record.rows.Value)
 pub struct AirLossEntry { before: facts.kit.Banked<AirLossKey>, last_day: Vec<(AirLossKey, (i64, i64))> = [], since: Option<i64> = .None }
 /// The same for the first run of a recording that goes on from this one, and how many counts nobody can place there. Regions and causes are the game's own.
 pub fn AirLossEntry.over_save(entry: AirLossEntry, numbers: facts.kit.Numbers) -> (AirLossEntry, u64) {
@@ -132,6 +133,8 @@ priv fn loss_there(numbers: facts.kit.Numbers, key: AirLossKey) -> Option<AirLos
     if numbers.holder((key.slot, key.country)) is .Some(who) { .Some(AirLossKey { slot: who.0, country: who.1, ..key }) } else { .None }
 }
 pub fn AirLossEntry.first(from: i32) -> AirLossEntry { AirLossEntry { before: facts.kit.Banked.nothing(4) } }
+/// Whether everything that it names is there.
+pub fn AirLossEntry.is_sound(entry: AirLossEntry) -> bool { entry.before.is_sound(4) }
 pub fn AirLossEntry.handed_on(entry: AirLossEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: AirLossHoles) -> AirLossEntry {
     let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_LOSS_TOTALS)
     let (keys, counts): (Vec<AirLossKey>, Vec<i64>) = ([], [])

@@ -34,7 +34,7 @@ const UNPLACED_WHY: str = "Some naval losses could not be placed on a country at
 const NOT_READY: str = "Naval losses were asked before the recording was made ready for them"
 
 /// Whose count it is: the slot times 2^32 and the country's number, and `part_of` side and kind.
-@derive(Copy, Eq, Ord, Hash)
+@derive(Copy, Eq, Ord, Hash, record.rows.Value)
 pub struct LossKey { pub holder: u64, pub part: u32 }
 fn part_of(side: LossSide, kind: u8) -> u32 { (if side == .SunkBy { 2 } else { 0 }) + kind.to_u32() }
 fn holder_of(slot: u32, country: u32) -> u64 { (slot.to_u64() << 32) | country.to_u64() }
@@ -265,11 +265,12 @@ priv fn CountSweep.tell(mut sweep: CountSweep, key: LossKey, opening: u32, tally
 
 /// What the runs before had counted of the month in which a save was loaded. `is_known`: whether it could be told for a kind. `since`: from
 /// when on sinkings of that kind may be missing from it.
-@derive(Copy)
+@derive(Copy, record.rows.Value)
 struct MonthKind { is_known: bool, since: Option<i32> }
-@derive(Copy)
+@derive(Copy, record.rows.Value)
 struct MonthTally { key: LossKey, units: i64, unknown: i64, is_kept: bool }
 /// `start`: the first hour of the month, or the smallest number there is where nothing is brought along.
+@derive(record.rows.Value)
 struct MonthSoFar { start: i32, kinds: [MonthKind; 2], tallies: Vec<MonthTally> }
 priv fn MonthSoFar.nothing() -> MonthSoFar {
     let unknown = MonthKind { is_known: false, since: .None }
@@ -285,6 +286,7 @@ priv fn MonthSoFar.get(month: MonthSoFar, key: LossKey) -> MonthTally {
 ///
 /// The Rust app forgets the losses that a month had before a load and says so. Here they go on, and a month is only doubted when an hour of it
 /// is missing (decisions.md, 24 December, 20:03).
+@derive(record.rows.Value)
 pub struct LossesEntry {
     ships: ShipHistory
     convoys: ConvoyHistory
@@ -298,6 +300,10 @@ pub struct LossesEntry {
 }
 /// For a run that nothing is taken into.
 pub fn LossesEntry.first() -> LossesEntry { LossesEntry { ships: ShipHistory.new(), convoys: ConvoyHistory.new(), banked: facts.kit.Banked.nothing(3), missing_from: [.None, .None], joined: .None, month: MonthSoFar.nothing() } }
+/// Whether everything that it names is there.
+pub fn LossesEntry.is_sound(entry: LossesEntry) -> bool {
+    entry.ships.is_sound() && entry.banked.is_sound(3) && facts.kit.each_once(entry.month.tallies.len(), { a, b => entry.month.tallies[a].key < entry.month.tallies[b].key })
+}
 /// What the next run goes on from.
 pub fn LossesEntry.handed_on(before: LossesEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: NavalCounts) -> LossesEntry {
     let table: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_LOSS_TOTALS)
