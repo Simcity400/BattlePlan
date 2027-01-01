@@ -175,10 +175,10 @@ priv fn without_last_brackets(bytes: [u8]) -> [u8] from { bytes } {
 
 /// Whether the name, in small letters, is one of a picture that a card takes.
 pub fn is_picture(lower: [u8]) -> bool { std.bytes.ends_with(lower, ".dds") || std.bytes.ends_with(lower, ".tga") || std.bytes.ends_with(lower, ".png") }
-/// How often a picture of the mods was read since they were mounted, in whichever layer it lies.
-pub fn Mount.times_read(mount: Mount, path: str) -> u32 { mount.standing.held.with { mut held => held.pictures_read.get_cloned(display(content.parser.lower(path))) ?? 0 } }
+/// How often somebody asked for a file of the mods since they were mounted, in whichever layer it lies.
+pub fn Mount.times_read(mount: Mount, path: str) -> u32 { mount.standing.held.with { mut held => held.mods_read.get_cloned(display(content.parser.lower(path))) ?? 0 } }
 /// Whether a kept piece rests on what the file says, also one that came from the disk and has read nothing in this session. A list of names is no such question, and which layer has a file is none:
-/// both stay as they were. `Everything` is none either: it tells names and dates, and whoever reads a picture asks for it by its name (`Layers.read_copy`).
+/// both stay as they were. `Everything` is none either: it tells names and dates, and whoever reads a file asks for it by its name as well (`Layers.read_copy`).
 pub fn Mount.rests_on(mount: Mount, path: str) -> bool {
     mount.pieces.held.with { mut held =>
         let found = false
@@ -190,6 +190,17 @@ pub fn Mount.rests_on(mount: Mount, path: str) -> bool {
         }
         found
     }
+}
+/// Whether nothing that was made of this mount hangs on what this file says: nobody has read it, now or in an earlier opening, and it lies in `now` where it lay.
+pub fn Mount.has_not_read(mount: Mount, now: Mount, path: str) -> bool {
+    mount.times_read(path) == 0 && !mount.rests_on(path) && mount.holds_as(now, path)
+}
+/// What was made of the mount before stands, and hangs on the files that it hung on. Behind whatever was compared or checked of this one.
+pub fn Mount.go_on_from(mount: Mount, before: Mount) {
+    let rests: Map<str, Vec<Answered>> = before.pieces.held.with { mut held => held.rests.clone() }
+    mount.pieces.held.with { mut held => rests.for_each { piece, rows => if !held.rests.contains(piece) { held.rests.insert(piece.clone(), rows.clone()) } } }
+    let read: Map<str, u32> = before.standing.held.with { mut held => held.mods_read.clone() }
+    mount.standing.held.with { mut held => held.mods_read = read }
 }
 /// Where the mods have a file of this name, whichever way it is written, with its date.
 priv fn Mount.held_places(mount: Mount, path: str) -> Vec<(str, FileStamp)> {

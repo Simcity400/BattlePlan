@@ -374,7 +374,7 @@ priv fn NameIndex.names_in_file(index: NameIndex, layers: Layers, at: u64, langu
     let lower = content.parser.lower(path)
     let definitions = if index.kind == .Folders || index.kind == .Texts && !content.texts.localisation.is_read(path, language) { Definitions.default() }
         else if topology_file(lower) { graph_source(lower, digest) }
-        else { definitions_in(index.kind, path, layers.read_copy(index.layer, path)?, language) }
+        else { definitions_in(index.kind, path, layers.look_into(index.layer, path)?, language) }
     IndexedNames { path: path.clone(), digest: half_of(digest), definitions }
 }
 
@@ -443,7 +443,7 @@ fn Layers.name_sources(layers: Layers, kind: NameKind) -> NameSources needs { co
                 let digest = if member_of(layer.inventory, path) is .Some(index) { half_of(layer.inventory.digest(index)) } else { NO_DIGEST }
                 let file = NameSource { layer: at, path, digest, withheld: withheld.clone() }
                 if withheld is .Some(reason) && (kind != .Texts || content.texts.localisation.is_read(file.path, language)) {
-                    match (try layers.read_copy(at, file.path)) {
+                    match (try layers.look_into(at, file.path)) {
                         .Ok(bytes) => file.definitions = definitions_in(kind, file.path, bytes, language)
                         .Err(_) => if out.missing is .None { out.missing = .Some((at, reason.clone())) }
                     }
@@ -650,16 +650,22 @@ fn Layers.digest_at(layers: Layers, layer: u64, path: [u8]) -> Option<[u8; 32]> 
 fn Layers.names_at(layers: Layers, layer: u64, path: [u8]) -> Option<Definitions> needs { content.Reading } {
     layers.names_as(layer, path, path)
 }
+/// As `read_copy`, for whoever compares what the file says with the campaign's and makes nothing of it.
+fn Layers.look_into(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let read = try layers.read_copy(layer, path)
+    if layers.layer(layer).role is .Mod | .Visual { layers.mount.standing.forget_read(path) }
+    read?
+}
 fn Layers.names_as(layers: Layers, layer: u64, path: [u8], role: [u8]) -> Option<Definitions> needs { content.Reading } {
     let lower = content.parser.lower(role)
     if topology_file(lower) && layers.digest_at(layer, path) is .Some(digest) { return .Some(graph_source(lower, digest)) }
-    let .Ok(bytes) = try layers.read_copy(layer, path) else { return .None }
+    let .Ok(bytes) = try layers.look_into(layer, path) else { return .None }
     .Some(script_definitions(role, bytes))
 }
 fn Layers.names_as_digest(layers: Layers, layer: u64, path: [u8], role: [u8], digest: [u8; 32]) -> Option<Definitions> needs { content.Reading } {
     let lower = content.parser.lower(role)
     if topology_file(lower) { return .Some(graph_source(lower, digest)) }
-    let .Ok(bytes) = try layers.read_copy(layer, path) else { return .None }
+    let .Ok(bytes) = try layers.look_into(layer, path) else { return .None }
     .Some(script_definitions(role, bytes))
 }
 

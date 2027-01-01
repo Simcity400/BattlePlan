@@ -318,6 +318,8 @@ priv fn load(mount: Mount, layer: Layer, hit: Hit) -> Vec<u8> needs { content.Re
     }
 }
 priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    // Whoever asks for a file that can't be read makes something of that too.
+    if layer.role is .Mod | .Visual { mount.standing.count_read(hit.path) }
     let walked = if hit.member is .Some(at) { !layer.inventory.member(at).link } else { false }
     let asked: Option<Seen> = if walked || mount.standing.knows_file(path) { .None } else { .Some(mount.standing.begin()) }
     let read = try dated_file(path)
@@ -351,7 +353,6 @@ priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> ne
         }
     }
     if !layer.verifies() && !mount.standing.reads_alike(path, "", bytes, layer.is_overlay()) { fail read_otherwise(hit.path) }
-    if layer.role is .Mod | .Visual { mount.standing.count_picture(hit.path) }
     bytes
 }
 priv fn dated_file(path: str) -> (FileStamp, u64, Vec<u8>) needs { content.Files } fails { content.Failure } {

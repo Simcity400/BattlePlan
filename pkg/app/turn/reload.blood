@@ -20,6 +20,7 @@ fn InterfaceEdit.close(move edit: InterfaceEdit) {
 }
 fn StillBase.install(mut base: StillBase, move edit: InterfaceEdit, mut parts: map.world.Parts, card: Option<view wgpu.Card>) needs { wgpu.Gpu } {
     let InterfaceEdit { mount, files, ask, key } = move edit
+    mount.go_on_from(base.basis.mount)
     let _ = std.mem.replace(mut base.basis.mount, move mount).close()
     let map.world.InterfaceRevision { files: next, texts, textures, rebuild_sprites } = move files
     if move texts is .Some(now) { base.basis.texts = move now }
