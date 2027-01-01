@@ -69,10 +69,13 @@ jobs:
             exit 0
           fi
           green=
-          greens=$(gh api --paginate "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100" \
-            --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule") | .head_sha') \
-            || { echo "::error::Main's CI runs could not be listed, so its last green commit is unknown"; exit 1; }
-          green=$(git rev-list --first-parent HEAD^ 2>/dev/null | grep -m 1 -xFf <(printf '%s\n' "${greens:-none}") || true)
+          for pages in "" --paginate; do
+            greens=$(gh api $pages "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100" \
+              --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule") | .head_sha') \
+              || { echo "::error::Main's CI runs could not be listed, so its last green commit is unknown"; exit 1; }
+            green=$(git rev-list --first-parent HEAD^ 2>/dev/null | grep -m 1 -xFf <(printf '%s\n' "${greens:-none}") || true)
+            [ -z "$green" ] || break
+          done
           [ -n "$green" ] || echo "main has no green run yet"
           everything=
           if [ "$EVENT" = schedule ] || [ -z "$green" ]; then everything=--everything; fi
