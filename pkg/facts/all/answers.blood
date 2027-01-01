@@ -132,6 +132,7 @@ pub fn Answers.start_anew(mut answers: Answers, from: i32, stays: (Dataset) -> S
         given.page.answer.held = facts.kit.no_hour(given.page.answer.at.hour)
         // Another state of the recording may tell its rows otherwise.
         given.page.answer.rows_kept = []
+        given.every = .None
         given.page.lends_encounters = false
         given.aside = .None
         given.moments = .None

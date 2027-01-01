@@ -1549,6 +1549,8 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>], which: facts.kit.W
         .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots | .Technologies => .Never
     }
 }
+/// Of a log: whether what a row says follows from the row and its changes alone, and from nothing of the hour that is shown (`facts.kit.every_row`).
+fn Dataset.rows_stand(dataset: Dataset) -> bool { dataset is .MarketLedger | .Naval(.BattlesLog) }
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
 pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {

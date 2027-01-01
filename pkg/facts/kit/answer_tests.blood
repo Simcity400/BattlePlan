@@ -109,6 +109,91 @@ test "a page of chosen rows says of no hour that it holds in which other rows wo
     assert ends > 1_000 && moved > 1_000
 }
 
+/// The same with rows that say how they were born and what has changed in them by the hour. Some are not to be seen until something does, and some have a row below them.
+priv struct SpeakingRuns { logs: Vec<LogRows> }
+impl LogSource for SpeakingRuns {
+    fn log_of(source: SpeakingRuns, run: u64) -> view LogRows { source.logs[run] }
+    fn put_row(source: SpeakingRuns, row: LogRowAt, mut answer: Answer) -> u32 {
+        let figure = row.run.to_i64() * 1_000 + row.row.to_i64() * 10 + source.logs[row.run].born[row.row.to_u64()].id.to_i64()
+        for change in row.changes { figure = figure * 7 + change.run.to_i64() * 100 + change.at.to_i64() + 1 }
+        if row.row % 5 == 4 && row.changes.is_empty() { return 0 }
+        let count: u32 = if row.row % 3 == 0 { 2 } else { 1 }
+        for own in 0..count {
+            answer.keys.push(RowKey { high: figure.to_u64(), low: own.to_u64() })
+            answer.push(0, .Known(figure % 97))
+            let word = answer.word("says $figure")
+            answer.ids.push(word)
+        }
+        count
+    }
+}
+priv fn said_in(every: Every) -> Vec<(u64, u32, value.Value<value.number.Fixed>, str)> {
+    let out: Vec<(u64, u32, value.Value<value.number.Fixed>, str)> = []
+    for at in 0..every.rows.len() {
+        let place = every.cells.places[at].to_u64()
+        let word: str = ""
+        if every.cells.answer.ids[place] is .Word(own) { word = every.cells.answer.words[own.to_u64()].clone() }
+        out.push((every.rows[at].run, every.rows[at].row, every.cells.answer.figure(0, place), word))
+    }
+    out
+}
+test "rows that go on from another hour say what they say when all of them are made anew, and only those that are others are made" {
+    let (state, kept, all, most): (u64, u64, u64, u64) = (3, 0, 0, 0)
+    for _ in 0..30 {
+        let runs: Vec<RunHours> = [RunHours { run: 4, first: 0, last: 20, from: 0 }, RunHours { run: 9, first: 21, last: 40, from: 21 }, RunHours { run: 7, first: 41, last: 60, from: 41 }]
+        let made = SpeakingRuns { logs: [] }
+        for run in 0..3u64 {
+            let log = LogRows.nothing()
+            for _ in 0..12 { log.born.push(Birth { hour: runs[run].first + below(mut state, 20).to_i32(), id: 0 }) }
+            log.born.sort_by_key { birth => birth.hour }
+            for row in 0..12u64 { for value in 0..3u64 { if below(mut state, 2) == 0 { log.chosen.push(Chosen { column: 1, value, row: row.to_u32(), since: log.born[row].hour + below(mut state, 9).to_i32() }) } } }
+            log.chosen.sort_by { a, b => a.value.cmp(b.value).then(a.row.cmp(b.row)) }
+            for _ in 0..14 {
+                let of = below(mut state, run + 1)
+                log.amended.push(Amended { run: runs[of].run, row: below(mut state, 12).to_u32(), hour: runs[run].first + below(mut state, 20).to_i32() })
+            }
+            log.amended.sort_by { a, b => a.run.cmp(b.run).then(a.row.cmp(b.row)).then(a.hour.cmp(b.hour)) }
+            made.logs.push(log)
+        }
+        let before: Option<Every> = .None
+        for step in 0..60u64 {
+            // On by a few hours as a play does, and now and then anywhere.
+            let hour = if step % 7 == 6 { below(mut state, 61).to_i32() } else { std.num.min(step.to_i32() * 2, 60) }
+            let shown: Vec<RunHours> = [RunHours { last: std.num.min(own.last, hour), ..own } for own in runs if own.from <= hour]
+            let filter: Option<Filter> = if step % 11 < 8 { .None } else { .Some(Filter.of(1, [step % 3])) }
+            let at = record.file.RunHour { run: shown[shown.len() - 1].run, hour }
+            let anew = every_row(made, shown, at, filter, [0u8], [SiftColumn.Figure(0)])
+            let lay = if before is .Some(own) { own.cells.answer.keys.len() } else { 0 }
+            let on = every_row(made, shown, at, filter, [0u8], [SiftColumn.Figure(0)], move std.mem.replace(mut before, .None))
+            assert on.rows == anew.rows && on.stood == anew.stood && on.cells.answer.at == at && said_in(on) == said_in(anew)
+            let sift = Sift { order: .Some(LogOrder { column: 0, descending: step % 2 == 0 }) }
+            let (one, other) = (sift_rows(on.cells, sift, 1, 5), sift_rows(anew.cells, sift, 1, 5))
+            assert one.0 == other.0 && one.1 == other.1
+            // At the same hour once more nothing is made.
+            let count = on.cells.answer.keys.len()
+            most = std.num.max(most, count)
+            if count <= 2 * on.full + SPARE_ROWS {
+                let again = every_row(made, shown, at, filter, [0u8], [SiftColumn.Figure(0)], .Some(move on))
+                assert again.cells.answer.keys.len() == count && said_in(again) == said_in(anew)
+                on = move again
+            }
+            if count >= lay { kept += count - lay }
+            all += anew.cells.answer.keys.len()
+            before = .Some(move on)
+        }
+    }
+    // 36 rows with 12 below them, and what has been taken out of use doesn't pile up.
+    assert kept * 3 < all && most < 2 * (48 + SPARE_ROWS) + 48
+    // A line that goes through other runs has other rows at the same places.
+    let (made, others) = (SpeakingRuns { logs: [LogRows.nothing()] }, SpeakingRuns { logs: [LogRows.nothing()] })
+    made.logs[0].born = [Birth { hour: 1, id: 2 }]
+    others.logs[0].born = [Birth { hour: 1, id: 3 }]
+    let first = every_row(made, [RunHours { run: 4, first: 0, last: 9, from: 0 }], record.file.RunHour { run: 4, hour: 9 }, .None, [0u8], [])
+    let said = said_in(first)
+    let other = every_row(others, [RunHours { run: 5, first: 0, last: 9, from: 0 }], record.file.RunHour { run: 5, hour: 9 }, .None, [0u8], [], .Some(move first))
+    assert said[0].3 == "says 2" && said_in(other)[0].3 == "says 3"
+}
+
 test "point 117f: a page knows how many newer rows stand before it, also when it has none itself" {
     let log = LogRows.nothing()
     for hour in 0..4i32 { log.born.push(Birth { hour, id: 0 }) }

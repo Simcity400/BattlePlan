@@ -81,8 +81,8 @@ priv fn FoundLog.hidden_among(source: FoundLog, rows: [facts.kit.PickedRow]) -> 
     hidden
 }
 /// All rows that a page looks through.
-fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.PageAsk, at: record.file.RunHour) -> facts.kit.Every needs { facts.kit.Content } {
-    let all = facts.kit.every_row(source, runs, at, ask.filter, source.dataset.decimals(), source.dataset.sift_columns())
+fn FoundLog.every(source: FoundLog, runs: [facts.kit.RunHours], ask: facts.kit.PageAsk, at: record.file.RunHour, move before: Option<facts.kit.Every> = .None) -> facts.kit.Every needs { facts.kit.Content } {
+    let all = facts.kit.every_row(source, runs, at, ask.filter, source.dataset.decimals(), source.dataset.sift_columns(), move before)
     all.without(source.hidden_among(all.rows))
     all
 }
@@ -272,12 +272,15 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
         if ready && question.dataset is .ConstructionLog && place < out.pages.len() && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && out.pages[place].of_part == number && (!of_part || out.pages[place].ask.filter == question.ask.filter) && !out.pages[place].page.answer.rows_kept.is_empty() {
             older = .Some(OlderRows.of(std.mem.replace(mut out.pages[place].page, no_page(question.dataset, at)), out.pages[place].ask.tells_changes))
         }
+        // In an order of its own a page looks through all rows of its log, and an hour changes a few of them.
+        let every: Option<facts.kit.Every> = .None
+        if ready && question.dataset.rows_stand() && place < out.pages.len() && out.pages[place].line == line.id && out.pages[place].dataset == question.dataset && out.pages[place].of_part == number { every = std.mem.replace(mut out.pages[place].every, .None) }
         // It has fought thousands of battles by then, and an hour changes the few that go on.
         if ready && question.dataset is .LandBattlesLog && question.ask.opponents_of is .Some(_) && place < out.pages.len() && out.pages[place].page.lends_encounters && !out.pages[place].by_newest && out.pages[place].line == line.id
             && out.pages[place].dataset == question.dataset && out.pages[place].of_part == number && out.pages[place].ask == question.ask {
             older = .Some(OlderRows.of(std.mem.replace(mut out.pages[place].page, no_page(question.dataset, at)), false))
         }
-        let page: Result<facts.kit.Page, record.file.Refused> = if by_newest { .Ok(move early ?? no_page(question.dataset, at)) } else if ready && is_of_moments { try page_of_moments(on, kept, found, places, line, runs, loads, question.ask, at, mut out.known, mut laid, mut moments, mut index, brings) } else if ready { try page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of(), older: lent(older) }, runs, loads, question.ask, at, mut out.known, mut laid, mut index, brings) } else { .Ok(no_page(question.dataset, at)) }
+        let page: Result<facts.kit.Page, record.file.Refused> = if by_newest { .Ok(move early ?? no_page(question.dataset, at)) } else if ready && is_of_moments { try page_of_moments(on, kept, found, places, line, runs, loads, question.ask, at, mut out.known, mut laid, mut moments, mut index, brings) } else if ready { try page_of(on, kept, FoundLog { dataset: question.dataset, found, places: places.view_of(), older: lent(older) }, runs, loads, question.ask, at, mut out.known, mut laid, mut index, brings, mut every) } else { .Ok(no_page(question.dataset, at)) }
         match move page {
             .Ok(made) => {
                 let own = made
@@ -296,6 +299,7 @@ fn pages_named(on: record.file.Recording, kept: record.hour.Kept, all_found: [Fo
                 }
                 if !of_part { out.index.push(LogIndex { dataset: question.dataset, book: move index }) }
                 out.put_page(place, question, line.id, by_newest, number, move own, move book)
+                out.pages[place].every = if question.dataset.rows_stand() { move every } else { .None }
                 out.pages[place].is_awaited = is_awaited
                 out.pages[place].moments = move moments
                 out.pages[place].is_whole = is_whole && ready
@@ -446,11 +450,11 @@ fn no_page(dataset: Dataset, at: record.file.RunHour) -> facts.kit.Page {
     facts.kit.Page { answer, rows: [], total: 0, bounded: false, gaps: [], reasons: [], light: .Lit }
 }
 
-priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, mut known: Known, mut laid: Laid, mut index: facts.kit.NameBook, brings: bool) -> facts.kit.Page needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: FoundLog, runs: [facts.kit.RunHours], loads: [i32], ask: facts.kit.PageAsk, at: record.file.RunHour, mut known: Known, mut laid: Laid, mut index: facts.kit.NameBook, brings: bool, mut before: Option<facts.kit.Every>) -> facts.kit.Page needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let every: Option<facts.kit.Every> = .None
     let named = record.hour.Held.EVER
     if !ask.sift.is_plain() {
-        let all = source.every(runs, ask, at)
+        let all = source.every(runs, ask, at, std.mem.replace(mut before, .None))
         if facts.kit.wants_words(ask.sift, all.cells.columns) {
             let names = name_with(on, kept, source.found, mut known, mut laid.tables, mut laid.desk, source.dataset, all.cells.answer, mut index, all.cells.places, brings)?
             named = names.held
@@ -460,6 +464,7 @@ priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: Found
     }
     let page = source.page(runs, loads, ask, at, every)
     page.answer.held = page.answer.held.and(named)
+    before = move every
     page
 }
 
