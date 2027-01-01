@@ -64,7 +64,7 @@ jobs:
           target: ${{ fromJSON(inputs.leg).target }}
           packages: ${{ fromJSON(inputs.leg).packages }}
           windows-sdk: ${{ fromJSON(inputs.leg).stage }}
-          kept: ${{ fromJSON(inputs.leg).tests && 'tests' || 'programs' }}
+          kept: ${{ fromJSON(inputs.leg).kept }}
       - if: fromJSON(inputs.leg).target == ''
         run: python tools/blood/join.py
       - shell: bash

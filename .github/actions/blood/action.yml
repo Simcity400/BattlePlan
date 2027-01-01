@@ -11,32 +11,29 @@ inputs:
     description: Check sources, build programs, run tests or make packages.
     default: build
   kept:
-    description: Restore what an earlier run made from the same sources, for a machine that builds tests or programs. A release makes its own.
-    default: 'false'
+    description: >-
+      Restore what an earlier run made from the same sources: `tests`, or the programs that the machine builds, joined by `-`. Their C has other
+      flags than that of the tests, so each has a store of its own. A release makes its own.
+    default: ''
 runs:
   using: composite
   steps:
     - id: place
-      if: inputs.kept != 'false' && inputs.packages != 'check'
+      if: inputs.kept != '' && inputs.packages != 'check'
       shell: bash
       run: |
         { echo "image=$ImageOS-$ImageVersion"; echo 'folders<<END'; sed -n 's/^into = "\(.*\)"$/\1/p' libs/*.toml; echo END; } >> "$GITHUB_OUTPUT"
     - id: compiled
-      if: steps.place.outputs.image != '' && inputs.kept == 'tests'
+      if: steps.place.outputs.image != ''
       uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/compilers/keep*
-        key: c-${{ inputs.target }}-${{ steps.place.outputs.image }}-${{ hashFiles('pkg/**/native/**', 'apps/**/native/**', 'libs/**', 'toolchain/pin.toml') }}
-        restore-keys: c-${{ inputs.target }}-${{ steps.place.outputs.image }}-
+        key: c-${{ inputs.target }}-${{ inputs.kept }}-${{ steps.place.outputs.image }}-${{ hashFiles('pkg/**/native/**', 'apps/**/native/**', 'libs/**', 'toolchain/pin.toml') }}
+        restore-keys: c-${{ inputs.target }}-${{ inputs.kept }}-${{ steps.place.outputs.image }}-
     - name: Let the build make the C of all of pkg, so that the kept set is whole
       if: steps.place.outputs.image != '' && inputs.kept == 'tests' && steps.compiled.outputs.cache-hit != 'true'
       shell: bash
       run: echo "BATTLEPLAN_ALL_C=1" >> "$GITHUB_ENV"
-    - if: steps.place.outputs.image != '' && inputs.kept != 'tests'
-      uses: actions/cache/restore@v6
-      with:
-        path: ${{ runner.temp }}/compilers/keep*
-        key: c-${{ inputs.target }}-${{ steps.place.outputs.image }}-
     - id: kept
       if: steps.place.outputs.image != ''
       uses: actions/cache@v6

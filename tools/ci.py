@@ -317,6 +317,16 @@ class Runner:
                 out.write(f"could not start: {error}\n".encode())
                 return 127
 
+    def build(self, commands, log):
+        """Builds the programs of a job beside each other. The compiler takes one at a time, and while it has the next, the last one's checks run."""
+        logs = [log.with_suffix(f".{at}.log") for at in range(len(commands))]
+        with ThreadPoolExecutor(len(commands) or 1) as pool:
+            codes = list(pool.map(self.execute, commands, logs))
+        for part in logs:
+            with open(log, "ab") as whole:
+                whole.write(part.read_bytes())
+        return next(filter(None, codes), 0)
+
     def run(self, decision):
         job, log, started = decision.job, self.folder / f"{decision.job.name}.log", time.monotonic()
         values = {**self.values, "files": decision.arguments, "packages": decision.arguments, "shard": decision.shard,
@@ -331,7 +341,7 @@ class Runner:
                 commands[0].extend(["--stage", values["programs"]])
         elif self.phase == "execute":
             builds = []
-        code = next((code for command in builds if (code := self.execute(command, log))), 0)
+        code = self.build(builds, log)
         if not code:
             code = next(filter(None, [self.execute(command, log) for command in commands]), 0)
         seconds = time.monotonic() - started
@@ -466,8 +476,9 @@ def leg(pipeline, group, name, jobs, shard=""):
     stage = target == "windows" and native
     packages = table.get("packages", "build") if native else "check"
     artifact = name.replace(" ", "-").replace("/", "-") if stage else ""
+    programs = "-".join(sorted({program for job in jobs for program in job.programs}))
     return dict(group=group, runs_on=table["runs-on"], name=name, jobs=" ".join(job.name for job in jobs),
-                shard=shard, target=target, packages=packages, stage=stage, artifact=artifact, tests=any(job.kind == "packages" for job in jobs), early=False, requirements=" ".join(sorted(files)),
+                shard=shard, target=target, packages=packages, stage=stage, kept="tests" if any(job.kind == "packages" for job in jobs) else programs, artifact=artifact, tests=any(job.kind == "packages" for job in jobs), early=False, requirements=" ".join(sorted(files)),
                 after_draft=any(job.after_draft for job in jobs))
 
 

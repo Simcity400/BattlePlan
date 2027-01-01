@@ -13,6 +13,7 @@ A Windows test job runs the binaries produced on Linux with tools/blood/run_test
 import argparse
 import contextlib
 from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 import filecmp
 from functools import cache
 import hashlib
@@ -394,26 +395,37 @@ def from_outside(start, end, lines, data):
     return wrong
 
 
+READERS = 8
 AVX512_LIMIT = [b"movl\t$0x2, %edx", b"cmpl\t%edx, %eax", b"cmoval\t%edx, %eax"]
 CPU_STORE = re.compile(rb"\tmovl\t%eax, \S*\(%rip\)\s+# (0x[0-9a-f]+)")
 
 
-def wide_code(program, allowed=()):
-    """The instructions of a finished program that a processor without AVX could meet, but for the stretch that is `allowed`."""
-    start, end = wide_section(program)
+def stretches(program, count):
+    """The addresses of a program in up to `count` parts, each but the first from where a function begins, so that reading them one by
+    one meets every instruction that reading it in one go does."""
+    starts = switch_tables.functions(program) if count > 1 else []
+    cuts = sorted({starts[len(starts) * at // count] for at in range(1, count)}) if len(starts) >= count else []
+    return list(zip([0, *cuts], [*cuts, None]))
+
+
+def read_stretch(program, begin, stop, start, end):
+    """What a stretch of the program holds: wide instructions, those of the section `wide` (from `start` to `end`), others that name a place in
+    it, where a function asks for the CPU, and which calls' results are kept."""
     seeks = [WIDE.pattern, *(b"0x%x[0-9a-f]{3}\\b" % page for page in (range(start >> 12, (end - 1 >> 12) + 1) if end else ()))]
     wanted, wide, inside, others = re.compile(b"|".join(seeks)), [], [], []
     probes, stores = [], []
     previous = deque(maxlen=1 + len(AVX512_LIMIT))
-    last_return, state = 0, None
+    last_return, state = max(begin - 1, 0), None
     display = [] if end else ["--no-show-raw-insn"]
+    display += [f"--start-address={begin:#x}"] if begin else []
+    display += [f"--stop-address={stop:#x}"] if stop else []
     with subprocess.Popen([llvm("llvm-objdump"), "-d", *display, str(program)], stdout=subprocess.PIPE) as listing:
         section = b""
         for line in listing.stdout:
             if line.startswith(b"Disassembly of section "):
                 section = line.split()[-1].rstrip(b":")
                 previous.clear()
-                last_return, state = 0, None
+                last_return, state = max(begin - 1, 0), None
             elif section == b"wide":
                 if b"\t" in line:
                     inside.append(line.decode(errors="replace").strip())
@@ -441,6 +453,23 @@ def wide_code(program, allowed=()):
                     previous.append(line)
     if listing.returncode:
         raise Refused(f"llvm-objdump could not read {program}")
+    return wide, inside, others, probes, stores
+
+
+def read_code(program, start, end, count):
+    """`read_stretch` of the whole program, `count` stretches at once."""
+    parts = stretches(program, count)
+    if len(parts) == 1:
+        return read_stretch(program, 0, None, start, end)
+    with ProcessPoolExecutor(len(parts)) as pool:
+        read = [pool.submit(read_stretch, program, *part, start, end) for part in parts]
+        return tuple([one for found in lists for one in found] for lists in zip(*(each.result() for each in read)))
+
+
+def wide_code(program, allowed=(), count=None):
+    """The instructions of a finished program that a processor without AVX could meet, but for the stretch that is `allowed`."""
+    start, end = wide_section(program)
+    wide, inside, others, probes, stores = read_code(program, start, end, count or min(os.cpu_count() or 1, READERS))
     suspects = switch_tables.instructions(program, wide + others)
     wrong = without(allowed, [line for line in suspects if WIDE.search(line.encode())])
     if end:

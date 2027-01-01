@@ -869,10 +869,13 @@ fastest:
 .data
 choice: .long -1
 .text
+.seh_proc select
 select:
+.seh_endprologue
     callq probe
     movl %eax, choice(%rip)
     retq
+.seh_endproc
 probe:
     cpuid
     xgetbv
@@ -923,14 +926,16 @@ fastest:
                 subprocess.run([blood.llvm("clang"), "--target=x86_64-pc-windows-msvc", "-c", asm, "-o", obj], check=True)
                 subprocess.run([blood.llvm("lld-link"), "/dll", "/noentry", f"/out:{dll}", "/export:door", obj], check=True)
                 data = bytearray(dll.read_bytes())
-                [(text, body)], [(switch, _)], _ = blood.switch_tables.windows(data)
+                [(text, body)], [_, (switch, _)], _ = blood.switch_tables.windows(data)
                 past, start = blood.wide_section(dll)[0] + 1, data.index(body) + switch - text
                 for place in places:
                     call = b"\xe8" + (past - switch - place - 5).to_bytes(4, "little") + b"\x01"
                     at = start + place
                     data[at:at + 6] = call if place == table else call[:5] + b"\x90"
                 dll.write_bytes(data)
-                self.assertEqual([int(line.partition(":")[0], 16) - switch for line in blood.wide_code(dll)], expected)
+                self.assertEqual((blood.stretches(dll, 1), blood.stretches(dll, 2)), ([(0, None)], [(0, switch), (switch, None)]))
+                for count in (1, 2):
+                    self.assertEqual([int(line.partition(":")[0], 16) - switch for line in blood.wide_code(dll, count=count)], expected, f"read in {count}")
 
     def test_only_the_whole_of_core_keep_wide_may_need_avx(self):
         keeps = [*(f"{number:x}:      \tvextractf128\t$0x1, %ymm{number}, {32 + 16 * number:#x}(%rsp)" for number in range(16)), "10:      \tvzeroupper",
