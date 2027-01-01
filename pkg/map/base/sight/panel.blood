@@ -17,10 +17,10 @@ priv fn value_of(node: game.values.modifier_breakdown.SourceNode, key: u32) -> i
 /// The raw number of a modifier at a place of the panel. A place that is there but does not name it has 0.
 pub fn panel_operand(frame: record.derive.Frame, kind: u8, owner: u64, ordinal: u32, key: u32) -> i64 fails { record.Invalid } {
     frame.check_reads(PANEL_NEEDS)?
-    let nodes = frame.loose_column(.DivisionPanelSources, "node")?
-    let .Some(at) = nodes.find_wide(panel_key(kind, owner, ordinal)) else { fail record.Invalid { why: "attrition operand $kind/$owner/$ordinal/$key absent" } }
+    let nodes = frame.sought_loose_column(.DivisionPanelSources, "node")?
+    let .Some(at) = nodes.find_told(panel_key(kind, owner, ordinal))? else { fail record.Invalid { why: "attrition operand $kind/$owner/$ordinal/$key absent" } }
     let held: Option<game.values.modifier_breakdown.SourceNode> = nodes.nested(at)?
-    let .Some(node) = held else { fail record.Invalid { why: std.text.from_utf8_lossy(frame.loose_column(.DivisionPanelSources, "reason")?.bytes(at)) } }
+    let .Some(node) = held else { fail record.Invalid { why: std.text.from_utf8_lossy(frame.sought_loose_column(.DivisionPanelSources, "reason")?.bytes(at)) } }
     value_of(node, key)
 }
 /// The same as it counts for the recording's game.

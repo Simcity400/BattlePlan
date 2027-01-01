@@ -83,6 +83,29 @@ test "rows that are asked for again are those of their hour, however far on it i
     }
 }
 
+/// Two who ask by turns, each in a run of its own: no keys are made again for it. Those of a run that both have left go.
+test "the keys of two runs that are asked by turns both stay" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (kept, one, other) = (record.hour.Kept.nothing(), RowBook.new(), RowBook.new())
+        let all = (record.file.Key { high: 0, low: 0 }, record.file.Key { high: std.u64.MAX, low: std.u64.MAX })
+        let asked = [RowsAsked { wanted: wanted_of(known.table, "*"), keys: [all] } for known in known_tables(on)]
+        let held_runs = [0u64, 0]
+        for hour in 0i32..4 {
+            let _ = one.read(on, kept, asked, record.file.RunHour { run: 1, hour: 1_490 + hour })
+            let _ = other.read(on, kept, asked, record.file.RunHour { run: 2, hour: 8_700 + hour })
+            held_runs = std.sync.Shared.with_mutex(on.container.run_keys) { mut keys => [keys.count({ held => held.run == run }) for run in [1u32, 2]] }
+            assert held_runs[0] > 0 && held_runs[0] == held_runs[1]
+        }
+    }
+}
+
 /// Every table of the hour asked by a frame that begins without rows: what it notes is what was asked, and once that is read the frame answers as one that has all of them.
 test "a frame notes the rows that nobody has read, and answers as the whole table when they are" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }

@@ -452,7 +452,7 @@ priv fn MapJob.work_in_turn(move job: MapJob, mut bench: MapBench, given: map.vi
     done
 }
 /// The counter already names the units. Selection only needs rows for sounds and the card
-/// looks up its members by key. Neither has to build or wait for a copy of the entire hour.
+/// looks up its members by key. Neither has to build the entire hour from nothing: that costs forty times what the next one costs out of this one.
 priv fn JobWhat.is_counter(what: JobWhat) -> bool {
     match what {
         .Click { ask, .. } => ask.what is .Counter(_)
@@ -467,7 +467,8 @@ priv fn JobWhat.is_counter(what: JobWhat) -> bool {
 /// With what the memory has of its hour.
 priv fn MapJob.look_and_work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, files: MapFiles) -> MapDone needs { MapWorking } {
     let .Some(at) = job.what.hour() else { return (move job).work(mut bench, given, files) }
-    let (ticket, makes) = (job.ticket, job.stands && !job.what.is_counter())
+    let is_near = given.state is .Some(shelf) && shelf.is_near(files.source.on, at, PLAYED_FROM_STATE.to_i64())
+    let (ticket, makes) = (job.ticket, job.stands && (is_near || !job.what.is_counter()))
     let own: Vec<MapJob> = [move job]
     let made = Vec.new_linear<MapDone>()
     given.look(files.source.on, at, makes) { kept => if (try own.pop()) is .Ok(one) { made.push_linear((move one).work(mut bench, given, MapFiles { kept, ..files })) } }
