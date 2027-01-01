@@ -230,6 +230,19 @@ class Runners(unittest.TestCase):
         self.assertEqual([(leg["name"], leg["stage"], leg["tests"]) for leg in legs],
                          [("test 1/2", True, True), ("test 2/2", True, True), ("blood", False, False), ("ship", True, False)])
 
+    def test_main_builds_the_same_programs_for_the_same_question_once(self):
+        pipeline = ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8"))
+        jobs = {job.name: job for job in pipeline.jobs}
+        built = [jobs[name] for name in ("ship-windows", "ship-windows-collector", "ship-windows-recorder")]
+
+        def names(*states):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return [decision.job.name for decision in ci.asked_once([ci.Decision(job, state) for job, state in zip(built, states)]) if decision.state == "run"]
+
+        self.assertEqual(names("run", "run", "run"), ["ship-windows", "ship-windows-collector"])
+        self.assertEqual(names("run", "skipped", "run"), ["ship-windows", "ship-windows-recorder"])
+        self.assertEqual(names("skipped", "run", "later"), ["ship-windows-collector"])
+
     def test_windows_machines_start_early_while_all_of_them_fit(self):
         leg = {"stage": False, "target": "linux"}, {"stage": True, "target": "windows"}
         for local, staged, early in ((13, 3, True), (14, 3, False), (6, 7, False), (4, 3, True)):
@@ -467,6 +480,7 @@ class Repository(unittest.TestCase):
                     *artifacts*) echo "$2" >> asked; echo 7 ;;
                     *actions/runs/7) echo $PASSED ;;
                     --paginate) echo "$3" >> asked; echo 0000000000000000000000000000000000000000; [ -z "$GREEN" ] || echo "$GREEN" ;;
+                    *workflows/ci.yml/runs*) echo "$2" >> asked; echo 0000000000000000000000000000000000000000; [ -z "$GREEN" ] || [ -n "$LATER" ] || echo "$GREEN" ;;
                   esac
                 }
                 """
@@ -490,7 +504,12 @@ class Repository(unittest.TestCase):
             self.assertIn(f"name={merged['mark']}&", Path(folder, "asked").read_text(encoding="utf-8"), "main asks for the mark that the pull request leaves")
             Path(folder, "asked").unlink()
             self.assertEqual(outputs("push", green="1" * 40)["everything"], "--everything", "no commit of this history was ever green")
-            self.assertEqual(len(Path(folder, "asked").read_text(encoding="utf-8").splitlines()), 1, "one question, however long the history is")
+            self.assertEqual(len(Path(folder, "asked").read_text(encoding="utf-8").splitlines()), 2, "the newest runs, and all of them when none of those is in this history")
+            Path(folder, "asked").unlink()
+            self.assertEqual(outputs("push", green=parent)["base"], parent)
+            self.assertEqual(Path(folder, "asked").read_text(encoding="utf-8").count("workflows/ci.yml/runs"), 1, "the newest runs answer alone, however long the history is")
+            with patch.dict(os.environ, LATER="1"):
+                self.assertEqual(outputs("push", green=parent)["base"], parent, "a green commit that only the older pages name is found as well")
             for name, found in (("the run did not pass", outputs("push", green=parent)), ("the parent is not green", outputs("push", green=older, passed="7")), ("nightly", outputs("schedule", green=parent, passed="7"))):
                 self.assertNotIn("tested", found, name)
 

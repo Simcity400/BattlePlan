@@ -21,7 +21,6 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1])]
 from check_support import workspace
 from tickets import Refused
 
-SKIPPED = {".blood", "build", "node_modules"}
 COMMENT = re.compile(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*')
 NAME = re.compile(r'\bPackage\s*\{\s*(?:\w+:\s*(?:"[^"]*"|\.?\w+)\s*,?\s*)*?name:\s*"([^"]+)"')
 MEMBERS = re.compile(r"\bmembers:\s*\[([^\]]*)\]")
@@ -71,6 +70,12 @@ def read(text):
     return name[1], frozenset(found["deps"]), frozenset(found["test_deps"])
 
 
+def is_generated(path):
+    """Whether a path in the workspace lies in what builds leave there: its `build` at the top, and a store of the compiler anywhere. A folder
+    of ours may be called `build` as well, as pkg/exe/build is."""
+    return path.parts[0] == "build" or any(part.startswith(".blood") or part == "node_modules" for part in path.parts)
+
+
 def manifests(tree):
     """The package.blood of every member that workspace.blood names, in the order of their folders."""
     members = MEMBERS.search(without_comments((tree / "workspace.blood").read_text(encoding="utf-8")))
@@ -78,7 +83,7 @@ def manifests(tree):
         raise Refused(f"{tree / 'workspace.blood'} names no members")
     globs = re.findall(r'"([^"]+)"', members[1])
     return sorted({path for glob in globs for path in tree.glob(f"{glob}/package.blood")
-                   if not SKIPPED.intersection(path.relative_to(tree).parts)})
+                   if not is_generated(path.relative_to(tree))})
 
 
 def has_tests(folder):

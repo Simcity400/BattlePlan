@@ -503,6 +503,21 @@ def matrix_legs(pipeline, decisions):
     return legs
 
 
+def asked_once(decisions):
+    """The decisions without a job that builds the same programs as one before it and asks them the same: main has a wider reason for a
+    job that requests have as well."""
+    kept, asked = [], set()
+    for decision in decisions:
+        question = decision.job.group, frozenset(decision.job.programs), decision.job.command
+        if decision.state == "run" and decision.job.programs:
+            if question in asked:
+                print(f"{decision.job.name} asks what another job asks of the same programs")
+                continue
+            asked.add(question)
+        kept.append(decision)
+    return kept
+
+
 def with_the_rest(legs):
     """Whether the Windows machines start with their builds, and take each program the moment it is there: as long as all of them
     together stay below what GitHub gives a public repository at once. And which machine leaves the mark that main looks for: one
@@ -521,6 +536,7 @@ def changes(args):
     if args.tested:
         decisions = [decision for decision in decisions if decision.job.tier != "check"]
         print("a pull request's run already passed the check tier on these files and this parent, so it does not run again")
+    decisions = asked_once(decisions)
     legs = matrix_legs(ctx.pipeline, decisions)
     held = [each for each in legs if each["after_draft"]] if args.draft else []
     if held:

@@ -40,6 +40,17 @@ class Faults(unittest.TestCase):
         self.assertEqual(self.kinds("fn stop() {\n    std.os.exit(0)\n}\n"), [])
         self.assertEqual(self.kinds("fn stop() {\n    std.os.exit(0)\n}\n", "pkg/a/a_tests.blood"), [(2, "ends")])
 
+    def test_a_file_of_ours_in_a_folder_called_build_is_looked_at(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(faults, "TREE", Path(folder)):
+            for name in ("pkg/exe/build/build.blood", "pkg/exe/.blood-fresh/left.blood"):
+                path = Path(folder, name)
+                path.parent.mkdir(parents=True)
+                path.write_text("fn f() {\n    try save()\n    done()\n}\n", encoding="utf-8")
+            for asked in ([], ["pkg/exe/build/build.blood"]):
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertEqual(faults.main(asked or ["pkg"]), 1)
+                self.assertEqual(said.getvalue().strip(), "pkg/exe/build/build.blood:2: dropped: try save()")
+
     def test_the_command_says_which_file_and_line(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(faults, "TREE", Path(folder)):
             path = Path(folder, "pkg", "a", "a.blood")

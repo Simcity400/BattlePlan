@@ -60,6 +60,10 @@ class Graph(unittest.TestCase):
         self.write("pkg/map/layers.blood", 'namespace map\n@target(os: "windows") test "empty" {}\n')
         self.assertTrue(graph.packages(self.root)["map"].has_tests)
 
+    def test_a_folder_of_ours_may_be_called_build_and_what_builds_leave_is_passed_over(self):
+        for path, generated in (("pkg/exe/build/build.blood", False), ("pkg/build/package.blood", False), ("build/release/a.blood", True), ("pkg/a/.blood-fresh/b.blood", True), ("apps/a/node_modules/c.blood", True)):
+            self.assertEqual(graph.is_generated(Path(path)), generated, path)
+
     def test_a_path_belongs_to_the_deepest_package(self):
         self.package("pkg/record/inner", "never a member")
         found = graph.packages(self.root)

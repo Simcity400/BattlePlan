@@ -154,9 +154,12 @@ command = ["{python}", "tools/check-e2e-list.py"]
 name = "faults"
 group = "linux"
 tier = "check"
+kind = "files"
 toolchain = "python"
-inputs = ["pkg/**/*.blood", "apps/**/*.blood", "tools/blood/faults.py", "tools/blood/source.py"]
-command = ["{python}", "tools/blood/faults.py"]
+inputs = ["pkg/**/*.blood", "apps/**/*.blood"]
+shared = ["tools/blood/faults.py", "tools/blood/graph.py", "tools/blood/source.py", "tools/check_support.py"]
+command = ["{python}", "tools/blood/faults.py", "{files}"]
+whole = ["{python}", "tools/blood/faults.py"]
 
 [[job]]
 name = "game-content"
