@@ -11,13 +11,21 @@ enum Tri { Unknown, No, Yes }
 priv fn Tri.of(answer: Option<bool>) -> Tri { if answer is .Some(yes) { if yes { .Yes } else { .No } } else { .Unknown } }
 priv fn Tri.told(tri: Tri) -> Option<bool> { match tri { .Unknown => .None, .No => .Some(false), .Yes => .Some(true) } }
 
-/// It rests on `VariantDefinitions` and `LexicalTokens` alone and costs a pass over all designs, some 300 us late in a campaign. A desk
-/// that keeps it (F3, `DeskPart.Reworks`) works it out only when a design was made.
+/// It rests on `VariantDefinitions` and `LexicalTokens` alone and costs a pass over all designs and an order of them, more than all
+/// else that a list of made equipment costs. So it is kept until a design is made (`ReworksKept`).
 pub struct ReworkTargets {
     /// By type, then as `Lineage` orders them.
     designs: Vec<Lineage>
     /// Some design is of a type whose word was not recorded, so it may belong to any type.
     has_unknown: bool
+}
+/// What an answer keeps of them for the next hour, and for which hours they are right.
+pub struct ReworksKept { run: u32, held: record.hour.Held, targets: Vec<ReworkTargets> }
+pub fn ReworksKept.nothing() -> ReworksKept { ReworksKept { run: 0, held: facts.kit.no_hour(0), targets: [] } }
+/// Before the answer of an hour.
+fn ReworksKept.go_to(mut kept: ReworksKept, at: record.file.RunHour) {
+    if kept.run != at.run || !kept.held.holds(at.hour) { kept.targets = [] }
+    kept.run = at.run
 }
 pub const REWORK_READS: [facts.kit.Field; 6] = [ARCHETYPE, DESIGN_TOKEN, DESIGN_FLAGS, REWORK_ORIGIN, DESIGN_RECORD, facts.shared.LITERAL]
 priv const REWORK_ORIGIN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("origin_link")
@@ -105,25 +113,28 @@ priv fn roots_of(hulls: [Hull]) -> (Vec<u32>, Vec<u32>, bool) {
 }
 
 /// 1 or 0 for a type by the number of its word, or why it is not known. Nothing for a type that the recording does not spell.
-fn can_be_reworked(tables: facts.kit.Tables, token: u32, mut targets: Vec<ReworkTargets>) -> facts.kit.Figure needs { facts.kit.Content } {
+fn can_be_reworked(tables: facts.kit.Tables, token: u32, mut kept: ReworksKept) -> facts.kit.Figure needs { facts.kit.Content } {
     let .Ok(kind) = facts.shared.spelled(tables, token) else { return .Nothing }
-    word_can_be_reworked(tables, kind, token, mut targets)
+    word_can_be_reworked(tables, kind, token, mut kept)
 }
-/// The same for a word that is known. `targets`: a list that is empty until somebody needs them.
-fn word_can_be_reworked(tables: facts.kit.Tables, kind: str, token: u32, mut targets: Vec<ReworkTargets>) -> facts.kit.Figure needs { facts.kit.Content } {
+/// The same for a word that is known. `kept`: has none until somebody needs them.
+fn word_can_be_reworked(tables: facts.kit.Tables, kind: str, token: u32, mut kept: ReworksKept) -> facts.kit.Figure needs { facts.kit.Content } {
     match facts.kit.Content.equipment_reworkable(kind, .Archetype) {
         .Err(why) => return facts.kit.Figure.missing(why)
         .Ok(.Some(yes)) => return .Known(if yes { 1 } else { 0 })
         .Ok(.None) => ()
     }
-    if targets.is_empty() { targets.push(ReworkTargets.at(tables)) }
+    if kept.targets.is_empty() {
+        kept.targets.push(ReworkTargets.at(tables))
+        kept.held = tables.held(REWORK_READS)
+    }
     let unknown = "The recording lacks the design lineage for equipment type $kind"
-    let first = targets[0].designs.view_of().partition_point({ one => one.archetype < token })
-    if first == targets[0].designs.len() || targets[0].designs[first].archetype != token { return facts.kit.Figure.missing(unknown) }
+    let first = kept.targets[0].designs.view_of().partition_point({ one => one.archetype < token })
+    if first == kept.targets[0].designs.len() || kept.targets[0].designs[first].archetype != token { return facts.kit.Figure.missing(unknown) }
     let lacking: Option<str> = .None
     let at = first
-    while at < targets[0].designs.len() && targets[0].designs[at].archetype == token {
-        let one = targets[0].designs[at]
+    while at < kept.targets[0].designs.len() && kept.targets[0].designs[at].archetype == token {
+        let one = kept.targets[0].designs[at]
         at += 1
         let .Ok(.Some(own)) = facts.shared.spelling(tables, one.equipment) else { lacking = .Some(unknown.clone()); continue }
         let target = game.values.equipment.ReworkTarget.Design { parent: one.parent.told(), shared_ship_root: one.shared_hull.told(), domestic: one.domestic.told() }
@@ -134,6 +145,6 @@ fn word_can_be_reworked(tables: facts.kit.Tables, kind: str, token: u32, mut tar
             .Err(why) => lacking = .Some(why.clone())
         }
     }
-    if targets[0].has_unknown { lacking = .Some(unknown.clone()) }
+    if kept.targets[0].has_unknown { lacking = .Some(unknown.clone()) }
     if lacking is .Some(why) { facts.kit.Figure.missing(why) } else { .Known(0) }
 }

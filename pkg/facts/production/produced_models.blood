@@ -287,7 +287,8 @@ priv struct RocketMade { variant: u64, made: game.model.production_detail.Rocket
 /// Some 4,000 rows: fifteen columns of them come to some 200 us in a frame for all, which a race of countries asks, and 5 us for one
 /// country. The Rust app keeps the decoded rows of two hours (`Produced::read_cached`) because it packs them into texts and reads them
 /// back; nothing is packed here.
-pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: ModelTotals, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: ModelTotals, which: facts.kit.Which, mut lineage: ReworksKept) -> facts.kit.Answer needs { facts.kit.Content } {
+    lineage.go_to(at)
     if produced_models_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, MODEL_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
     let coverage = MadeCoverage.at(tables)
@@ -304,13 +305,13 @@ pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
         push_country_row(mut answer, tables, coverage, slot, own, (if recorded { WAS_RECORDED } else { 0 }) | (if coverage.has_rockets { HAS_ROCKETS } else { 0 }))
         shown.push((slot, own))
     }
-    let types = TypesMade { reworks: Map.new(), targets: [], kinds: Map.new() }
+    let types = TypesMade { reworks: Map.new(), kinds: Map.new() }
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     for one in shown {
         for made in before.designs_of(tables, one.1) {
             let kept: Option<KeptModelLook> = if made.archetype is .None { before.kept_look(one.1, 1, made.variant) } else { .None }
             let token = if kept is .Some(own) { own.token } else { archetype_of(definitions, made.archetype ?? 0, made.variant) }
-            push_model_row(mut answer, tables, before, one.0, .Design(made.variant), token, kept, mut types)
+            push_model_row(mut answer, tables, before, one.0, .Design(made.variant), token, kept, mut types, mut lineage)
             for purpose in 0..4u64 {
                 let column = COUNTS_FROM + purpose * 3
                 let .Some(row) = made.rows[purpose] else { for next in 0..3u64 { answer.push_said(column + next, 0, facts.kit.NOTHING) }; continue }
@@ -322,7 +323,7 @@ pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
         for made in before.rockets_of(tables, coverage, one.1) {
             let kept: Option<KeptModelLook> = if !made.is_now { before.kept_look(one.1, 2, made.variant) } else { .None }
             let token = if kept is .Some(own) { own.token } else { archetype_of(definitions, 0, made.variant) }
-            push_model_row(mut answer, tables, before, one.0, .Rocket(made.variant), token, kept, mut types)
+            push_model_row(mut answer, tables, before, one.0, .Rocket(made.variant), token, kept, mut types, mut lineage)
             answer.push_said(COUNTS_FROM, made.made.units, 0)
             answer.push_said(COUNTS_FROM + 1, if made.made.units_exact { 1 } else { 0 }, 0)
             answer.push_said(COUNTS_FROM + 2, made.made.spent, 0)
@@ -437,7 +438,7 @@ priv fn push_country_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables,
     for _ in 0..3u64 { answer.ids.push(.Nothing) }
 }
 /// What is worked out once for the designs of an answer, by the word of their type or of their equipment.
-priv struct TypesMade { reworks: Map<u32, (i64, u16)>, targets: Vec<ReworkTargets>, kinds: Map<(u32, bool), i64> }
+priv struct TypesMade { reworks: Map<u32, (i64, u16)>, kinds: Map<(u32, bool), i64> }
 /// The recorded capital ship flag takes precedence over the type's category.
 priv const CAPITAL_SHIP: i64 = 64
 /// What `MODEL_KIND` holds for a design: the category that `facts.shared.Designs` gives it.
@@ -455,7 +456,7 @@ priv fn TypesMade.kind(mut types: TypesMade, tables: facts.kit.Tables, variant: 
     kind
 }
 /// The first two figures, the last one, the key and the ids of a design's row.
-priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, before: ModelTotals, slot: u32, what: ModelRow, token: u32, kept: Option<KeptModelLook>, mut types: TypesMade) needs { facts.kit.Content } {
+priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, before: ModelTotals, slot: u32, what: ModelRow, token: u32, kept: Option<KeptModelLook>, mut types: TypesMade, mut lineage: ReworksKept) needs { facts.kit.Content } {
     let (kind, variant): (u64, u64) = match what { .Rocket(variant) => (2, variant), .Design(variant) => (1, variant), .Country => (0, 0) }
     answer.keys.push(facts.kit.RowKey { high: (slot.to_u64() << 32) | kind, low: variant })
     let kept_word: Option<str> = if kept is .Some(own) { before.kept_word(own) } else { .None }
@@ -463,7 +464,7 @@ priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, b
         if kept_word is .Some(word) { .Ok(.Some(word.clone())) } else { .Ok(.None) }
     } else if token == 0 { .Ok(.None) } else { facts.shared.spelling(tables, token) }
     if kept is .None && types.reworks.get_cloned(token) is .Some(held) { answer.push_said(MODEL_REWORKS, held.0, held.1) } else {
-        answer.push(MODEL_REWORKS, if spelled is .Ok(.Some(word)) { word_can_be_reworked(tables, archetype_word(word), token, mut types.targets) } else { facts.kit.Figure.missing(NO_MODEL_TYPE) })
+        answer.push(MODEL_REWORKS, if spelled is .Ok(.Some(word)) { word_can_be_reworked(tables, archetype_word(word), token, mut lineage) } else { facts.kit.Figure.missing(NO_MODEL_TYPE) })
         if kept is .None {
             let last = answer.figures[MODEL_REWORKS].units.len() - 1
             types.reworks.insert(token, (answer.figures[MODEL_REWORKS].units[last], answer.figures[MODEL_REWORKS].said[last]))

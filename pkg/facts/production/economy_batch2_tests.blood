@@ -166,7 +166,8 @@ test "point 113a: produced_models keeps design name and type from earlier run" {
     let t2 = facts.kit.standing(20, fields, [links_m, holders_m, countries_extra, totals2, wholes, cov, rockets, words2, defs2, appearance, reserved, parties, politics, factions, members, states])
     let desk2 = facts.shared.Desk.of(t2, [.Holding, .Vacant, .Designs], record.file.RunHour { run: 1, hour: 20 })
     provide { facts.kit.Plain(.Ok(12)) } {
-        let ans = produced_models(t2, desk2, record.file.RunHour { run: 1, hour: 20 }, banked, .All)
+        let kept = ReworksKept.nothing()
+        let ans = produced_models(t2, desk2, record.file.RunHour { run: 1, hour: 20 }, banked, .All, mut kept)
         assert ans.keys.len() == 2
         let names = produced_models_names(t2, desk2, ans, [1u32])
         assert names.texts[MODEL_NAME][0] is .Some(.Known(n)) && n.text() == "Kar 98k"
@@ -691,11 +692,16 @@ test "main7: produced_models counts country zero rocket output except world sent
     let desk8 = facts.shared.Desk.of(t8, [.Holding, .Vacant, .Designs], b2_at(8))
     let deskw = facts.shared.Desk.of(tw, [.Holding, .Vacant, .Designs], b2_at(16))
     provide { facts.kit.Plain(.Ok(12)) } {
-        let a0 = produced_models(t0, desk0, b2_at(0), ModelTotals.nothing(), .All)
-        let a8 = produced_models(t8, desk8, b2_at(8), ModelTotals.nothing(), .All)
-        let aw = produced_models(tw, deskw, b2_at(16), ModelTotals.nothing(), .All)
-        let ac1 = produced_models(tw, deskw, b2_at(16), carried_one, .All)
-        let acw = produced_models(tw, deskw, b2_at(16), carried_world, .All)
+        let kept = ReworksKept.nothing()
+        let a0 = produced_models(t0, desk0, b2_at(0), ModelTotals.nothing(), .All, mut kept)
+        let kept = ReworksKept.nothing()
+        let a8 = produced_models(t8, desk8, b2_at(8), ModelTotals.nothing(), .All, mut kept)
+        let kept = ReworksKept.nothing()
+        let aw = produced_models(tw, deskw, b2_at(16), ModelTotals.nothing(), .All, mut kept)
+        let kept = ReworksKept.nothing()
+        let ac1 = produced_models(tw, deskw, b2_at(16), carried_one, .All, mut kept)
+        let kept = ReworksKept.nothing()
+        let acw = produced_models(tw, deskw, b2_at(16), carried_world, .All, mut kept)
         assert a0.population.unplaced == 2
         assert a8.population.unplaced == 1
         assert aw.population.unplaced == 0
