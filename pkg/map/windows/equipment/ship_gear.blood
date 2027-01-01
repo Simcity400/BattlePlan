@@ -1,0 +1,202 @@
+/// Auto Design tests a copy of the ship. A preview in the module list
+/// changes the figures on screen, but not the ship the button would change.
+namespace map.windows.equipment
+
+struct ShipGear {
+    edit: Edit
+    fit: Result<ShipResult, str>
+    company_changes: Option<bool> = .None
+}
+
+fn Site.ship_gear(site: Site, design: Design, mut cache: Vec<ShipGear>) -> Result<bool, str> {
+    if site.hour.kind != .Ship { return .Ok(true) }
+    if cache.is_empty() || design.edit.changes_design(cache[0].edit) {
+        cache = [ShipGear { edit: design.edit.clone(), fit: kept(try site.proposed_ship(design)) }]
+    }
+    // The company's conditions can demand more tables for the same hour.
+    // Retry those conditions without fitting all the modules again.
+    match cache[0].fit {
+        .Err(why) => .Err(why.clone())
+        .Ok(.NoFit) => .Ok(false)
+        .Ok(.Changed) => .Ok(true)
+        .Ok(.Same(company)) => {
+            if cache[0].company_changes is .Some(answer) { return .Ok(answer) }
+            let answer = kept(try site.ship_company_changes(design, company))
+            if answer is .Ok(changed) { cache[0].company_changes = .Some(changed) }
+            answer
+        }
+    }
+}
+
+priv fn Site.proposed_ship(site: Site, design: Design) -> ShipResult fails { content.Refused } {
+    let groups: [ShipPlans] = match site.given.files.ship_plans { .Ok(own) => own, .Err(why) => fail refused(why) }
+    if groups.is_empty() { return .NoFit }
+    let .Some(country) = site.hour.slot else { fail refused("The country that designed the ship is unknown at this hour.") }
+    let tag = std.text.ascii_lower_str(tag_at(site.given.frame, site.given.lists.countries, country))
+    let database = site.database
+    let hull: view content.names.equipment.Equipment = database.equipment[design.at]
+    let scored: Vec<ScoredShip> = []
+    let evaluator = script.triggers.Evaluator.new()
+    for group in 0..groups.len() {
+        let plans: view ShipPlans = groups[group]
+        if !plans.admits(tag)? { continue }
+        for index in 0..plans.plans.len() {
+            let plan: view ShipPlan = plans.plans[index]
+            let .Some(target) = database.get(plan.hull) else { continue }
+            if target != design.at && hull.archetype != .Some(target) { continue }
+            if design.fitting.now is .None { fail refused("The ship's fitted modules are not known at this hour.") }
+            if !plan.requirements_met(database, design.fitting) { continue }
+            if !plan.enable.is_empty() {
+                let scripts = match site.given.scripts { .Ok(own) => own, .Err(why) => fail refused(why.to_owned()) }
+                let scopes = script.triggers.Scopes.of(.Country(country))
+                let enabled = evaluator.evaluate(scripts.given, plan.enable, scopes).decided() catch { why => fail refused("AI equipment for ${plan.hull}: ${why.message}") }
+                if !enabled { continue }
+            }
+            if plan.unsupported is .Some(why) { fail refused(why) }
+            let weight = site.fixed("NAI", "EQUIPMENT_UPGRADE_VARIANT_MATCH_SCORE_FACTOR")?
+            let score = plan.score(database, design.fitting, weight)?
+            if score >= 100 { scored.push(ScoredShip { group, index, target, score }) }
+        }
+    }
+    if scored.is_empty() { return .NoFit }
+    let unlocked = match design.unlocked {
+        .Some(.Ok(known)) => known.clone()
+        .Some(.Err(why)) => fail refused(why)
+        .None => site.unlocked_modules()?
+    }
+    for name in unlocked {
+        site.given.files.withheld.key(name)?
+        if database.module_design(name) is .None { fail refused("Unknown unlocked module $name") }
+    }
+    let fit = ShipFit { database, current: design.fitting, unlocked, withheld: site.given.files.withheld }
+    fit.result(groups, scored, design.categories, { built, role => site.accepts_ship(built, role) })?
+}
+
+/// The proposed variant needs an unlocked kind of unit that can use it.
+priv fn Site.accepts_ship(site: Site, built: Fitting, role: u64) -> Option<bool> {
+    let .Ok(units) = site.hour.units else { return .None }
+    let unit = unit_for(units, site.hour.design.archetype_token, role, { token =>
+        let count: i32 = 0
+        let possible: i32 = 0
+        let name = site.word(token)
+        for (_, held) in built.slots {
+            let .Some(module) = held else { continue }
+            if name is .Some(key) && names_module(site.database, key, module) { count += 1 }
+            if name is .None { possible += 1 }
+        }
+        (count, count + possible)
+    })?
+    .Some(unit.is_some())
+}
+
+/// Auto Design refreshes the existing company or selects one for a vacant
+/// place. Only whether one wins matters in that case.
+priv fn Site.ship_company_changes(site: Site, design: Design, preferred: Option<str>) -> bool fails { content.Refused } {
+    if site.hour.dlc_mask is .Err(why) { fail refused(why) }
+    if !site.has_dlc(game.values.native.dlc_feature.ARMS_AGAINST_TYRANNY) { return false }
+    if site.hour.no_state() is .Some(why) { fail refused(why) }
+    // Look up the preferred team in the creator's roster.
+    // A licensed design bars new assignments.
+    if preferred is .Some(name) && !site.is_licensed() {
+        let rows: Vec<record.tables.domains.economy.IndustrialOrganisationRow> = all_rows(site.given.frame)?
+        for row in rows {
+            if row.country != site.hour.design.creator_link { continue }
+            let .Some(token) = site.word(row.token) else { fail refused("Unknown design team token ${row.token}") }
+            if !std.text.eq_ignore_ascii_case(name, token) { continue }
+            if design.company is .Unknown { why } { fail refused(why) }
+            if design.company is .Known(held) && held.id == row.organisation { break }
+            return true
+        }
+    }
+    match design.company {
+        .Unknown { why } => fail refused(why)
+        .Known(_) => match design.renewable {
+            .Ok(renewal) => renewal.is_some()
+            .Err(why) => fail refused(why)
+        }
+        .None => {
+            if site.is_licensed() { return false }
+            let possible = site.has_team(design.at) catch {
+                record.Invalid { why } => fail refused(why)
+                content.Refused { why } => fail refused(why)
+            }
+            if !possible { return false }
+            let defines = site.defines()?
+            let limited = defines.boolean("NIndustrialOrganisation", "ENABLE_TASK_CAPACITY") catch { failure => fail refused(failure.why) }
+            if limited { fail refused("Auto Design cannot establish the company's remaining task capacity (ENABLE_TASK_CAPACITY).") }
+            true
+        }
+    }
+}
+
+fn ShipPlans.admits(group: ShipPlans, tag: str) -> bool fails { content.Refused } {
+    if tag.is_empty() && (!group.available.is_empty() || !group.blocked.is_empty()) { fail refused("The ship designer's country tag is unknown.") }
+    !group.blocked.contains(tag) && (group.available.is_empty() || group.available.contains(tag))
+}
+
+@derive(Copy)
+struct ScoredShip { group: u64, index: u64, target: u64, score: i64 }
+
+/// Rank roles by their closest design. Then try every design of those
+/// roles, including second choices if a fit fails.
+fn ranked_roles(groups: [ShipPlans], scored: [ScoredShip]) -> Vec<(str, i64)> {
+    let best: i64 = 0
+    for one in scored { best = std.num.max(best, one.score) }
+    let cutoff = std.num.min(best, std.num.max(40_000, scaled(best, 75_000)))
+    let roles: Vec<(str, i64)> = []
+    for one in scored {
+        if one.score < cutoff { continue }
+        for role in groups[one.group].roles {
+            if std.slice.find_index(roles, { pair => pair.0 == role }) is .Some(at) {
+                roles[at].1 = std.num.max(roles[at].1, one.score)
+            } else { roles.push((role.clone(), one.score)) }
+        }
+    }
+    roles.sort_by { a, b => b.1.cmp(a.1) }
+    roles
+}
+
+fn ShipPlan.requirements_met(plan: ShipPlan, database: content.names.equipment.Database, current: Fitting) -> bool {
+    for need in plan.requirements {
+        if !std.slice.any(current.slots, { part => matches_target(database, need, part.1) }) { return false }
+    }
+    true
+}
+
+/// Without requested levels the upgrade component has full marks.
+/// The game truncates before scaling by 0.99.
+fn ShipPlan.score(plan: ShipPlan, database: content.names.equipment.Database, current: Fitting, weight: i64) -> i64 fails { content.Refused } {
+    let count: i64 = 0
+    for (slot, held) in current.slots {
+        if plan.slot(slot) is .Some(targets_) {
+            if matches_target(database, targets_, held) { count += 1 }
+        } else if held is .Some(module) && std.slice.any(plan.allowed, { name => names_module(database, name, module) }) { count += 1 }
+    }
+    let slots = if current.slots.is_empty() { 0i64 } else { count * SCALE / current.slots.len().to_i64() }
+    if weight < 0 || weight > std.i64.MAX / SCALE - SCALE { fail refused("Unsupported EQUIPMENT_UPGRADE_VARIANT_MATCH_SCORE_FACTOR: $weight") }
+    1_000 + scaled((slots + weight) * SCALE / (SCALE + weight), 99_000)
+}
+
+fn ShipPlan.slot(plan: ShipPlan, slot: str) -> Option<[ModuleTarget]> from { plan } {
+    for (key, choices) in plan.slots { if content.parser.same_word(key, slot) { return .Some(choices) } }
+    .None
+}
+
+priv fn names_module(database: content.names.equipment.Database, name: str, module: str) -> bool {
+    content.parser.same_word(name, module) || (database.module_design(module) is .Some(part) && content.parser.same_word(name, part.category))
+}
+
+fn matches_target(database: content.names.equipment.Database, targets_: [ModuleTarget], held: Option<str>) -> bool {
+    for target in targets_ {
+        if target.name == "empty" {
+            if (target.operator == .Equals && held is .None) || (target.operator == .Greater && held is .Some(_)) { return true }
+        } else if held is .Some(module) {
+            match target.operator {
+                .Equals => if names_module(database, target.name, module) { return true }
+                .Greater => if ancestors(database, module).contains(target.name) { return true }
+                .Less => if ancestors(database, target.name).contains(module) { return true }
+            }
+        }
+    }
+    false
+}

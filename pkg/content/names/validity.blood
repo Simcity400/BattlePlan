@@ -83,10 +83,18 @@ priv fn Database.assigned(database: Database, name: [u8], what: str) -> content.
 pub fn Database.permitted_role_mask(database: Database, equipment: Equipment, assignments: [content.names.equipment.validity.Assignment]) -> u64 fails { content.Refused } {
     if database.lost is .Some(reason) { fail content.Refused { why: reason.clone() } }
     if equipment.module_slots.len() == 0 { return database.category(equipment) }
-    let modules: Vec<content.names.equipment.design.ModuleDesign> = []
-    for row in assignments { modules.push(database.assigned(row.module, "role content")?) }
-    let mask = database.category(database.equipment[equipment.family])
-    for module in modules { mask = mask | module.allow_types }
+    database.fitted_category(equipment, assignments, .None)?
+}
+/// Apply the fitted modules to the requested role. The set of
+/// permitted roles starts with the family's mask and every module's grants.
+pub fn Database.fitted_category(database: Database, equipment: Equipment, assignments: [content.names.equipment.validity.Assignment], role: Option<u64>) -> u64 fails { content.Refused } {
+    let mask = role ?? database.category(database.equipment[equipment.family])
+    let forbidden: Vec<u64> = []
+    for row in assignments {
+        let module = database.assigned(row.module, "role content")?
+        if role is .None { mask = mask | module.allow_types }
+        forbidden.push(module.forbid_types)
+    }
     let allowed: u64 = if equipment.archetype is .Some(archetype) { database.equipment[archetype].allowed_types } else { 0 }
     let blocked: u64 = if allowed == 0 { 0 } else { ~allowed }
     let deciding: Option<Vec<u8>> = .None
@@ -95,7 +103,7 @@ pub fn Database.permitted_role_mask(database: Database, equipment: Equipment, as
         if deciding is .Some(slot) && !is_same(assignments[at].slot, slot) { continue }
         let added = database.module_category(assignments[at].module) ?? 0
         mask = mask | added
-        blocked = blocked | modules[at].forbid_types
+        blocked = blocked | forbidden[at]
         if deciding is .Some(_) {
             blocked = blocked | ~added
             break

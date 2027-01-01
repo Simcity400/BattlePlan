@@ -24,7 +24,8 @@ priv struct FileKeys { path: Vec<u8>, digest: [u8; 32], keys: Vec<str> }
 @derive(Copy, Eq)
 enum NameKind { Texts, Scripts, Folders }
 /// Below these folders lie the scripts that say how something is called, or whose order gives a recorded number its name.
-priv const NAMING: [str; 59] = [
+priv const NAMING: [str; 60] = [
+    "common/ai_equipment/"
     "common/abilities/", "common/autonomous_states/", "common/bop/", "common/characters/", "common/collections/", "common/combat_tactics.txt", "common/continuous_focus/", "common/country_leader/", "common/decisions/", "common/doctrines/", "common/dynamic_modifiers/", "common/equipment_groups/", "common/factions/", "common/idea_tags/", "common/ideas/"
     "common/intelligence_agency_upgrades/", "common/map_modes/", "common/military_industrial_organization/", "common/modifiers/", "common/names/", "common/national_focus/", "common/occupation_laws/", "common/operation_phases/"
     "common/operation_tokens/", "common/operations/", "common/opinion_modifiers/", "common/raids/", "common/resistance_compliance_modifiers/", "common/scientist_traits/", "common/script_constants/", "common/scripted_effects/", "common/scripted_localisation/", "common/special_projects/", "common/state_category/", "common/technologies/"
@@ -69,7 +70,7 @@ priv const NAMES_AT_ONCE: u64 = 4 << 20
 priv const FILES_AT_ONCE: u64 = 512
 
 /// The form of the indexes that are made today. Older ones are read as long as campaigns have them.
-const NAMES_FORM: u8 = 7
+const NAMES_FORM: u8 = 8
 priv const WEATHER: str = "common/weather.txt"
 priv fn name_index(folder: str, hash: [u8; 32], kind: NameKind, language: str) -> (str, [u8; 32]) {
     index_path(folder, hash, kind, language, NAMES_FORM)
@@ -84,7 +85,7 @@ priv fn index_path(folder: str, hash: [u8; 32], kind: NameKind, language: str, f
 }
 /// From the folder of whoever asks, or from the recorder's, which saw the files while the campaign was played.
 fn index_of(name_caches: [str], hash: [u8; 32], kind: NameKind, language: str) -> Option<NameBook> needs { std.sys.Fs } {
-    for form in [NAMES_FORM, 6u8, 4u8] {
+    for form in [NAMES_FORM, 7u8, 6u8, 4u8] {
         for folder in name_caches {
             if folder.is_empty() { continue }
             let (path, key) = index_path(folder, hash, kind, language, form)
@@ -154,6 +155,7 @@ fn Layer.had(layer: Layer, lower: [u8]) -> Had {
     for kind in [NameKind.Scripts, NameKind.Texts] {
         if !covered_lower(lower) || !folders_of(kind).any({ folder => std.bytes.starts_with(lower, folder) }) || !is_candidate(kind, lower, own.language) { continue }
         if own.named.contains(lower.to_vec()) { return .Yes }
+        if own.form < 8 && below(lower, "common/ai_equipment") { return .Unknown }
         return if own.form == 4 && is_graph(lower) || own.form < 7 && lower == std.bytes.of_str(WEATHER) { .Unknown } else { .No }
     }
     .Unknown
@@ -425,6 +427,12 @@ fn Layers.name_sources(layers: Layers, kind: NameKind) -> NameSources needs { co
             }
             // Such an index lacks the weather and doesn't say so: neither that it was another one nor that there was one which is gone today.
             if kind == .Scripts && prior.form < 7 && layer.had(std.bytes.of_str(WEATHER)) != .No && why is .Some(reason) { out.unseen.push((std.bytes.of_str(WEATHER).to_vec(), reason.clone())) }
+            // Earlier indexes never counted the ship plans. A folder inventory
+            // can still establish that this mod contributed none.
+            if kind == .Scripts && prior.form < 8 && why is .Some(reason) {
+                let path = b"common/ai_equipment/?.txt"
+                if layer.had(path) != .No { out.unseen.push((path.to_vec(), reason.clone())) }
+            }
         } else {
             // Nobody saw a layer that merely differs as it was: its names of today are told.
             let withheld: Option<str> = if differs && doubt is .None { .None } else { why.clone() }

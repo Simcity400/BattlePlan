@@ -153,6 +153,35 @@ test "an index from before the weather was in it says of an updated and of a gon
     }
 }
 
+test "Auto Design knows when a mod's plans are gone even with an index made before it counted them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        for form in [NAMES_FORM, 7u8] {
+            let folder = std.r#test.TempDir.with_prefix("battleplan-ship-index")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let root = folder.path().replace("\\", "/")
+            installation(root)?
+            let plan = "common/ai_equipment/test.txt"
+            let file = "$root/steamapps/workshop/content/394360/111/$plan"
+            put(file, "patrol = { category = naval }")?
+            let (identity, packed) = remembered_in(root)?
+            for own in identity.mods {
+                let (path, _) = index_path("$root/cache", own.hash, .Scripts, "", NAMES_FORM)
+                let .Some(book) = index_of(["$root/cache"], own.hash, .Scripts, "") else { assert false; return }
+                assert book.files.any({ row => row.path == std.bytes.of_str(plan) })
+                if form == 7 {
+                    std.sys.Fs.remove(path)?
+                    let (older, key) = index_path("$root/cache", own.hash, .Scripts, "", form)
+                    NameBook.write(older, key, [])?
+                }
+            }
+            std.sys.Fs.remove(file)?
+            let mount = mounted_again(root, identity, packed)?
+            defer { let _ = mount.close() }
+            assert mount.layers().name_doubts().differs(["common/ai_equipment"]).is_some()
+        }
+    }
+}
+
 /// More files than are asked about one by one.
 priv fn many_ideas(root: str) needs { std.sys.Fs } fails { std.sys.IoError } { for at in 0..ASKED_BY_FOLDER * 2 { put("$root/steamapps/common/Game/common/ideas/idea_$at.txt", "ideas = { idea_$at = 1 }")? } }
 test "of many files that a kept piece rests on each one that was written since is noticed, through whatever name" {

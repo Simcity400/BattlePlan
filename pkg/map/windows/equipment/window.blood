@@ -14,6 +14,7 @@ pub struct EquipmentWindow {
     hour: Vec<Hour>
     recorded: Vec<Design>
     kept: Kept
+    gear: Vec<ShipGear> = []
     comparisons: Vec<ComparisonList> = []
     reference: Vec<Reference> = []
     /// The last design without a tried module, and what it was asked with.
@@ -28,12 +29,14 @@ pub fn EquipmentWindow.new() -> EquipmentWindow { EquipmentWindow { form: map.wi
 pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given: EquipmentGiven, mut source: S, mut portraits: Portraits, design: u64, view_: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C, sys.maths.C64 } fails { map.windows.host.Unshown } {
     let asked = Edit.read(view_.sub_view)?
     let paid = Edit.read(view_.saved_edit)?
-    if window.hour.is_empty() || window.number != design || window.hour_at != given.hour {
+    let another = window.number != design || window.hour_at != given.hour
+    if window.hour.is_empty() || another {
         window.hour = [Hour.read(given, design)?]
         window.number = design
         window.hour_at = given.hour
         window.recorded = []
         window.kept = Kept.nothing()
+        if another || !window.gear.is_empty() && window.gear[0].fit is .Err(_) { window.gear = [] }
         window.comparisons = []
         window.reference = []
         window.plain = []
@@ -112,7 +115,8 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
             }
         }
     }
-    site.write(mut window.form, mut source, mut portraits, shown, window.plain[0].3, view_, window.comparisons, window.reference, window.recorded[0], mut window.kept)
+    let automatic = site.ship_gear(window.plain[0].3, mut window.gear)
+    site.write(mut window.form, mut source, mut portraits, shown, window.plain[0].3, view_, window.comparisons, window.reference, window.recorded[0], automatic, mut window.kept)
     if given.scripts is .Ok(scripts) && scripts.given.world.lacks_rows() {
         // Scripts looked at a table whose rows nobody has made: what they said counts for nothing.
         window.hour = []
@@ -125,6 +129,7 @@ pub fn EquipmentWindow.show<S: DesignSource>(mut window: EquipmentWindow, given:
 fn EquipmentWindow.follow_scripts(mut window: EquipmentWindow, is_scripted: bool, lost: Option<str>) {
     if is_scripted != window.is_scripted || window.scripts_lost != lost {
         window.scripts_lost = lost.clone()
+        if !window.gear.is_empty() && window.gear[0].fit is .Err(_) { window.gear = [] }
         // Now the hour has tables that conditions asked for in vain before, or lacks them again. What was found out with them may not stay, or a hover would say another thing after a menu was open.
         window.kept.teams = []
         window.kept.grown = []
@@ -199,7 +204,7 @@ struct Scenery {
 }
 
 /// The whole window, as if it were new.
-priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form, mut source: S, mut portraits: Portraits, design: Design, original: Design, view_: map.windows.host.WindowView, comparisons: [ComparisonList], reference: [Reference], recorded: Design, mut kept_: Kept) needs { sys.maths.C, sys.maths.C64 } {
+priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form, mut source: S, mut portraits: Portraits, design: Design, original: Design, view_: map.windows.host.WindowView, comparisons: [ComparisonList], reference: [Reference], recorded: Design, automatic: Result<bool, str>, mut kept_: Kept) needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts, kind) = (site.given.given, site.given.given.texts, site.hour.kind)
     form.begin(given, kind.window(), view_)
     form.closes("close_button")
@@ -304,7 +309,7 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
 
     form.hide_all(["select_model_button"])
     site.write_renewal(mut form, design)
-    if kind.is_modular() { write_automatic(mut form, texts, design.newer, recorded.is_automatic, edit) }
+    if kind.is_modular() { write_automatic(mut form, texts, automatic, design.newer, recorded.is_automatic, edit) }
     // Disabled buttons have no action label. Read the resolved caption instead of the GUI's placeholders.
     let caption = label ?? text_or_key(texts, "SAVE")
     form.text(given, "save_button", caption)
@@ -505,7 +510,7 @@ priv fn upgrade_places(form: map.windows.host.Form, kind: Kind) -> Vec<u64> {
 
 /// The running game can generate a design and refresh it after research. In a
 /// replay these buttons still take the press and show the game's explanations.
-fn write_automatic(mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, newer: Option<Result<bool, str>>, recorded: Option<bool>, edit: Edit) {
+fn write_automatic(mut form: map.windows.host.Form, texts: content.texts.localisation.Localisation, automatic: Result<bool, str>, newer: Option<Result<bool, str>>, recorded: Option<bool>, edit: Edit) {
     let (title, body) = first_line(text_or_key(texts, "EQUIPMENT_DESIGNER_AUTO_BUTTON_DESC"))
     let actions: Vec<str> = []
     for key in ["EQUIPMENT_DESIGNER_AUTO_BUTTON_ACTION_TO_ADJUST", "EQUIPMENT_DESIGNER_AUTO_BUTTON_ACTION_TO_REPLACE"] {
@@ -517,8 +522,12 @@ fn write_automatic(mut form: map.windows.host.Form, texts: content.texts.localis
         if !later.is_empty() { ensure_line_ends(mut later, 2) }
         later.push(std.text.join(actions, "\n"))
     }
-    form.press("auto_button", map.windows.host.Press { act: .Order })
-    form.hover("auto_button", map.windows.host.Hover { title, body: non_empty(.Some(body)), later: non_empty(.Some(later)) })
+    if automatic is .Ok(true) { form.press("auto_button", map.windows.host.Press { act: .Order }) }
+    else { form.change("auto_button") { mut own => own.enabled = .Some(false) } }
+    form.hover("auto_button", map.windows.host.Hover {
+        title, body: non_empty(.Some(body)), later: non_empty(.Some(later))
+        missing: if automatic is .Err(why) { [why.clone()] } else { [] }
+    })
 
     let (upgrade, description) = first_line(text_or_key(texts, "EQUIPMENT_DESIGNER_AUTO_UPGRADE_BUTTON_DESC"))
     if newer is .Some(.Ok(true)) { form.press("auto_upgrade_button", map.windows.host.Press { act: .Order }) }

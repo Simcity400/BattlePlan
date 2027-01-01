@@ -1,0 +1,152 @@
+/// Apply the selected strategy in hull slot order. Earlier replacements
+/// can change the categories available to later ones.
+namespace map.windows.equipment
+
+@derive(Copy)
+struct ShipFit {
+    database: view content.names.equipment.Database
+    current: view Fitting
+    unlocked: [str]
+    withheld: view content.layers.reach.Catalogue
+}
+
+@derive(Eq)
+enum ShipResult { NoFit, Same(Option<str>), Changed }
+
+fn ShipFit.result(fit: ShipFit, groups: [ShipPlans], scored: [ScoredShip], categories: u64, accepts: (Fitting, u64) -> Option<bool>) -> ShipResult fails { content.Refused } {
+    let best: i64 = 0
+    let answer = ShipResult.NoFit
+    for (role, _) in ranked_roles(groups, scored) {
+        for one in scored {
+            let group: view ShipPlans = groups[one.group]
+            if one.score < best || !group.roles.contains(role) { continue }
+            let plan: view ShipPlan = group.plans[one.index]
+            let built = fit.apply_plan(plan)?
+            let target = fit.database.category(fit.database.equipment[one.target])
+            let parts: Vec<content.names.equipment.validity.Assignment> = []
+            for (slot, held) in built.slots {
+                if held is .Some(name) { parts.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(name), active: true }) }
+            }
+            let hull: view content.names.equipment.Equipment = fit.database.equipment[built.equipment]
+            if target != categories && (target == 0 || !fit.database.role_permitted(hull, parts, target)?) { continue }
+            let known = content.names.equipment.KnownAllowances.nothing()
+            if !built.judged(fit.database, fit.withheld, .None, mut known)?.is_empty() { continue }
+            let actual = fit.database.fitted_category(hull, parts, .Some(target))?
+            if (target == categories || actual != target) && !fit.database.role_permitted(hull, parts, actual)? { continue }
+            let .Some(usable) = accepts(built, actual) else { fail refused("The recording cannot tell which naval units can use the proposed ship.") }
+            if !usable { continue }
+            best = one.score
+            // Compare with the edited ship, including changes since the last save.
+            answer = if actual != categories || built.slots != fit.current.slots { .Changed } else { .Same(plan.company.clone()) }
+        }
+    }
+    answer
+}
+
+fn ShipFit.apply_plan(fit: ShipFit, plan: ShipPlan) -> Fitting fails { content.Refused } {
+    let built = Fitting { equipment: fit.current.equipment, slots: fit.current.slots.clone(), now: .None }
+    let hull: view content.names.equipment.Equipment = fit.database.equipment[built.equipment]
+    for at in 0..built.slots.len() {
+        let (slot, before) = fit.current.slots[at]
+        let .Some(choices) = plan.slot(slot) else { built.slots[at].1 = .None; continue }
+        let .Some(base) = slot_rule(hull, slot) else { fail refused("Unknown ship slot $slot") }
+        let rule = built.choices_in(fit.database, slot, base, true)
+        // When choosing by category or exact name, even the module being
+        // replaced can forbid the new category.
+        if before is .Some(name) && fit.database.module_design(name) is .Some(old) {
+            rule.categories = [own.clone() for own in rule.categories if !std.slice.any(old.forbidden_categories, { other => content.parser.same_word(own, other) })]
+        }
+        let available = known_choices(fit.database, rule, fit.unlocked)
+        let chosen = fit.choose(choices, plan.allowed, available, before, built, slot)?
+        if chosen is .Some(module) && !built.within_limits(fit.database, fit.withheld, slot, module)? {
+            built.slots[at].1 = .None
+        } else { built.slots[at].1 = chosen }
+    }
+    built
+}
+
+priv fn counts_candidate(key: content.names.equipment.validity.CountKey, module: str, category: [u8]) -> bool {
+    match key {
+        .Category(name) => name.view_of() == b"any" || content.parser.same_word(name, category)
+        .Module(name) => content.parser.same_word(name, module)
+    }
+}
+
+priv fn Fitting.within_limits(fitting: Fitting, database: content.names.equipment.Database, withheld: content.layers.reach.Catalogue, slot: str, module: str) -> bool fails { content.Refused } {
+    let .Some(part) = database.module_design(module) else { fail refused("Unknown module $module") }
+    // A later slot may still replace a module which exceeds an unrelated limit.
+    // Only limits on this candidate, including those on a parent, apply here.
+    let at = fitting.equipment
+    let seen: Vec<u64> = []
+    while !std.slice.any(database.equipment[at].module_count_limits, { limit => counts_candidate(limit.key, module, part.category) }) {
+        let .Some(next) = database.next(at) else { return true }
+        if seen.contains(next) { fail refused("Ship module limits refer back to the same hull.") }
+        seen.push(at)
+        at = next
+    }
+    let known = content.names.equipment.KnownAllowances.nothing()
+    let problems = fitting.judged(database, withheld, .Some((slot.clone(), .Some(module.clone()))), mut known)?
+    for problem in problems { if problem is .Count { limit, .. } && counts_candidate(limit.key, module, part.category) { return false } }
+    true
+}
+
+/// Prefer an alternative keeping the current module or category over the
+/// first usable alternative. A slot left out of the plan is emptied.
+priv fn ShipFit.choose(fit: ShipFit, choices: [ModuleTarget], allowed: [str], available: [str], before: Option<str>, built: Fitting, slot: str) -> Option<str> fails { content.Refused } {
+    let first: Option<str> = .None
+    for choice in choices {
+        if choice.name == "empty" && choice.operator == .Equals {
+            if before is .None { return .None }
+            continue
+        }
+        if choice.name == "empty" && choice.operator == .Greater {
+            if fit.fill(allowed, available, before, built, slot)? is .Some(module) { return .Some(module.clone()) }
+            continue
+        }
+        let .Some(candidate) = fit.candidate(choice, available) else { continue }
+        let .Some(old) = before else { return .Some(candidate) }
+        if old == candidate { return .Some(candidate) }
+        if fit.database.module_design(old) is .Some(part) && content.parser.same_word(part.category, choice.name) { return .Some(candidate) }
+        if first is .None { first = .Some(candidate) }
+    }
+    first
+}
+
+priv fn ShipFit.fill(fit: ShipFit, allowed: [str], available: [str], before: Option<str>, built: Fitting, slot: str) -> Option<str> fails { content.Refused } {
+    let first: Option<str> = .None
+    let conversion: Option<str> = .None
+    for name in allowed {
+        let .Some(candidate) = fit.candidate(ModuleTarget { name: name.clone(), operator: .Equals }, available) else { continue }
+        if !built.within_limits(fit.database, fit.withheld, slot, candidate)? { continue }
+        let .Some(old) = before else { return .Some(candidate.clone()) }
+        if ancestors(fit.database, candidate).contains(old) { return .Some(candidate.clone()) }
+        // Prefer the first conversion to an unrelated replacement.
+        if conversion is .None && fit.database.module_design(old) is .Some(source) && fit.database.module_design(candidate) is .Some(target) {
+            if target.conversion_from(std.bytes.of_str(old), source).is_some() { conversion = .Some(candidate.clone()) }
+        }
+        if first is .None { first = .Some(candidate.clone()) }
+    }
+    if conversion.is_some() { conversion } else { first }
+}
+
+/// A category takes the deepest unlocked member, keeping the first tie.
+/// Strict comparisons follow the parent chain through all unlocked modules,
+/// excluding the named module. Only the resulting fit has to pass validation.
+priv fn ShipFit.candidate(fit: ShipFit, choice: ModuleTarget, available: [str]) -> Option<str> {
+    if choice.operator == .Equals && fit.database.module_design(choice.name) is .Some(_) {
+        return if std.slice.any(available, { name => name == choice.name }) { .Some(choice.name.clone()) } else { .None }
+    }
+    let best: Option<str> = .None
+    let depth: Option<u64> = .None
+    let pool = if choice.operator == .Equals { available } else { fit.unlocked }
+    for module in pool {
+        if !matches_target(fit.database, [choice.clone()], .Some(module.clone())) { continue }
+        let parents = ancestors(fit.database, module)
+        if choice.operator == .Equals {
+            if depth is .Some(level) && parents.len() <= level { continue }
+            depth = .Some(parents.len())
+        } else if best is .Some(prior) && !parents.contains(prior) { continue }
+        best = .Some(module.clone())
+    }
+    best
+}
