@@ -1072,12 +1072,11 @@ priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first:
     // The order of `begin_hours_step`: a round follows a round, and the filling would always be the first of each.
     let unpacks: Option<record.file.RunHour> = if hours.held.is_passing() { .None } else { a.unpacks_at(given, source, looks) }
     if unpacks is .Some(at) && !a.own.maps.was_unpacking { return .Some(.Unpack(at)) }
-    let may_fill = a.may_hold_hours() && (wants_steps || unpacks is .None && fills is .Some(_))
-    if may_fill && a.step_beside(source, true) is .Some(step) { return .Some(.HoldNext(step)) }
+    if a.may_hold_hours() && a.orders_keys(source) { return .Some(.HoldNext(.Runs)) }
     let due = hours.held.due(source.on, asks, a.own.maps.owes_hours && a.may_hold_hours() && wants_steps)
     let .Some(due) = due else {
         if unpacks is .Some(at) { return .Some(.Unpack(at)) }
-        if may_fill && a.step_beside(source, false) is .Some(step) { return .Some(.HoldNext(step)) }
+        if step_beside(source, fills is .Some(_)) is .Some(step) { return .Some(.HoldNext(step)) }
         return if keeps_at_rest(source, looks, given, fills is .Some(_)) is .Some(own) { .Some(.Past(own)) } else { .None }
     }
     if !may_begin_hours(due, a.may_hold_hours(), a.is_scrub_moving(), wants_steps || unpacks is .None && fills is .Some(_)) { return if unpacks is .Some(at) { .Some(.Unpack(at)) } else { .None } }
@@ -1151,10 +1150,17 @@ priv fn App.begin_due_step(mut a: App, still: MapStill, signs: MapSigns, steps: 
     // The campaigns take turns: an hour of a play always lacks something, and the others would never come.
     if !a.own.maps.was_other_step && a.begin_other_step(still, signs, steps, gives_way, wants_steps) { return true }
     a.own.maps.was_other_step = false
-    let may_fill = !gives_way && a.may_hold_hours() && (wants_steps || is_filled)
-    if may_fill && a.begin_beside(signs, steps, source, true) { return true }
+    if !gives_way && a.orders_keys(source) {
+        signs.begin_reading()
+        let _ = steps.send(HoursDue { step: .HoldNext(.Runs) })
+        return true
+    }
     let .Some(due) = source.held.due_now(source.on, asks, gives_way, a.own.maps.owes_hours && wants_steps) else {
-        if may_fill && a.begin_beside(signs, steps, source, false) { return true }
+        if !gives_way && step_beside(source, is_filled) is .Some(step) {
+            signs.begin_reading()
+            let _ = steps.send(HoursDue { step: .HoldNext(step) })
+            return true
+        }
         if a.begin_other_step(still, signs, steps, gives_way, wants_steps) { return true }
         let .Some(lent) = still.lent else { return false }
         let .Some(own) = keeps_at_rest(source, looks, lent.given, is_filled) else { return false }
@@ -1172,19 +1178,14 @@ priv fn App.begin_due_step(mut a: App, still: MapStill, signs: MapSigns, steps: 
     }
     true
 }
-/// The step that is due of the memory beside the shown one. `is_first`: asked before that one's own, which only counts where a play comes to another session in some seconds. Else the shown one has all that it needs.
-priv fn App.step_beside(a: App, source: map.view.Source, is_first: bool) -> Option<map.view.HoldStep> {
+/// Only at rest, after the shown session has its hours. The session kept for a jump back needs no more work.
+fn step_beside(source: map.view.Source, fills_at_rest: bool) -> Option<map.view.HoldStep> {
+    if !fills_at_rest { return .None }
     let next = source.next?
-    if is_first && !a.nears_border(source.line, source.held.hand_hour()) { return .None }
+    if !next.is_whole() { return .None }
     let step = next.next()?
     next.orders()
     .Some(step)
-}
-priv fn App.begin_beside(a: App, signs: MapSigns, steps: std.sync.Channel<HoursDue>, source: map.view.Source, is_first: bool) -> bool {
-    let .Some(step) = a.step_beside(source, is_first) else { return false }
-    signs.begin_reading()
-    let _ = steps.send(HoursDue { step: .HoldNext(step) })
-    true
 }
 priv fn App.begin_other_step(mut a: App, still: MapStill, signs: MapSigns, steps: std.sync.Channel<HoursDue>, gives_way: bool, wants_steps: bool) -> bool {
     if signs.other_news.len() != 0 || signs.other_newer.len() != 0 { return false }
@@ -1313,26 +1314,43 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
     if a.own.maps.live.is_empty() { return }
     ask_hours(a.own.maps, with_, mut hours, mut asked)
 }
-/// Whether a play comes to another session in `PLAYED_FROM_REST`.
-priv fn App.nears_border(a: App, line: record.hour.Line, hand: record.file.RunHour) -> bool {
-    let .Some(at) = line.stretches.find_index({ own => own.run == hand.run && own.first <= hand.hour && hand.hour <= own.last }) else { return false }
-    at + 1 < line.stretches.len() && line.stretches[at].last.to_f64() < hand.hour.to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
+/// The first hour of the session that the play is about to enter.
+priv fn App.border_ahead(a: App, line: record.hour.Line, hand: record.file.RunHour) -> Option<record.file.RunHour> {
+    let at = line.stretches.find_index({ own => own.run == hand.run && own.first <= hand.hour && hand.hour <= own.last })?
+    let reaches = hand.hour.to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
+    if at + 1 == line.stretches.len() || line.stretches[at].last.to_f64() >= reaches { return .None }
+    .Some(record.file.RunHour { run: line.stretches[at + 1].run, hour: line.stretches[at + 1].first })
 }
-/// The memory begins with the session that is shown, for that one is there at once. Once it has all that it needs, or a play comes near its border, one with all sessions is filled beside it, and while time stands it takes its place: behind that nobody meets a border.
+/// Share the next session's row keys with the first pictures made across the border.
+priv fn App.orders_keys(a: App, source: map.view.Source) -> bool {
+    let .Some(next) = source.next else { return false }
+    if !a.is_playing() || a.said.is_short { return false }
+    let .Some(border) = a.border_ahead(source.line, source.held.hand_hour()) else { return false }
+    if !next.wants_keys(border.run) { return false }
+    next.orders()
+    true
+}
+/// At rest, keep filling the same memory of all sessions until it can replace the shown one.
 priv fn App.follow_all(mut a: App, mut hours: StillHours, signs: MapSigns) needs { Errands } {
     if !hours.held.leaves_some_out() || a.own.maps.is_for_films || a.has_ground_alone() { return }
-    let until = a.fills_to(hours.line)
-    if a.said.is_short || !a.is_playing() && until is .None { return }
     let hand = hours.held.hand_hour()
+    if a.is_playing() {
+        if a.said.is_short || !hours.held.follows(hand.run) { return }
+        let .Some(border) = a.border_ahead(hours.line, hand) else { return }
+        if hours.next.is_empty() || !hours.next[0].is_of(border.run) {
+            drop_next(mut hours, signs.next_begun)
+            hours.next.push(hours.held.for_session(hours.hand.recording, border))
+        }
+        return
+    }
+    let .Some(until) = a.fills_to(hours.line) else { return }
     if hours.next.is_empty() || !hours.next[0].is_whole() {
-        if !(hours.held.next() is .None | .Some(.Open)) && !a.nears_border(hours.line, hand) { return }
+        if !(hours.held.next() is .None | .Some(.Open)) { return }
         drop_next(mut hours, signs.next_begun)
         hours.next.push(hours.held.for_all(hours.hand.recording, hand))
     }
-    let reaches = hand.hour.to_f64() + a.state.playback().speed().hours_per_second() * PLAYED_FROM_REST
-    hours.next[0].waits_at(hand, until ?? reaches.min(2.0e9).to_i64().to_i32())
-    // Hours that lie ready for Play are made anew behind it, so not while time goes.
-    if a.is_playing() || hours.next[0].next() is .Some(_) || !hours.next[0].follows(hand.run) { return }
+    hours.next[0].waits_at(hand, until)
+    if hours.next[0].next() is .Some(_) || !hours.next[0].follows(hand.run) { return }
     a.go_over(mut hours, signs)
     drop_next(mut hours, signs.next_begun)
 }

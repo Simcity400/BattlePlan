@@ -649,6 +649,10 @@ pub fn Held.waits_at(held: Held, at: record.file.RunHour, until: i32) {
 }
 /// Whether it is the memory of this session: it knows it, or it is still empty and waits there. Where the hand was last says nothing: one that was left has it in the other session.
 pub fn Held.is_of(held: Held, run: u32) -> bool { held.follows(run) || held.awaits_first_run() && held.asked_now().run == run }
+/// Only the keys of the session about to be shown. A failed read waits until that session is on screen, where it can be retried without starving the present one.
+pub fn Held.wants_keys(held: Held, run: u32) -> bool {
+    !held.is_whole() && held.unread.is_none() && !held.is_put_off && held.is_of(run) && held.next() == .Some(.Runs)
+}
 priv fn Held.awaits_first_run(held: Held) -> bool { held.left.contains(.Runs) }
 /// Whether it knows this session.
 pub fn Held.follows(held: Held, run: u32) -> bool { held.history.run_place(run) is .Some(_) }
