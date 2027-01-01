@@ -435,10 +435,9 @@ priv fn Ground.begins(ground: Ground, dataset: facts.all.Dataset, run: u32, from
 
 /// The opening history and the parent's last day are only needed once per join.
 priv fn Ground.air_history(ground: Ground, move brought: facts.all.Brought, into: u32, at: Option<record.file.RunHour>, last: Option<view facts.kit.Tables>) -> facts.all.Brought needs { record.file.Reading, std.tasks.Tasks } fails { NotOpened } {
-    let .Some(run) = ground.on.run(into) else { return brought }
-    let first = record.file.RunHour { run: into, hour: run.directory.first }
     let days = Leaving { wanted: facts.kit.wanted(facts.air.opening_reads()), read: [], unsure: [] }
-    let read = days.tables(ground, first)?
+    // None where the next run lies in another recording, whose own work reads its opening.
+    let read: Option<u64> = if ground.on.run(into) is .Some(run) { .Some(days.tables(ground, record.file.RunHour { run: into, hour: run.directory.first })?) } else { .None }
     let earlier: Option<u64> = .None
     if at is .Some(parent) && ground.on.run(parent.run) is .Some(old) {
         let size = game.time.HOURS_PER_DAY.to_i64()
@@ -454,11 +453,16 @@ priv fn Ground.air_history(ground: Ground, move brought: facts.all.Brought, into
                 before = .Some(facts.air.LastDay { base: days.read[place].1, last: left })
             }
             let entry = held.take()
-            .AirLosses(Box.new(entry.with_history(days.read[read].1, before)))
+            .AirLosses(Box.new(match read {
+                .Some(opening) => entry.with_history(days.read[opening].1, before)
+                .None => if before is .Some(left) { entry.leaves_day(left) } else { entry }
+            }))
         }
         other => move other
     }
 }
+
+priv fn held_first(ground: Ground, run: u32) -> i32 { if ground.on.run(run) is .Some(own) { own.directory.first } else { 0 } }
 
 /// What a line brings into its run at `stretch`, for any dataset. How runs follow each other is known here alone; what a
 /// dataset makes of it stands in `facts.all`. `entries`: those of its earlier runs among them.
@@ -470,7 +474,14 @@ fn Ground.entry_made(ground: Ground, entries: Entries, line: u64, stretch: u64, 
         // A file that goes on from another one begins with what that had counted.
         let years: facts.all.YearsLacking = .Nothing
         if ground.before is .Some(held) && held.run == run && dataset.goes_over_save() {
-            if held.entry(dataset, ground.found.view_of()) is .Some(entry) { return entry }
+            if held.entry(dataset, ground.found.view_of()) is .Some(entry) {
+                if !(entry.brought is .AirLosses(_)) { return entry }
+                let days = Leaving { wanted: facts.kit.wanted(facts.air.opening_reads()), read: [], unsure: [] }
+                let opening = days.tables(ground, record.file.RunHour { run, hour: held_first(ground, run) })?
+                let facts.all.Entry { brought, years: lacking, .. } = move entry
+                let brought: facts.all.Brought = match move brought { .AirLosses(own) => .AirLosses(Box.new(own.take().goes_on_with_history(days.read[opening].1))), other => move other }
+                return facts.all.Entry { brought: move brought, lost: false, years: lacking }
+            }
             years = held.lacking
         }
         let begun = ground.begins(dataset, run, own, false)?

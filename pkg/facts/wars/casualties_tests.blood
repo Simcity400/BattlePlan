@@ -115,3 +115,41 @@ test "keys of countries and pairs are taken apart as they are put together" {
     assert WarId.of_rank(war.rank()) == war && WarId.parse(war.text()) == .Some(war) && WarId.parse("60823000") is .None
     assert WarId { first_hour: -5, number: 9 }.rank() < WarId { first_hour: 4, number: 0 }.rank()
 }
+
+test "over a save into another recording a war that ended stays counted, one that goes on counts once, and each side keeps its own" {
+    let before = casualties_in([Front { hour: 100 }], 130)
+    let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 130 }, counted_from: 130, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 130, first: 130, handed: 130 }) }
+    let tables = facts.kit.Tables { hour: 130, held: front_tables(Front { hour: 130 }) }
+    let left = CasualtyEntry.first(100, .Some(before)).handed_on(tables, over, before, .None)
+    // Behind the save Italy stands before Germany, with other numbers.
+    let numbers = facts.kit.Numbers.nothing()
+    for (then, now, slot) in [(1u32, 4u32, 6u32), (2, 3, 5)] {
+        numbers.countries.insert(then, now)
+        numbers.slots.insert(now, slot)
+    }
+    let turned = game.model.casualties.Lifetime.canonical((6, 4), (5, 3), 90).key()
+    let key = record.file.Key { high: turned.shr(64).low_u64(), low: turned.low_u64() }
+    let (ended, lost) = left.over_save(numbers, .None)
+    assert lost == 0 && ended.brought.len() == 1 && ended.brought[0].key == key && ended.brought[0].taken == .Some((20i64, 10i64)) && ended.brought[0].first == 100
+    assert [(one.slot, one.country, one.tag.clone()) for one in ended.countries.known] == [(5u32, 3u32, "ITA"), (6, 4, "GER")]
+    // The war goes on, so there is one relation and not two, and what the save has of losses to nobody known is not added again.
+    let there = Casualties { lives: [FoundLife { high: key.high, low: key.low, first: 130, last: facts.kit.STILL, taken_a: .Some(25), taken_b: .Some(12), unseen: false }], ..Casualties.nothing() }
+    let germany = left.countries.place((5, 1)) ?? NOBODY
+    left.unknown[germany.to_u64()] = .Some(BroughtUnknown { slot: 5, country: 1, count: .Some(9) })
+    left.open = [((5, 1), war_key(), 7)]
+    let (goes_on, none_lost) = left.over_save(numbers, .Some(there))
+    let own = goes_on.countries.place((6, 4)) ?? NOBODY
+    assert none_lost == 0 && goes_on.lives.len() == 1 && goes_on.lives[0].brought == 1 && goes_on.lives[0].to == 1
+    assert goes_on.unknown[own.to_u64()] is .Some(held) && held.count == .Some(2)
+    // A war of which nobody finds one side again is lost, and that is told.
+    let few = facts.kit.Numbers.nothing()
+    few.countries.insert(1, 4)
+    few.slots.insert(4, 6)
+    let (short, missing) = left.over_save(few, .None)
+    assert missing == 1 && short.brought.is_empty() && short.countries.known.len() == 1
+    // One that nobody finds again and that never lost anybody is no reason to doubt the others.
+    let peace = CasualtyEntry.first(100, .Some(casualties_in([Front { hour: 100, war: false }], 130)))
+    let quiet = facts.kit.Tables { hour: 130, held: front_tables(Front { hour: 130, war: false }) }
+    let (calm, nobody) = peace.handed_on(quiet, over, casualties_in([Front { hour: 100, war: false }], 130), .None).over_save(few, .None)
+    assert nobody == 0 && calm.countries.known.len() == 1
+}

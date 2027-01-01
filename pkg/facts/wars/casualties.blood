@@ -180,6 +180,8 @@ pub struct CasualtyEntry {
     /// Without a recorded relation, a truncated list cannot prove zero casualties.
     short_from: Vec<i32>
     unknown: Vec<Option<BroughtUnknown>>
+    /// Only where the next run lies in another recording: what the wars that go on have counted of these losses, by country and relation. The next run counts it again with them (`shared_losses`).
+    open: Vec<((u32, u32), record.file.Key, i64)> = []
 }
 /// What a line has in a run that nothing is taken into, which is told from hour `from` on. `found`: what was found in that run.
 pub fn CasualtyEntry.first(from: i32, found: Option<view Casualties>) -> CasualtyEntry {
@@ -328,7 +330,68 @@ pub fn CasualtyEntry.handed_on(entry: CasualtyEntry, tables: facts.kit.Tables, o
     }
     let known = entry.countries.known_at(found.holders, found.tags, hour)
     let brought = Brought { gapped: entry.gapped || has_gap(over), lives, known, short, unknown }
-    if next is .Some(own) { laid_out(move brought, over.counted_from, own) } else { laid_out(move brought, over.counted_from, Casualties.nothing()) }
+    if next is .Some(own) { return laid_out(move brought, over.counted_from, own) }
+    let left = laid_out(move brought, over.counted_from, Casualties.nothing())
+    left.open = open_losses(tables.at(facts.kit.CASUALTY_LIFETIMES))
+    left
+}
+priv fn open_losses(table: facts.kit.TableAt) -> Vec<((u32, u32), record.file.Key, i64)> {
+    let open: Vec<((u32, u32), record.file.Key, i64)> = []
+    for row in table.rows() {
+        let key = table.key(row)
+        let ends = game.model.casualties.Lifetime.of(uint.U128.from_halves(key.high, key.low))
+        for side in [(ends.a, UNKNOWN_A), (ends.b, UNKNOWN_B)] { if table.number(side.1, row) is .Some(count) && count > 0 { open.push((side.0, key, count)) } }
+    }
+    open
+}
+/// The relation as the later recording keys it, and whether its two sides stand the other way round there.
+priv fn relation_there(numbers: facts.kit.Numbers, key: record.file.Key) -> Option<(record.file.Key, bool)> {
+    let ends = game.model.casualties.Lifetime.of(uint.U128.from_halves(key.high, key.low))
+    let (a, b) = (numbers.holder(ends.a)?, numbers.holder(ends.b)?)
+    let there = game.model.casualties.Lifetime.canonical(a, b, ends.start).key()
+    .Some((record.file.Key { high: there.high_u64(), low: there.low_u64() }, b < a))
+}
+/// What `handed_on` left, for the first run of a recording that goes on from this one, and how many relations and losses to nobody known have no place there. A war that goes on has its counts in the save, so the later recording tells it
+/// whole: it is the same relation, and counts once. `found`: of that run.
+pub fn CasualtyEntry.over_save(entry: CasualtyEntry, numbers: facts.kit.Numbers, found: Option<view Casualties>) -> (CasualtyEntry, u64) {
+    let nothing = Casualties.nothing()
+    let own: view Casualties = if found is .Some(there) { there } else { nothing }
+    let left: u64 = 0
+    let lives: Vec<BroughtLife> = []
+    for life in entry.brought {
+        let .Some((key, is_turned)) = relation_there(numbers, life.key) else { left += 1; continue }
+        lives.push(BroughtLife { key, taken: if is_turned && life.taken is .Some(both) { .Some((both.1, both.0)) } else { life.taken }, ..life })
+    }
+    lives.sort_by_key { life => life.key }
+    let known: Vec<KnownCountry> = []
+    for one in entry.countries.known {
+        // One that never lost or took anybody leaves nothing behind, and a relation counts by itself.
+        let .Some((slot, country)) = numbers.holder((one.slot, one.country)) else { continue }
+        known.push(KnownCountry { slot, country, ..one.clone() })
+    }
+    // Two that had places of their own can stand in one there.
+    known.sort_by_key { one => (one.slot, one.ordinal) }
+    for at in 0..known.len() { known[at].ordinal = if at > 0 && known[at - 1].slot == known[at].slot { known[at - 1].ordinal + 1 } else { 0 } }
+    let first = own.first_read(entry.first_told)
+    let shared: Map<(u32, u32), i64> = Map.new()
+    for one in entry.open {
+        let (.Some(who), .Some((key, _))) = (numbers.holder(one.0), relation_there(numbers, one.1)) else { continue }
+        if own.lives.any({ life => life.key() == key && life.first <= first && first <= life.last }) && one.2 > (shared.lookup(who) ?? 0) { shared.insert(who, one.2) }
+    }
+    let (short, unknown): (Vec<(u32, u32)>, Vec<BroughtUnknown>) = ([], [])
+    for at in 0..entry.countries.list.len() {
+        let one = entry.countries.list[at]
+        let .Some(who) = numbers.holder((one.slot, one.country)) else {
+            if entry.unknown[at] is .Some(lost) && lost.count is .Some(units) && units > 0 { left += 1 }
+            continue
+        }
+        if entry.short_from[at] == std.i32.MIN { short.push(who) }
+        let .Some(counted) = entry.unknown[at] else { continue }
+        let count = counted.count
+        if count is .Some(total) && shared.lookup(who) is .Some(overlap) { count = (try total.checked_sub(overlap)).ok() }
+        unknown.push(BroughtUnknown { slot: who.0, country: who.1, count })
+    }
+    (laid_out(Brought { gapped: entry.gapped, lives, known, short, unknown }, entry.first_told, own), left)
 }
 
 pub fn casualties_reads() -> Vec<facts.kit.Field> {

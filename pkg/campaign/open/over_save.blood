@@ -109,65 +109,92 @@ priv fn counted_before(years: YearsBefore, later: record.file.Recording, begun: 
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let on = record.file.Recording.open(before.path, mut unpacker) catch { why => fail Refusing.of(why) }
-    defer on.close()
-    let since = on.container.asked()
-    let histories = record.hour.Histories.of(on, mut unpacker) catch { why => fail .File(why) }
-    let .Ok(whole) = (try histories.line(before.branch, [])) else { fail .Gone }
-    // Where the save was loaded twice the history can go on with the other game from that very hour. What was counted lies in the run that was saved.
-    let run = before.run
-    let .Some(last) = whole.stretches.find_index({ own => own.run == run }) else { fail .Gone }
-    let .Some(parent) = on.run(run) else { fail .Gone }
-    // What was played behind the save belongs to nobody's past.
-    let line = whole.clone()
-    line.stretches.truncate(last + 1)
+    let histories = record.hour.Histories.of(on, mut unpacker) catch { why => {
+        on.close()
+        fail .File(why)
+    } }
+    // What was played behind the save belongs to nobody's past. Where the save was loaded twice the history can go on with the other game from that very hour, and what was counted lies in the run that was saved.
+    let lines: Vec<record.hour.Line> = []
+    if (try histories.line(before.branch, [])) is .Ok(whole) && whole.stretches.find_index({ own => own.run == before.run }) is .Some(last) {
+        let line = whole.clone()
+        line.stretches.truncate(last + 1)
+        lines.push(line)
+    }
+    let own = Campaign.new(move on, move histories, move lines)
+    defer own.close()
+    if own.lines.is_empty() { fail .Gone }
+    let _ = own.goes_on_from(.Some(YearsBefore { files: years.files.view_of()[1..].to_vec(), is_unclear: years.is_unclear }))
+    own.told_by_save(before, later, begun, crossing, stop, mut unpacker)?
+}
+/// This one, which ends with the run that was saved, tells the later file what it has counted.
+priv fn Campaign.told_by_save(mut own: Campaign, before: Earlier, later: record.file.Recording, begun: u64, crossing: [facts.all.Dataset], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> BeforeSave needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Refusing } {
+    let since = own.recording.container.asked()
+    let (run, last) = (before.run, own.lines[0].stretches.len() - 1)
     let (into, first) = (later.runs[begun].directory.run, later.runs[begun].directory.first)
-    let hour = hour_taken(on, parent, later, later.runs[begun], before.hour, mut unpacker) catch { why => fail .File(why) }
-    if hour < parent.directory.first || hour > parent.directory.through { fail .Gone }
-    let numbers = numbers_over(on, record.file.RunHour { run, hour }, later, record.file.RunHour { run: into, hour: first }, !crossing.all({ dataset => dataset is .Scoreboard })) catch { why => fail .File(why) }
-    let (kept, lines) = (record.hour.Kept.nothing(), [line.clone()].to_vec())
-    let found: Vec<facts.all.Found> = [facts.all.Found.nothing(own.directory.run) for own in on.runs]
-    let earlier = told_before(YearsBefore { files: years.files.view_of()[1..].to_vec(), is_unclear: years.is_unclear }, [], on, crossing, stop) catch { why => fail Refusing.of_unmade(why) }
-    let was_unsure = if earlier is .Some(own) { own.is_unsure } else { false }
-    let come: Option<view BeforeSave> = if earlier is .Some(own) { .Some(own) } else { .None }
-    let ground = Ground { on, kept, lines, found, before: come }
-    let entries = Entries.nothing()
-    let unsure = ground.enter(crossing, stop, mut entries) catch { why => fail Refusing.of_unmade(why) }
+    let taken = own.recording.hour_taken(run, later, later.runs[begun], before.hour, mut unpacker) catch { why => fail .File(why) }
+    let .Some(hour) = taken else { fail .Gone }
+    let at = record.file.RunHour { run, hour }
+    let numbers = numbers_over(own.recording, at, later, record.file.RunHour { run: into, hour: first }, crossing.any({ dataset => dataset.goes_by_words() })) catch { why => fail .File(why) }
+    own.prepare_until(crossing, stop) catch { why => fail Refusing.of_unmade(why) }
+    let .Some(parent) = own.recording.run(run) else { fail .Gone }
+    let ground = Ground { on: own.recording, kept: own.kept, lines: own.lines, found: own.found }
     let over = facts.kit.Handover {
-        at: record.file.RunHour { run, hour }, counted_from: first, whole: true, joined: follows(hour, first), seam: .Some(facts.kit.Seam { last: hour, first, handed: hour }), is_reread: hour == first
+        at, counted_from: first, whole: true, joined: follows(at.hour, first), seam: .Some(facts.kit.Seam { last: at.hour, first, handed: at.hour }), is_reread: at.hour == first
     }
     let told: Vec<ToldBefore> = []
-    let is_unsure = was_unsure || !unsure.is_empty()
+    let is_unsure = crossing.any({ dataset => own.unsure.contains(dataset) })
     for dataset in crossing {
-        let .Some(place) = entries.place(line.id, last, dataset) else { continue }
-        if entries.of[place].lost { continue }
+        let .Some(place) = own.entry(own.lines[0].id, last, dataset) else { continue }
+        if own.entries[place].lost { continue }
         let leaving = Leaving.nothing([dataset])
-        // No kind that goes over a save has to ask the run that it is handed to (`Dataset.goes_over_save`).
-        let brought = ground.handed_on(dataset, over, run, parent.directory, entries.of[place].brought, mut leaving) catch { why => fail Refusing.of_making(why) }
+        // The run that it is handed to lies in the other file, so what a kind needs of it is worked out there (`Brought.over_save`).
+        let brought = ground.handed_on(dataset, over, NO_RUN, parent.directory, own.entries[place].brought, mut leaving) catch { why => fail Refusing.of_making(why) }
         if !leaving.unsure.is_empty() { is_unsure = true }
-        match move brought { .Some(own) => told.push(ToldBefore { dataset, brought: move own, years: entries.of[place].years }), .None => {} }
+        match move brought { .Some(more) => told.push(ToldBefore { dataset, brought: move more, years: own.entries[place].years }), .None => {} }
     }
     // A read that failed for a moment would leave a total short, and nobody would see it.
-    on.container.answered(since) catch { why => fail .File(why) }
+    own.recording.container.answered(since) catch { why => fail .File(why) }
     BeforeSave { run: into, told: move told, numbers, is_unsure }
 }
+/// No file has a run of this number.
+priv const NO_RUN: u32 = std.u32.MAX
 /// A save holds the end of its hour, and the later file reads that hour first and counts from nothing in it. So the file before is asked for that very hour where it has it and the game's own counters go on from there, and else
 /// for the one before it.
-priv fn hour_taken(on: record.file.Recording, parent: record.file.Run, later: record.file.Recording, begun: record.file.Run, before: i32, mut unpacker: record.file.Unpacker) -> i32 needs { record.file.Reading } fails { record.file.Refused } {
+priv fn record.file.Recording.hour_taken(on: record.file.Recording, run: u32, later: record.file.Recording, begun: record.file.Run, before: i32, mut unpacker: record.file.Unpacker) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(parent) = on.run(run) else { return .None }
     let first = begun.directory.first
-    if first != before + 1 || parent.directory.through < first { return before }
-    let then = record.hour.Counters.of_run(on.container, parent, first, mut unpacker)?
-    let now = record.hour.Counters.of_run(later.container, begun, first, mut unpacker)?
-    if then is .Some(from) && now is .Some(to) && record.hour.follows(from, to) { first } else { before }
+    let hour = before
+    if first == before + 1 && parent.directory.through >= first {
+        let then = record.hour.Counters.of_run(on.container, parent, first, mut unpacker)?
+        let now = record.hour.Counters.of_run(later.container, begun, first, mut unpacker)?
+        if then is .Some(from) && now is .Some(to) && record.hour.follows(from, to) { hour = first }
+    }
+    if hour < parent.directory.first || hour > parent.directory.through { .None } else { .Some(hour) }
 }
 
 /// `has_words`: whether somebody asks for more than countries.
 priv fn numbers_over(on: record.file.Recording, left: record.file.RunHour, later: record.file.Recording, begun: record.file.RunHour, has_words: bool) -> facts.kit.Numbers needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let countries = numbers_between(named_at(on, left.run, left.hour, .Countries)?, named_at(later, begun.run, begun.hour, .Countries)?)
-    if !has_words { return facts.kit.Numbers { countries, ..facts.kit.Numbers.nothing() } }
+    let slots = slots_at(later, begun)?
+    if !has_words { return facts.kit.Numbers { countries, slots, ..facts.kit.Numbers.nothing() } }
     let there = named_at(later, begun.run, begun.hour, .LexicalTokens)?
     let spelled: Map<u32, str> = Map.new()
     for own in there { spelled.insert(own.0, std.text.from_utf8_lossy(own.1)) }
-    facts.kit.Numbers { countries, words: numbers_between(named_at(on, left.run, left.hour, .LexicalTokens)?, there), spelled }
+    facts.kit.Numbers { countries, slots, words: numbers_between(named_at(on, left.run, left.hour, .LexicalTokens)?, there), spelled }
+}
+/// By the number of each country the slot that it stands in.
+priv fn slots_at(on: record.file.Recording, at: record.file.RunHour) -> Map<u32, u32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let out: Map<u32, u32> = Map.new()
+    let .Some(held) = on.run(at.run) else { return out }
+    let read = record.hour.rows(on, record.hour.Kept.nothing(), held, [.Countries], at.hour)
+    if read[0] is .Err(.Unread { why, .. }) { fail why.clone() }
+    let .Ok(rows) = read[0] else { return out }
+    let cells = record.rows.Cells.new()
+    for row in rows.rows {
+        let own: record.tables.domains.world.CountryRow = rows.typed(row.to_u64(), mut cells) catch { record.Invalid { .. } => continue }
+        out.insert(own.id, own.canonical_slot)
+    }
+    out
 }
 /// The countries of an hour by their tags, or the words of the game's files, each with its number.
 priv fn named_at(on: record.file.Recording, run: u32, hour: i32, table: record.tables.Table) -> Vec<(u32, Vec<u8>)> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {

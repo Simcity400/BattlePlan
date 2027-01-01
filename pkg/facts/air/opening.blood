@@ -149,9 +149,29 @@ priv fn LastDay.counts(day: LastDay, since: i64) -> Map<AirLossKey, (i64, i64)> 
 /// A line owns the days before the parent's last day already. That last day is replaced
 /// by the opening reading if still in the ring. Keep earlier losses when it has rolled out.
 pub fn AirLossEntry.with_history(move entry: AirLossEntry, opening: facts.kit.Tables, parent: Option<LastDay>) -> AirLossEntry {
-    let since = if parent is .Some(left) { game.number.div_euclid(left.last.hour.to_i64(), game.time.HOURS_PER_DAY.to_i64()) } else { std.i64.MIN }
+    let since = if parent is .Some(left) { left.day() } else { std.i64.MIN }
     let previous = if parent is .Some(left) { left.counts(since) } else { Map.new() }
     let fresh = retained(opening, since, mut previous)
+    entry.with_fresh(fresh)
+}
+priv fn LastDay.day(left: LastDay) -> i64 { game.number.div_euclid(left.last.hour.to_i64(), game.time.HOURS_PER_DAY.to_i64()) }
+/// What is left of the last day, for a run in another recording, which does the same with it (`goes_on_with_history`).
+pub fn AirLossEntry.leaves_day(move entry: AirLossEntry, left: LastDay) -> AirLossEntry {
+    let since = left.day()
+    entry.since = .Some(since)
+    left.counts(since).for_each { key, counts => entry.last_day.push((key, counts)) }
+    entry
+}
+/// `opening`: the first hour of the recording that goes on from another one.
+pub fn AirLossEntry.goes_on_with_history(move entry: AirLossEntry, opening: facts.kit.Tables) -> AirLossEntry {
+    let previous: Map<AirLossKey, (i64, i64)> = Map.new()
+    for one in entry.last_day { previous.insert(one.0, one.1) }
+    let fresh = retained(opening, entry.since ?? std.i64.MIN, mut previous)
+    entry.last_day = []
+    entry.since = .None
+    entry.with_fresh(fresh)
+}
+priv fn AirLossEntry.with_fresh(move entry: AirLossEntry, fresh: Map<AirLossKey, (i64, i64)>) -> AirLossEntry {
     if fresh.is_empty() { return entry }
     let keys: Vec<AirLossKey> = []
     let counts: Vec<i64> = []

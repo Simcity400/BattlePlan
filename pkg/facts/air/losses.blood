@@ -117,7 +117,20 @@ priv struct LossCount { dealt: Option<game.number.Wide>, taken: Option<game.numb
 priv fn both(one: Option<i64>, other: Option<i64>) -> Option<game.number.Wide> { .Some(game.number.Wide.from_i64(one?).wrapping_add(game.number.Wide.from_i64(other?))) }
 priv fn count_in(table: facts.kit.TableAt, row: u32) -> LossCount { LossCount { dealt: both(table.number(DEALT_KNOWN, row), table.number(DEALT_UNKNOWN, row)), taken: both(table.number(TAKEN_KNOWN, row), table.number(TAKEN_UNKNOWN, row)) } }
 
-pub struct AirLossEntry { before: facts.kit.Banked<AirLossKey> }
+/// `last_day`: only where the next run lies in another recording, what is counted here of the day that is left, and which day that is. The save keeps the last days itself, and the next run counts them again from there.
+pub struct AirLossEntry { before: facts.kit.Banked<AirLossKey>, last_day: Vec<(AirLossKey, (i64, i64))> = [], since: Option<i64> = .None }
+/// The same for the first run of a recording that goes on from this one, and how many counts nobody can place there. Regions and causes are the game's own.
+pub fn AirLossEntry.over_save(entry: AirLossEntry, numbers: facts.kit.Numbers) -> (AirLossEntry, u64) {
+    let (before, left) = entry.before.renumbered({ key => loss_there(numbers, key) })
+    let last_day: Vec<(AirLossKey, (i64, i64))> = []
+    for one in entry.last_day { if loss_there(numbers, one.0) is .Some(key) { last_day.push((key, one.1)) } }
+    (AirLossEntry { before, last_day, since: entry.since }, left)
+}
+priv fn loss_there(numbers: facts.kit.Numbers, key: AirLossKey) -> Option<AirLossKey> {
+    // Nobody knew whose these were when they were noted, and nobody does there.
+    if key.slot == record.tables.derived.AirLossTotalRow.NONE { return .Some(key) }
+    if numbers.holder((key.slot, key.country)) is .Some(who) { .Some(AirLossKey { slot: who.0, country: who.1, ..key }) } else { .None }
+}
 pub fn AirLossEntry.first(from: i32) -> AirLossEntry { AirLossEntry { before: facts.kit.Banked.nothing(4) } }
 pub fn AirLossEntry.handed_on(entry: AirLossEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: AirLossHoles) -> AirLossEntry {
     let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_LOSS_TOTALS)
