@@ -101,8 +101,8 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
     } }
     pair.spare.learn(pair.shown, moment.at, history)
     if pair.spare.lately is .None { pair.spare.lately = std.mem.replace(mut pair.shown.lately, .None) }
-    pair.spare.begin(moment)
-    pair.spare.take_standing(pair.shown, history, chosen)
+    pair.spare.begin_on(moment, history, chosen)
+    pair.spare.take_standing(pair.shown, on, history, chosen)
     show(on, history, near, moment, chosen, mut pair.spare, stands)
     pair.swap()
 }

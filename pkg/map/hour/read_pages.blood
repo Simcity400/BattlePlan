@@ -8,8 +8,10 @@ struct PageColumn { at: u64, first: i32, era: record.held.Era, codes: Vec<u16>, 
 /// The rows of a table: how many its run has, how many codes a column of it has at least, and those of the hour's chapter in their order, or none for all.
 struct PageRows { rows: u64, least: u64, listed: Option<Vec<u32>> }
 
-/// Where those of the columns lie that are pages at the hour.
-fn find_pages(on: record.file.Recording, moment: Moment, tables: Vec<TableHour>, columns: Vec<ColumnHour>, asked: [(u64, u64)]) -> Vec<PageWish> needs { record.file.Reading, std.tasks.Tasks } {
+/// Where those of the columns lie that are pages at the hour. Of one that lies open in `walk` it is known that it is none, and nobody looks for it in the file.
+fn find_pages(on: record.file.Recording, moment: Moment, tables: Vec<TableHour>, columns: Vec<ColumnHour>, every: [(u64, u64)], walk: record.hour.Walk) -> Vec<PageWish> needs { record.file.Reading, std.tasks.Tasks } {
+    let (asked, next): (Vec<(u64, u64)>, u64) = ([], 0)
+    for one in every { if !walk.lies_by_row(columns[one.0].column, moment.at.hour, mut next) { asked.push(one) } }
     let .Some(run) = on.run(moment.at.run) else { return [] }
     let directory: view record.file.RunDirectory = run.directory
     let parts: Vec<u64> = [part for part in 0..(asked.len() + COLUMNS_A_SEARCH - 1) / COLUMNS_A_SEARCH]

@@ -64,7 +64,15 @@ priv fn read_pieces_ahead(on: record.file.Recording, kept: record.hour.Kept, his
     let (logs, states): (Vec<u64>, Vec<u64>) = ([], [])
     for i in 0..asked.len() { if is_log(on, moment, out.tables[asked[i].table].table) { logs.push(i) } else { states.push(i) } }
     let chapter = history.chapter_at(moment.at)
-    let paged = pages_asked(on, moment, history, chapter, out, asked, states)
+    let (lately, stood, seen): (Option<record.hour.Lately>, record.hour.Walk, record.looks.LooksNear) = (.None, record.hour.Walk.nothing(), record.looks.LooksNear.nothing())
+    let held = std.mem.replace(mut out.lately, .None)
+    if move held is .Some(own) {
+        stood = std.mem.replace(mut own.walk, record.hour.Walk.nothing())
+        seen = std.mem.replace(mut own.looks, record.looks.LooksNear.nothing())
+        lately = .Some(move own)
+    }
+    stood.turn_to(on, moment.at)
+    let paged = pages_asked(on, moment, history, chapter, out, asked, states, stood)
     let left = paged.left_by(asked, states, paged.is_page)
     let wishes = wishes_of(left, out.tables, history, chapter, moment.at.run)
     let log_tables: Vec<record.file.TableId> = [out.tables[asked[i].table].table for i in logs]
@@ -75,13 +83,7 @@ priv fn read_pieces_ahead(on: record.file.Recording, kept: record.hour.Kept, his
     if !looks.is_empty() {
         if on.runs.find_index({ held => held.directory.run == moment.at.run }) is .Some(run) && history.looks is .Some(_) { pieces.push(.Looks(run)) } else { for at in look_places { out.columns[at].take(.None) } }
     }
-    let (lately, stood, seen): (Option<record.hour.Lately>, record.hour.Walk, record.looks.LooksNear) = (.None, record.hour.Walk.nothing(), record.looks.LooksNear.nothing())
-    let held = std.mem.replace(mut out.lately, .None)
-    if move held is .Some(own) {
-        stood = std.mem.replace(mut own.walk, record.hour.Walk.nothing())
-        seen = std.mem.replace(mut own.looks, record.looks.LooksNear.nothing())
-        lately = .Some(move own)
-    }
+    out.bring(on, moment, left, wishes, mut stood)
     let has_lately = lately is .Some(_)
     let (walk, looks_walk) = (std.sync.Mutex.new(move stood), std.sync.Mutex.new(move seen))
     let shelf: Option<view record.file.Shelf> = if lately is .Some(own) { .Some(own.shelf) } else { .None }
@@ -146,9 +148,26 @@ priv fn read_pieces_ahead(on: record.file.Recording, kept: record.hour.Kept, his
     }
 }
 
+/// Hands over the cells that this room has of all rows from an earlier hour of the run, where the epoch lies open: they come back at the hour, and nothing of them was copied.
+priv fn HourColumns.bring(mut out: HourColumns, on: record.file.Recording, moment: Moment, asked: [TableAsked], wishes: [record.hour.Wish], mut walk: record.hour.Walk) {
+    let (here, next): ((u32, record.file.RevisionPlace), u64) = ((moment.at.run, on.container.revision()), 0)
+    for i in 0..asked.len() {
+        if !(wishes[i].rows is .All) { continue }
+        let from = out.tables[asked[i].table].from
+        let places: Vec<u64> = [from, from + 1]
+        places.append_copy(asked[i].places)
+        for at in places {
+            if out.columns[at].plane_of != .Some(here) { continue }
+            let .Some(place) = walk.open_at(out.columns[at].column, moment.at.hour, mut next) else { continue }
+            out.columns[at].plane_of = .None
+            walk.bring(place, std.mem.replace(mut out.columns[at].plane, no_plane()))
+        }
+    }
+}
+
 /// The columns whose tables may lie as pages, with the numbers of those, and the pages among them (`wishes`; `is_page` by the number of the column). By the number of a table its rows, and whether it is one of these.
 priv struct PagesAsked { columns: Vec<(u64, u64)>, wishes: Vec<PageWish>, is_page: Vec<bool>, rows: Vec<PageRows>, is_fit: Vec<bool> }
-priv fn pages_asked(on: record.file.Recording, moment: Moment, history: History, chapter: Option<u64>, out: HourColumns, asked: [TableAsked], states: [u64]) -> PagesAsked needs { record.file.Reading, std.tasks.Tasks } {
+priv fn pages_asked(on: record.file.Recording, moment: Moment, history: History, chapter: Option<u64>, out: HourColumns, asked: [TableAsked], states: [u64], walk: record.hour.Walk) -> PagesAsked needs { record.file.Reading, std.tasks.Tasks } {
     let made = PagesAsked { columns: [], wishes: [], is_page: Vec.filled(out.columns.len(), false), rows: [], is_fit: Vec.filled(out.tables.len(), false) }
     let .Some(run) = on.run(moment.at.run) else { return made }
     if out.leaves_pages { return made }
@@ -162,7 +181,7 @@ priv fn pages_asked(on: record.file.Recording, moment: Moment, history: History,
         if !out.columns[out.tables[table].from].is_read { made.columns.push((out.tables[table].from, table)) }
         for at in asked[i].places { if held.column(out.columns[at].column.field) is .Some(_) { made.columns.push((at, table)) } }
     }
-    made.wishes = find_pages(on, moment, out.tables, out.columns, made.columns)
+    made.wishes = find_pages(on, moment, out.tables, out.columns, made.columns, walk)
     if made.wishes.is_empty() { return made }
     for wish in made.wishes { made.is_page[wish.at] = true }
     let (tables, is_fit): (view Vec<TableHour>, view Vec<bool>) = (out.tables, made.is_fit)
@@ -432,7 +451,8 @@ priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table
 }
 
 priv fn HourColumns.take_planes(mut out: HourColumns, on: record.file.Recording, table: u64, places: [u64], moment: Moment, move planes: record.hour.Planes) {
-    let record.hour.Planes { standing, alive, read, columns, .. } = move planes
+    let record.hour.Planes { standing, alive, read, columns, listed, .. } = move planes
+    let plane_of: Option<(u32, record.file.RevisionPlace)> = if listed is .None { .Some((moment.at.run, on.container.revision())) } else { .None }
     if on.run(moment.at.run) is .Some(run) && run.directory.table(out.tables[table].table) is .Some(held) && changed_kind(held) is .Some(why) { standing = .Unavailable { reason: why } }
     // Other columns of it that were read before this may have been damaged, and their table is refused as a whole.
     if out.tables[table].is_read && !out.tables[table].standing.has_values() { standing = out.tables[table].standing.clone() }
@@ -448,11 +468,15 @@ priv fn HourColumns.take_planes(mut out: HourColumns, on: record.file.Recording,
     }
     if !has_values {
         for at in places { out.columns[at].take(.None) }
+        return
     }
+    for at in [from, from + 1] { out.columns[at].plane_of = plane_of }
+    for at in places { out.columns[at].plane_of = plane_of }
 }
 
 fn ColumnHour.take(mut column: ColumnHour, move plane: Option<record.file.Plane>) {
     column.is_read = true
+    column.plane_of = .None
     if move plane is .Some(cells) {
         column.form = .Plane
         column.since = cells.since

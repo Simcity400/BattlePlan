@@ -15,13 +15,17 @@ pub fn Lately.bytes(lately: Lately) -> u64 { lately.shelf.raw_bytes() + lately.w
 
 /// `revision`: of which state of the file. In another one an epoch may lie elsewhere.
 pub struct Walk { run: u32 = 0, revision: Option<record.file.RevisionPlace> = .None, columns: Vec<WalkColumn> = [], opens_at_once: bool = false }
-/// `eras`: the epoch, or nothing as long as it was asked for once only, or can't be laid open (`never`). `plane`: its cells at the hour that was asked for last.
-priv struct WalkColumn { column: record.file.Column, place: record.file.EpochPlace, eras: Vec<record.held.Era> = [], plane: record.file.Plane, never: bool = false, was_asked: bool = true, is_due: bool = false, is_right: bool = false }
+/// `eras`: the epoch, or nothing as long as it was asked for once only, or can't be laid open (`never`), and by the hour what changes in each. `plane`: the cells of whoever asks, as they stood when he was here last (`bring`), or none. They are
+/// taken to the hour where they are, by what has changed, and given back (`asks`: to how many). Where nobody brings any, they stay here and whoever asks gets a copy.
+priv struct WalkColumn { column: record.file.Column, place: record.file.EpochPlace, eras: Vec<record.held.Era> = [], by_hour: Vec<record.held.RowSteps> = [], plane: record.file.Plane, is_brought: bool = false, asks: u64 = 0, never: bool = false, was_asked: bool = true, is_due: bool = false, is_right: bool = false }
 pub fn Walk.nothing() -> Walk { Walk {} }
 pub fn Walk.open(walk: Walk) -> u64 { walk.columns.count({ own => !own.eras.is_empty() }) }
 pub fn Walk.memory(walk: Walk) -> u64 {
     let bytes: u64 = 0
-    for own in walk.columns { for era in own.eras { bytes += era.memory() } }
+    for own in walk.columns {
+        for era in own.eras { bytes += era.memory() }
+        for changes in own.by_hour { bytes += changes.memory() }
+    }
     bytes
 }
 
@@ -38,7 +42,7 @@ priv fn Walk.find(walk: Walk, column: record.file.Column, mut next: u64) -> Opti
     .None
 }
 /// Turns to an hour: what lies elsewhere or in another run is gone.
-fn Walk.turn_to(mut walk: Walk, on: record.file.Recording, at: record.file.RunHour) {
+pub fn Walk.turn_to(mut walk: Walk, on: record.file.Recording, at: record.file.RunHour) {
     let revision: Option<record.file.RevisionPlace> = .Some(on.container.revision())
     if walk.run != at.run || walk.revision != revision { walk = Walk { run: at.run, revision, opens_at_once: walk.opens_at_once } }
 }
@@ -48,6 +52,21 @@ fn Walk.place_at(walk: Walk, column: record.file.Column, hour: i32, mut next: u6
     let entry = walk.columns[at].place.entry
     if entry.first < hour && hour < entry.last { .Some(walk.columns[at].place.clone()) } else { .None }
 }
+
+/// The same where that is known to be no page: then nobody has to ask the file whether it is one.
+pub fn Walk.lies_by_row(walk: Walk, column: record.file.Column, hour: i32, mut next: u64) -> bool { walk.place_at(column, hour, mut next) is .Some(place) && !place.entry.is_page() }
+/// Where the column lies open at an hour, for whoever still has its cells from before. Then they needn't be written anew.
+pub fn Walk.open_at(walk: Walk, column: record.file.Column, hour: i32, mut next: u64) -> Option<u64> {
+    let at = walk.find(column, mut next)?
+    let own: view WalkColumn = walk.columns[at]
+    if own.place.entry.first < hour && hour < own.place.entry.last && own.eras.any({ era => era.first <= hour && hour <= era.last }) { .Some(at) } else { .None }
+}
+/// Brings the cells of all rows, which are right at any hour of this run in this state of the file. Whoever reads the hour gets them back.
+pub fn Walk.bring(mut walk: Walk, at: u64, move plane: record.file.Plane) {
+    walk.columns[at].plane = move plane
+    walk.columns[at].is_brought = true
+}
+fn Walk.was_brought(walk: Walk, column: record.file.Column, mut next: u64) -> bool { walk.find(column, mut next) is .Some(at) && walk.columns[at].is_brought }
 
 /// One that is asked for at an hour of its epoch.
 struct WalkAsk { need: u64, column: record.file.Column, place: record.file.EpochPlace, rows: u64, kind: record.file.ColumnKind }
@@ -60,6 +79,7 @@ fn Walk.go(mut walk: Walk, on: record.file.Recording, hour: i32, asks: Vec<WalkA
     for own in mut walk.columns {
         own.is_due = false
         own.was_asked = false
+        own.asks = 0
     }
     // By the number of the ask its column, and which of them are to be laid open.
     let (places, anew): (Vec<u64>, Vec<u64>) = ([], [])
@@ -89,17 +109,26 @@ fn Walk.go(mut walk: Walk, on: record.file.Recording, hour: i32, asks: Vec<WalkA
             walk.columns[places[at]] = asks[at].seen()
             // One that can't be read is read whole, which says why, and nobody tries it again.
             if move made is .Ok(eras) {
+                walk.columns[places[at]].by_hour = [era.by_hour() for era in eras]
                 walk.columns[places[at]].eras = move eras
                 walk.columns[places[at]].is_due = true
             } else { walk.columns[places[at]].never = true }
         }
     }
+    for at in places { walk.columns[at].asks += 1 }
     std.tasks.par_for_chunks_mut(mut walk.columns, COLUMNS_A_STEP) { _index, mut part => for i in 0..part.len() { if part[i].is_due { part[i].step(hour) } } }
     [if walk.columns[at].is_due && walk.columns[at].is_right { at } else { UNTOLD } for at in places]
 }
 const UNTOLD: u64 = std.u64.MAX
 /// The cells of a column that `go` has told.
 fn Walk.plane_of(walk: Walk, place: u64) -> view record.file.Plane from { walk } { walk.columns[place].plane }
+/// The same for whoever keeps them: those that he has brought, or a copy. Of two who ask for one column at the hour only the last gets what was brought.
+fn Walk.give_plane(mut walk: Walk, place: u64) -> record.file.Plane {
+    walk.columns[place].asks -= 1
+    if !walk.columns[place].is_brought || walk.columns[place].asks > 0 { return walk.columns[place].plane.clone() }
+    walk.columns[place].is_brought = false
+    std.mem.replace(mut walk.columns[place].plane, record.file.Plane.with_capacity(walk.columns[place].plane.kind, 0))
+}
 priv fn WalkColumn.origin(own: WalkColumn) -> record.held.Origin { record.held.Origin.of(own.place) }
 priv fn WalkColumn.lies_open(own: WalkColumn, origin: record.held.Origin) -> bool { own.origin() == origin && !own.eras.is_empty() }
 /// Whether the epoch is to be laid open: it was asked for before, or the open one ends where it begins.
@@ -111,8 +140,7 @@ priv fn WalkColumn.leads_to(own: WalkColumn, origin: record.held.Origin) -> bool
 priv fn WalkColumn.step(mut own: WalkColumn, hour: i32) {
     own.is_right = false
     let Option.Some(era) = own.eras.find_index({ one => one.first <= hour && hour <= one.last }) else { return }
-    let room = record.held.StepRoom {}
-    let went = try own.eras[era].take_on(hour, mut own.plane, mut room)
+    let went = try own.eras[era].take_on_by(own.by_hour[era], hour, mut own.plane)
     own.is_right = went.is_ok()
 }
 /// How many full states the changes of an open epoch may weigh before the next one. It isn't kept for long, so few of them do.

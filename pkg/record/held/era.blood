@@ -29,7 +29,7 @@ enum Shape {
 
 /// The cells of a column row by row: for each row the code it begins with, then for each change the hours since the one before and
 /// the new code, all as numbers of seven bits a byte.
-struct RowSteps {
+pub struct RowSteps {
     /// Where the steps of each row begin, and at the end of the list where the last ones end.
     from: Vec<u32>
     steps: Vec<u8>
@@ -761,7 +761,7 @@ priv fn Era.changes_by_row(era: Era, after: i32, hour: i32, mut hours: Vec<i32>,
     era.quiet_by_row(hour)
 }
 /// `group_rows` with the code of each.
-priv fn Era.group_cells(era: Era, from_: u64, is_wanted: bool, mut rows: Vec<u32>, mut codes: Vec<u32>) -> u64 {
+fn Era.group_cells(era: Era, from_: u64, is_wanted: bool, mut rows: Vec<u32>, mut codes: Vec<u32>) -> u64 {
     let moves = era.moves.view_of()
     let (count, at) = (moves[from_ + 1].to_u64(), from_ + 2)
     match era.shape {
@@ -794,7 +794,7 @@ priv fn Era.group_cells(era: Era, from_: u64, is_wanted: bool, mut rows: Vec<u32
 }
 
 /// Goes through the group of changes that begins at `from_` and adds its rows if they are wanted. Answers where the next group begins.
-priv fn Era.group_rows(era: Era, from_: u64, is_wanted: bool, mut rows: Vec<u32>) -> u64 {
+fn Era.group_rows(era: Era, from_: u64, is_wanted: bool, mut rows: Vec<u32>) -> u64 {
     let moves = era.moves.view_of()
     let (count, at) = (moves[from_ + 1].to_u64(), from_ + 2)
     match era.shape {
