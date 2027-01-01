@@ -6,7 +6,10 @@ pub struct Sections {
     priv read: Shelf
     priv kept: Option<view Shelf>
     priv codings: Codings
+    /// The keys of single tables out of packs that somebody holds (`Container.key_sections`).
+    priv slots: Vec<KeySlot> = []
 }
+priv struct KeySlot { extent: Extent, slot: u16, keys: Section }
 
 /// Sections that are held here.
 pub struct Shelf {
@@ -52,6 +55,67 @@ pub fn Container.sections_near(container: Container, move wanted: Vec<Extent>, m
     }
     Sections { read: Shelf { extents, held }, kept: .None, codings: container.codings() }
 }
+
+/// The packs of keys that stay while a page is made.
+struct KeyPacks { is_held: bool, packs: Shelf }
+/// The keys of some hundred small tables lie in one pack, and whoever makes a page asks for one table after the other. From `true` to `false` a pack is unpacked once for every hand on this state of the
+/// recording. Outside of that nothing stays: the map and the windows ask as well, and nobody would come to let go of what they leave. Without the pages of the epochs (`Recording.hold_epochs`) nothing is held.
+pub fn Container.hold_keys(container: Container, is_held: bool) {
+    if container.pages.is_empty() { return }
+    Shared.with_mutex(container.pages[0].keys) { mut own =>
+        own.is_held = is_held
+        if !is_held { own.packs = Shelf.empty() }
+    }
+}
+/// The sections of these blocks of keys. Out of a pack that is held each asker takes only the keys of his own tables.
+pub fn Container.key_sections(container: Container, blocks: [KeyBlock], mut unpacker: Unpacker) -> Sections needs { Reading } {
+    let (alone, missing): (Vec<Extent>, Vec<Extent>) = ([], [])
+    let slots = container.slots_held(blocks, { _ => false }, mut alone, mut missing)
+    let sections = container.sections_near(move alone, mut unpacker)
+    if !missing.is_empty() { container.take_packs(blocks, container.sections_near(move missing, mut unpacker).into_read(), mut slots) }
+    sections.slots = move slots
+    sections
+}
+/// The same with the threads of `sections_beside`, and with what `kept` holds.
+pub fn Container.key_sections_beside(container: Container, kept: Shelf, blocks: [KeyBlock]) -> Sections from { kept } needs { Reading, std.tasks.Tasks } {
+    let (alone, missing): (Vec<Extent>, Vec<Extent>) = ([], [])
+    let slots = container.slots_held(blocks, { extent => kept.holds(extent) }, mut alone, mut missing)
+    let sections = container.sections_beside(kept, move alone)
+    if !missing.is_empty() { container.take_packs(blocks, container.sections_beside(Shelf.empty(), move missing).into_read(), mut slots) }
+    sections.slots = move slots
+    sections
+}
+/// The keys that lie in a pack at hand. `missing`: the packs that are to be held and aren't yet. `alone`: all else, and everything while none is held.
+priv fn Container.slots_held(container: Container, blocks: [KeyBlock], is_kept: (Extent) -> bool, mut alone: Vec<Extent>, mut missing: Vec<Extent>) -> Vec<KeySlot> {
+    let slots: Vec<KeySlot> = []
+    if container.pages.is_empty() {
+        for block in blocks { alone.push(block.section.extent) }
+        return slots
+    }
+    Shared.with_mutex(container.pages[0].keys) { mut own =>
+        for block in blocks {
+            let extent = block.section.extent
+            if own.is_held && block.section.slot is .Some(slot) && !is_kept(extent) {
+                if own.packs.bytes_of(extent) is .Some(raw) { slots.push(KeySlot { extent, slot, keys: slot_section(raw, slot) }) } else { missing.push(extent) }
+            } else { alone.push(extent) }
+        }
+    }
+    slots
+}
+/// Takes the keys of these blocks out of packs that were just read, and holds the packs if they are still wanted. One that was refused is asked again the next time.
+priv fn Container.take_packs(container: Container, blocks: [KeyBlock], move read: Shelf, mut slots: Vec<KeySlot>) {
+    for block in blocks {
+        let extent = block.section.extent
+        let .Some(slot) = block.section.slot else { continue }
+        let .Some(at) = read.find(extent) else { continue }
+        let keys: Section = match read.held[at] { .Raw(raw) => slot_section(raw, slot), .Refused(why) => .Refused(why.clone()) }
+        slots.push(KeySlot { extent, slot, keys })
+    }
+    let whole = Shelf.empty()
+    for at in 0..read.extents.len() { if read.held[at] is .Raw(_) { whole.push(read.extents[at], std.mem.replace(mut read.held[at], .Raw([]))) } }
+    Shared.with_mutex(container.pages[0].keys) { mut own => if own.is_held { own.packs.join(move whole) } }
+}
+priv fn slot_section(raw: [u8], slot: u16) -> Section { try { Section.Raw(slice_pack(raw, slot)?.to_vec()) } catch { refused => Section.Refused(refused) } }
 
 priv fn Container.read_one(container: Container, extent: Extent, mut unpacker: Unpacker) -> Section needs { Reading } {
     try { Section.Raw(container.section(extent, mut unpacker)?) } catch { refused => Section.Refused(refused) }
@@ -253,6 +317,14 @@ pub fn Sections.keys_of_block(sections: Sections, block: KeyBlock) -> Vec<Key> f
     keys
 }
 priv fn Sections.keys_onto(sections: Sections, block: KeyBlock, starts: u64, mut keys: Vec<Key>) fails { Refused } {
+    let extent = block.section.extent
+    // With its length and its checksum: where one of two tables names a pack wrongly, the other one has its keys all the same.
+    if block.section.slot is .Some(slot) && sections.slots.find_index({ own => own.extent == extent && own.slot == slot }) is .Some(at) {
+        return match sections.slots[at].keys {
+            .Raw(own) => read_keys_from(own, sections.codings.at(extent.offset), starts, mut keys)?
+            .Refused(refused) => fail refused.clone()
+        }
+    }
     let raw = sections.raw(block.section.extent)?
     read_keys_from(if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw }, sections.codings.at(block.section.extent.offset), starts, mut keys)?
 }

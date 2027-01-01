@@ -326,7 +326,7 @@ priv fn plan_near(on: record.file.Recording, kept: Kept, wish: Wish, at: record.
 
 /// The keys of all rows a table has had in a run, by the number of the row.
 pub fn record.file.Recording.keys_of(on: record.file.Recording, kept: Kept, table: record.file.TableDirectory) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    kept.with(on, [block.section.extent for block in table.key_blocks]).keys(table.key_blocks)?
+    on.container.key_sections_beside(kept.keys, table.key_blocks).keys(table.key_blocks)?
 }
 
 /// The planes of a table with the keys of all rows that it has had, or why those cannot be read. Without values there are no keys either.
@@ -335,12 +335,12 @@ pub struct Keyed { pub planes: Planes, pub keys: Result<Vec<record.file.Key>, re
 /// The same for several tables. Many have their keys in one section, which is read once.
 fn keys_together(on: record.file.Recording, kept: Kept, run: u32, tables: [record.file.TableId]) -> Vec<Result<Vec<record.file.Key>, record.file.Refused>> needs { record.file.Reading, std.tasks.Tasks } {
     let blocks: Vec<Vec<record.file.KeyBlock>> = []
-    let wanted: Vec<record.file.Extent> = []
+    let wanted: Vec<record.file.KeyBlock> = []
     for table in tables {
         blocks.push(if on.run(run) is .Some(own) && own.directory.table(table) is .Some(held) { held.key_blocks.clone() } else { [] })
-        for block in blocks[blocks.len() - 1] { wanted.push(block.section.extent) }
+        wanted.append_copy(blocks[blocks.len() - 1])
     }
-    let sections = kept.with(on, move wanted)
+    let sections = on.container.key_sections_beside(kept.keys, wanted)
     [try sections.keys(own) for own in blocks]
 }
 

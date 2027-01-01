@@ -139,17 +139,17 @@ pub fn held_of_many(on: record.file.Recording, run: u32, wanted: [Wanted], move 
         let table_at = at % count
         if stand_of(wanted[table_at].table, planes[at].standing, planes[at].at.hour).has_rows() { needed[table_at] = true }
     }
-    let extents: Vec<record.file.Extent> = []
+    let blocks: Vec<record.file.KeyBlock> = []
     let own = on.run(run)
     if own is .Some(held_run) {
         for table_at in 0..count {
             if !needed[table_at] { continue }
             if held_run.directory.table(.Recorded(wanted[table_at].table.id())) is .Some(directory) {
-                for block in directory.key_blocks { extents.push(block.section.extent) }
+                blocks.append_copy(directory.key_blocks)
             }
         }
     }
-    let sections = on.container.sections_beside(record.file.Shelf.empty(), move extents)
+    let sections = on.container.key_sections_beside(record.file.Shelf.empty(), blocks)
     let table_keys: Vec<Option<Result<Vec<record.file.Key>, record.file.Refused>>> = std.tasks.par_map_dynamic([at for at in 0..count], 1) { table_at =>
         if !needed[table_at] { return .None }
         let .Some(held_run) = on.run(run) else { return .None }

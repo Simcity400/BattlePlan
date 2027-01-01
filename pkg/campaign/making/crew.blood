@@ -96,6 +96,7 @@ pub fn make_all(on: record.file.Recording, mut missing: campaign.open.Missing, m
         send_chart(ahead_charts, .Names(names[0].share()))
     }
     let (hurry, ahead) = (record.write.Stop.new(), record.write.Stop.new())
+    on.container.hold_keys(true)
     sys.called.beside({ => fly_all(on, jobs, hours, work, setting, stop, out) }) { =>
     sys.called.beside({ => fly_all(on, ahead_jobs, hours, work, setting, ahead, out) }) { =>
     sys.called.beside({ => draw_all(on, charts, ahead_charts, hurry, work, behind, false, setting, out) }) { =>
@@ -112,6 +113,7 @@ pub fn make_all(on: record.file.Recording, mut missing: campaign.open.Missing, m
         send_chart(ahead_charts, .Stop)
         behind.hurry.ask()
     } } } }
+    on.container.hold_keys(false)
     jobs.drop({ move left => discard_job(move left) })
     ahead_jobs.drop({ move left => discard_job(move left) })
     charts.close_drain { move left => left.discard() }
@@ -151,6 +153,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
                 .Make { known, missing: due } => {
                     let before = std.mem.replace(mut missing, due)
                     missing.go_on_from(move before)
+                    on.container.hold_keys(true)
                     asked += 1
                     is_halted = false
                     is_told = false
@@ -213,7 +216,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
             continue
         }
         if missing.needs_no_hours() { hours.clear() }
-        if is_halted { behind.hold_page(false, ahead_charts); ahead.go_on(); continue }
+        if is_halted { on.container.hold_keys(false); behind.hold_page(false, ahead_charts); ahead.go_on(); continue }
         if !missing.works_ahead() { ahead.again() }
         for job in move missing.to_fly_if(on, { bytes => sys.process.memory_carries(bytes) }) {
             let is_ahead = job.is_ahead()
@@ -243,6 +246,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
                     tell_lacked(names, mut lacked, out)
                     missing.rest()
                     say(out, .Settled { asked })
+                    on.container.hold_keys(false)
                     sys.heap.return_freed()
                 }
             }

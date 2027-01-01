@@ -565,18 +565,22 @@ test "regrouping packs large sibling columns of the same reader and span togethe
     }
 }
 
+/// 40 tables of 1,200 rows each, whose keys take 8 bytes, so all of them together are longer than one pack may be.
+priv fn write_small_tables(path: str) needs { Writing } fails { NotWritten, std.sys.IoError, record.Invalid } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    for table in 0..40u64 {
+        let _ = writer.declare(0, table_of(.Recorded(table.to_u16()), .State, [(.Alive, .Number, 2)]))?
+        for key in 1..=1_200u64 { let _ = writer.runs[0].states[table].born(record.file.Key { high: 0, low: (key + table * 2_000).wrapping_mul(0x9e37_79b9_7f4a_7c15) })? }
+    }
+    for hour in 1_000..1_010i32 { writer.end_hour(0, hour)? }
+    writer.finish_run(0, [])?
+}
+
 test "keys that lie in packs are packed anew within the same limit" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
-        defer writer.close()
-        let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
-        for table in 0..40u64 {
-            let _ = writer.declare(0, table_of(.Recorded(table.to_u16()), .State, [(.Alive, .Number, 2)]))?
-            // Of eight bytes each, so all of them together are longer than one pack may be.
-            for key in 1..=1_200u64 { let _ = writer.runs[0].states[table].born(record.file.Key { high: 0, low: (key + table * 2_000).wrapping_mul(0x9e37_79b9_7f4a_7c15) })? }
-        }
-        for hour in 1_000..1_010i32 { writer.end_hour(0, hour)? }
-        writer.finish_run(0, [])?
+        write_small_tables("a")?
         let container = record.file.Container.open("a", .Today)?
         defer container.close()
         let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
@@ -595,6 +599,88 @@ test "keys that lie in packs are packed anew within the same limit" {
         tells_the_same(laid, packed, Stop.new())?
         // Every one of them was written anew behind what the file had.
         assert key_packs(packed, laid.length)? == 2
+    }
+}
+
+/// Counts how often a file is read.
+priv layer CountedReads(count: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let _ = std.sync.Shared.with(count) { own => own.fetch_add(1, .AcqRel) }
+        std.sys.Fs.read_at(fd, at, len, mut into)?
+    }
+    ..
+}
+/// The keys of all tables, asked for one table after the other as a page does: by a sweep, or by a look at an hour.
+priv fn keys_one_by_one(on: record.file.Recording, by_hour: bool, mut unpacker: record.file.Unpacker) -> Vec<Vec<record.file.Key>> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let all: Vec<Vec<record.file.Key>> = []
+    for table in on.runs[0].directory.tables {
+        let keys = if by_hour { on.keys_of(record.hour.Kept.nothing(), table)? } else { on.container.key_sections(table.key_blocks, mut unpacker).keys(table.key_blocks)? }
+        all.push(keys)
+    }
+    all
+}
+priv fn reads_so_far(count: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 { std.sync.Shared.with(count) { own => own.load(.Acquire) } }
+/// How often the file is read: by a hand without the lists of the epochs; by looks at an hour while no page is made; by a sweep and by looks at an hour while one is; and by looks at an hour behind it. All of them tell the same
+/// keys, and only what is asked for a page stays.
+priv fn reads_by_step(path: str, count: std.sync.Shared<std.sync.Atomic<u64>>) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let plain = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { _ => fail record.file.Refused.CutShort }
+    defer plain.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { _ => fail record.file.Refused.CutShort }
+    defer on.close()
+    on.hold_epochs()
+    let steps: Vec<u64> = []
+    let before = reads_so_far(count)
+    let by_file = keys_one_by_one(plain, false, mut unpacker)?
+    steps.push(reads_so_far(count) - before)
+    let empty = on.container.bytes_of_pages()
+    for step in 0..4u64 {
+        on.container.hold_keys(step == 1 || step == 2)
+        before = reads_so_far(count)
+        let told = keys_one_by_one(on, step != 1, mut unpacker)?
+        steps.push(reads_so_far(count) - before)
+        assert told == by_file && (on.container.bytes_of_pages() > empty) == (step == 1 || step == 2)
+    }
+    steps
+}
+test "a pack of keys is read once for all tables in it, by sweeps and by looks at an hour, while a page is made, and stays at no other time" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_small_tables("a")?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        let count = std.sync.Shared.new(std.sync.Atomic.new(0u64))
+        let told: Option<Vec<u64>> = provide { CountedReads(count) } { (try reads_by_step("b", count)).ok() }
+        count.release()
+        // Where nothing stays each of the 40 tables reads its pack. While a page is made the two packs are read once.
+        assert told == .Some([40, 40, 2, 0, 40])
+    }
+}
+
+test "a table that names its pack of keys wrongly is refused alone, whichever of two is asked first" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_small_tables("a")?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("b", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let right = on.runs[0].directory.tables[0].key_blocks[0]
+        let section = right.section
+        section.extent.check ^= 1
+        let wrong = record.file.KeyBlock { section, ..right }
+        for is_held in [false, true] {
+            for blocks in [[right, wrong], [wrong, right]] {
+                on.container.hold_keys(false)
+                on.container.hold_keys(is_held)
+                let read = on.container.key_sections_beside(record.file.Shelf.empty(), blocks)
+                assert (try read.keys([right])) is .Ok(_) && (try read.keys([wrong])) is .Err(_)
+            }
+        }
     }
 }
 

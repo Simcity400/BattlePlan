@@ -64,7 +64,8 @@ priv fn keys_at(container: record.file.Container, directory: record.file.TableDi
         let (from, to) = (rows.partition_point({ row => row < block.first }), rows.partition_point({ row => row.to_u64() < end }))
         if from < to { due.push((block, from, to)) }
     }
-    let sections = container.sections_near([own.0.section.extent for own in due], mut unpacker)
+    let blocks: Vec<record.file.KeyBlock> = [own.0 for own in due]
+    let sections = container.key_sections(blocks, mut unpacker)
     let keys: Vec<record.file.Key> = Vec.with_capacity(rows.len())
     for (block, from, to) in due {
         let read = try sections.keys_of_block(block)
