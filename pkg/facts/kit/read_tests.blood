@@ -346,11 +346,18 @@ test "a table that went from hour to hour names every row that is another one th
             // Whether changes were ever collected out of the file for some hours together.
             let collected = false
             let (tables, seen, known): (Tables, Vec<(i32, Vec<(bool, Option<i64>, Vec<u8>)>, Vec<(bool, Option<i64>, Vec<u8>)>)>, u64) = (Tables.none(), [], 0)
+            // How often a step was so far that the table was read whole, with it there at both ends, and how many of the steps said what changed.
+            let (last, far, told): (Option<i32>, u64, u64) = (.None, 0, 0)
             for hour in hours {
                 tables.bring(on, kept, wanted([STOCK, STOCK_NAME]), record.file.RunHour { run: 1, hour })?
                 if !tables.ahead.is_empty() { collected = true }
                 let table = tables.at(Table { id: STOCK.table, name: "", columns: "" })
-                if !table.complete() { continue }
+                if !table.complete() { last = .None; continue }
+                if last is .Some(before) && (hour - before).abs() > NEAR.to_i32() {
+                    far += 1
+                    if [ROWS_ONLY, STOCK.column, STOCK_NAME.column].all({ column => table.rows_since(column, before) is .Some(_) }) { told += 1 }
+                }
+                last = .Some(hour)
                 let (stock, names) = (held_in(table, STOCK), held_in(table, STOCK_NAME))
                 for before in seen {
                     let gone = table.rows_since(ROWS_ONLY, before.0)
@@ -366,6 +373,7 @@ test "a table that went from hour to hour names every row that is another one th
                 seen.push((hour, stock, names))
             }
             assert known > 0 && collected == !is_held
+            assert far > 5 && (is_held || told == far)
         }
     }
 }

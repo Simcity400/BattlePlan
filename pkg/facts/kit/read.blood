@@ -287,32 +287,49 @@ fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Wanted, m
         if planes.listed is .Some(rows) { keys = [keys[row.to_u64()] for row in rows] }
         table = TableAt.keyed(wished.table, move keys)
     }
+    // Cells of the same rows at another hour are still here: what they say there is held against what comes, so nobody forgets what changed, however far the step was.
+    let goes_on = table.can_compare()
     table.whole = stand
     table.stand = stand
     table.stood = stood
     let record.hour.Planes { alive, columns, read, .. } = move planes
+    let came = if goes_on && !table.fields.is_empty() { Option.Some(rows_that_moved(table.alive, alive)) } else { .None }
     table.alive = move alive
     // Which rows were read changes from hour to hour.
     if read is .Some(marks) {
         table.stood = table.stood.and(record.hour.Held { from: marks.since, until: marks.until })
         table.marks = marks
     } else { table.marks = record.file.Plane.unrecorded(.Number, 0) }
-    table.note_hours(ROWS_ONLY, table.alive.since, table.alive.until, .None)
-    table.take_columns(directory, wished, move columns)
+    table.note_hours(ROWS_ONLY, table.alive.since, table.alive.until, move came)
+    table.take_columns(directory, wished, move columns, goes_on)
 }
 /// Puts columns that were read in their places. A column that the run does not declare, because the recorder that wrote it did not
 /// know it yet, is there with every cell not recorded: the rest of the table counts all the same. Returns those of another kind than
 /// the app knows; every cell of them is not recorded either.
-fn TableAt.take_columns(mut table: TableAt, directory: record.file.TableDirectory, wished: Wanted, move columns: Vec<record.file.Plane>) -> Vec<Field> {
+fn TableAt.take_columns(mut table: TableAt, directory: record.file.TableDirectory, wished: Wanted, move columns: Vec<record.file.Plane>, goes_on: bool) -> Vec<Field> {
     let strange: Vec<Field> = []
     let next: u64 = 0
     for column in move columns {
         let field = wished.fields[next]
         next += 1
-        table.note_hours(field.column, column.since, column.until, .None)
+        table.note_hours(field.column, column.since, column.until, if goes_on { table.unlike(field, column) } else { .None })
         if directory.column(.Value(field.column)) is .None { table.put(field, record.file.Plane.unrecorded(field.kind(), table.keys.len())) } else if column.kind != field.kind() { strange.push(field); table.put(field, record.file.Plane.unrecorded(field.kind(), table.keys.len())) } else { table.put(field, move column) }
     }
     strange
+}
+/// Whether its rows stand where the file has them, so that a plane that is read anew can be held against the one before.
+priv fn TableAt.can_compare(table: TableAt) -> bool { table.has_cells() && table.slot_of.is_empty() && table.row_at.is_empty() && table.only.is_empty() && table.came is .None }
+/// The rows that a column that was just read says something else of than the one that is still here. Nothing where there is none, or one of another kind.
+priv fn TableAt.unlike(table: TableAt, field: Field, column: record.file.Plane) -> Option<Vec<u32>> {
+    let at = table.fields.find_index({ held => held == field })?
+    if table.planes[at].kind != column.kind || table.planes[at].since >= table.planes[at].until { return .None }
+    .Some(column.rows_unlike(table.planes[at]))
+}
+/// The rows that are there now and weren't, or the other way round. What else stands in the cell of a row that is there is nobody's.
+priv fn rows_that_moved(before: record.file.Plane, now: record.file.Plane) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    for row in 0..std.num.max(before.len(), now.len()) { if (before.state(row) == .Value) != (now.state(row) == .Value) { rows.push(row.to_u32()) } }
+    rows
 }
 /// `note_hours` says beside it what is another one now.
 priv fn TableAt.put(mut table: TableAt, field: Field, move plane: record.file.Plane) {

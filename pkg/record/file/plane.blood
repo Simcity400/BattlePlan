@@ -126,6 +126,20 @@ pub fn Plane.unrecorded(kind: ColumnKind, rows: u64) -> Plane {
     plane
 }
 
+/// The rows whose cell says something else here than in another plane of the same column, in their order. One pass over both, and a look at the bytes only where both have some.
+pub fn Plane.rows_unlike(plane: Plane, other: Plane) -> Vec<u32> {
+    let rows: Vec<u32> = []
+    for row in std.num.min(plane.base, other.base)..std.num.max(plane.len(), other.len()) {
+        let (own, its) = (plane.state(row), other.state(row))
+        let is_same = own == its && match own {
+            .Absent | .Unrecorded => true
+            _ => if plane.kind == .Bytes && own == .Value { plane.bytes(row) == other.bytes(row) } else { plane.numbers[row - plane.base] == other.numbers[row - other.base] }
+        }
+        if !is_same { rows.push(row.to_u32()) }
+    }
+    rows
+}
+
 pub fn Plane.len(plane: Plane) -> u64 { plane.base + plane.states.len() }
 /// Whether `states` and `numbers` count from the table's first row.
 pub fn Plane.starts_at_the_first_row(plane: Plane) -> bool { plane.base == 0 }
