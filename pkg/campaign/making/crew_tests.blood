@@ -90,7 +90,7 @@ test "an open campaign for which nothing is to be made leaves others a place in 
             send(work, Work.make(own.known(), own.missing()))
             while !is_settled {
                 let .Ok(told) = move (try out.recv()) else { break }
-                match move told { .Made(made) => { let _ = own.take(move made) }, .Settled { .. } => is_settled = true, _ => {} }
+                match move told { .Made(made) => { let _ = own.take(move made) }, .Settled { asked } => is_settled = asked == 1, _ => {} }
             }
             let another = fork { let _ = heard.send(()) }
             is_heard = heard.recv_timeout(5_000_000_000).is_ok()
