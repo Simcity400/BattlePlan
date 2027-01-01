@@ -40,6 +40,16 @@ class Shares(unittest.TestCase):
         heavy = shares.weights(files, "linux", listed)
         self.assertTrue(heavy[0] < 1 < heavy[1])
 
+    def test_whoever_compiles_the_app_gets_fewer_tests(self):
+        files = sorted([f"pkg/app/{at:02}_tests.blood" for at in range(4)] + [f"pkg/map/{at:02}_tests.blood" for at in range(36)])
+        seconds = {(file, "x"): {"linux": 12.0, "windows": 12.0} for file in files}
+        first, second = (shares.share(files, "linux", at, 2, seconds) for at in (1, 2))
+        self.assertEqual(first + second, files)
+        self.assertAlmostEqual(len(second) - len(first), shares.BUILD_APP / (12.2 / shares.PROCESSORS + shares.BUILD_FILE), delta=1, msg="the app's compile is worth so many tests")
+        everywhere = [f"pkg/app/{at:02}_tests.blood" for at in range(20)] + files[4:24]
+        seconds = {(file, "x"): {"linux": 12.0, "windows": 12.0} for file in everywhere}
+        self.assertEqual(len(shares.share(everywhere, "linux", 1, 2, seconds)), 20, "two machines never compile the app where one can")
+
     def test_the_list_is_read_and_most_of_it_is_there(self):
         known = shares.known()
         there = sum((ROOT / file).is_file() and f'test "{name}"' in (ROOT / file).read_text(encoding="utf-8") for file, name in known)
