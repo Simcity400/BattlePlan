@@ -465,6 +465,17 @@ priv fn probe_layers(identity: Identity, kept: Option<view Pack>, fallback: str,
         unmatched_names(mut layers, changed, [options.cache_dir.clone(), options.recorder_dir.clone()], if kept is .Some(own) { own.language_name() } else if beside is .Some(own) { own.language_name() } else { "" })
     } else { (.None, .None) }
     follow(mut layers, identity.loaded, mut lines)?
+    // The files of today's game stay where they are: only its map is that of then, for everything above it.
+    if layers.find_index({ layer => layer.role == .Vanilla && memory.from_copies.contains(layer.id) }) is .Some(at) && layers[at].recorded is .Some(own) {
+        match (try game_map_layer([options.cache_dir.clone(), options.recorder_dir.clone()], own.hash, stop)) {
+            .Ok(then) => {
+                let _ = try layers.insert(at + 1, then)
+                lines.push("The game's own map has changed since the recording. Provinces, states and regions come from the copy of it that was kept before the update.")
+            }
+            // Gone within a moment: then the map is that of today, and says so.
+            .Err(failure) => if failure.cause is .Stopped { fail failure.clone() }
+        }
+    }
     let recorded = stacked(layers, all_of(layers), .Look)?
     if install_backed {
         lines.push("Game and mod files (definitions, localisation, the map and artwork) come from the game installed now, matched against the recording's recorded mod stack.")

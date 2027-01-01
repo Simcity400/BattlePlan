@@ -33,7 +33,7 @@ test "a mod with provinces of its own is read from what was kept of it once it i
             assert told == draws && doubt == !draws && !(picture is .Ok(.Mounted { .. }))
             let places = ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }
             let kept = kept_mods(places)
-            assert kept.count == (if draws { 1u64 } else { 0 }) && (kept.bytes > 0) == draws && forget_kept_mods(places) == KeptMods {}
+            assert kept.count == (if draws { 1u64 } else { 0 }) && mod_copies(places).is_empty() == !draws && kept.game_maps == 1 && forget_kept_mods(places) == KeptMods {}
             assert respelled == map && listed is .Ok(files) && files.len() == 1
             if draws { assert map == .Ok(b"0;1;1;1;land;false;unknown;0\n".to_vec()) && state == .Ok(b"state = { id = 2 }".to_vec()) } else { assert map == .Ok(b"0;0;0;0;land;false;unknown;0\n".to_vec()) }
         }
@@ -67,6 +67,8 @@ priv fn opened_without(root: str, identity: Identity, bytes: Vec<u8>) -> Vec<str
     }
     out
 }
+/// The copies of mods alone: the game's own map lies beside them.
+priv fn mod_copies(places: ResolveOptions) -> Vec<str> needs { std.sys.Fs } { [path.clone() for path in kept_files(places) if !last_name(path).starts_with("game-")] }
 test "a copy that is another state's or was damaged is not taken for the recording's, and is packed anew while the mod is there" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-kept-swapped")?
@@ -76,10 +78,10 @@ test "a copy that is another state's or was damaged is not taken for the recordi
         let places = ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" }
         with_map_mod(root, "1")?
         let _ = remembered_in(root)?
-        let first = kept_files(places)
+        let first = mod_copies(places)
         with_map_mod(root, "2")?
         let (identity, bytes) = remembered_in(root)?
-        let both = kept_files(places)
+        let both = mod_copies(places)
         let second = [path.clone() for path in both if !first.contains(path)]
         assert first.len() == 1 && second.len() == 1
         // The older state lies under the name of the newer one. With the mod there it is packed anew.
@@ -96,7 +98,7 @@ test "a copy that is another state's or was damaged is not taken for the recordi
         // A drive that is silent for a moment costs that opening alone.
         std.sys.Fs.write(second[0], good)?
         provide { SilentCopies } { assert opened_without(root, identity, bytes)? == ["none", "none"] }
-        assert kept_files(places).len() == 2
+        assert mod_copies(places).len() == 2
         std.sys.Fs.write(second[0], old)?
         // Nothing is thrown away on that either: the right file in its place is taken again.
         std.sys.Fs.write(second[0], good)?
@@ -304,6 +306,8 @@ test "of a picture of the provinces that one mod names and another one brings th
         installation(root)?
         put("$game/map/provinces.bmp", "G")?
         let (plain, packed) = remembered_in(root)?
+        // Nobody has a copy of the game's map either.
+        forget_copies(root)
         put("$game/map/provinces.bmp", "H")?
         let told = provinces_told(root, plain, packed)?
         assert told.starts_with("The game's own map")
@@ -313,5 +317,55 @@ test "of a picture of the provinces that one mod names and another one brings th
         forget_copies(root)
         with_second_mod(root, [("map/land.bmp", "Y")])?
         assert provinces_told(root, identity, bytes)?.starts_with("The mod Second has changed its map since")
+    }
+}
+
+/// A game with a map of its own. `then`: how it is drawn.
+priv fn with_game_map(root: str, then: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let game = "$root/steamapps/common/Game/map"
+    put("$game/default.map", "definitions=\"definition.csv\" provinces=\"provinces.bmp\" adjacencies=\"adjacencies.csv\" terrain=\"terrain.bmp\" rivers=\"rivers.bmp\" heightmap=\"heightmap.bmp\" tree_definition=\"trees.bmp\"")?
+    put("$game/definition.csv", "0;0;0;0;land;false;plains;1\n1;1;2;$then;land;false;forest;1\n")?
+    put("$game/provinces.bmp", "picture $then")?
+    put("$game/adjacencies.csv", "crossings $then")?
+    put("$game/strategicregions/1.txt", "region $then")?
+    put("$root/steamapps/common/Game/history/states/1-made.txt", "state $then")?
+}
+priv fn places_in(root: str) -> ResolveOptions { ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/cache" } }
+test "after a patch that moves provinces an older campaign keeps the game's own map of then, once for each map and not for each patch" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-game-map")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let events = "$root/steamapps/common/Game/events/a.txt"
+        installation(root)?
+        with_game_map(root, "3")?
+        put(events, "a = 1")?
+        let (first, packed) = remembered_in(root)?
+        assert kept_mods(places_in(root)).game_maps == 1 && kept_mods(places_in(root)).count == 0
+        assert told_by("map/provinces.bmp", root, first, packed)? == "picture 3 "
+        // A patch that leaves the map alone: another state of the game, and the same map.
+        put(events, "a = 2")?
+        let (second, also) = remembered_in(root)?
+        assert kept_mods(places_in(root)).game_maps == 1
+        assert told_by("map/provinces.bmp", root, first, packed)? == "picture 3 "
+        // One that moves provinces. Both older campaigns have their map, and everything else is today's.
+        with_game_map(root, "4")?
+        put("$root/steamapps/common/Game/history/states/2-new.txt", "a state of the patch")?
+        for (identity, bytes) in [(first.clone(), packed.clone()), (second, also.clone())] {
+            for (path, text) in [("map/provinces.bmp", "picture 3"), ("map/adjacencies.csv", "crossings 3"), ("map/strategicregions/1.txt", "region 3"), ("history/states/1-made.txt", "state 3"), ("history/states/2-new.txt", "none"), ("map/definition.csv", "0;0;0;0;land;false;plains;1\n1;1;2;3;land;false;forest;1\n")] { assert told_by(path, root, identity, bytes)? == "$text $GAME_MAP" }
+            assert told_by("events/a.txt", root, identity, bytes)? == "a = 2 $GAME_MAP" && provinces_told(root, identity, bytes)? == "as then"
+        }
+        // A campaign of today reads today's, and its map is kept beside the other one.
+        let (now, own) = remembered_in(root)?
+        assert told_by("map/provinces.bmp", root, now, own)? == "picture 4 " && kept_mods(places_in(root)).game_maps == 2
+        // A mod with provinces of its own lies above both.
+        put("$root/steamapps/workshop/content/394360/111/map/provinces.bmp", "the mod's")?
+        let (modded, more) = remembered_in(root)?
+        with_game_map(root, "5")?
+        assert told_by("map/provinces.bmp", root, modded, more)?.starts_with("the mod's ")
+        std.sys.Fs.remove("$root/steamapps/workshop/content/394360/111/map/provinces.bmp")?
+        // Nobody has the copies any more: today's map, and the word for it.
+        assert forget_kept_mods(places_in(root)) == KeptMods {}
+        assert told_by("map/provinces.bmp", root, first, packed)? == "picture 5 " && provinces_told(root, first, packed)?.starts_with("The game's own map has changed")
     }
 }

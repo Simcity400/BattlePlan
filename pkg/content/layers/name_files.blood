@@ -272,9 +272,10 @@ fn Mount.forgotten_names_of(mount: Mount, hashed: [Layer], language: str) -> Rem
     let named = mount.names_of_places()
     for at in 0..hashed.len() {
         let layer: view Layer = hashed[at]
-        if layer.facts == .Carried || layer.role is .UserDirectory | .Visual || layer.withheld is .Some(_) || !layer.hashed { continue }
+        if layer.facts == .Carried || layer.role is .UserDirectory | .Visual || layer.withheld is .Some(_) || !layer.hashed || layer.id == GAME_MAP { continue }
         let .Some(hash) = layer.name_hash() else { continue }
         if layer.to_keep(at, out.folder, mount.name_caches, named) is .Some(kept) { out.mods.push(kept) }
+        if mount.game_map_to_keep(layer, at, out.folder) is .Some(kept) { out.mods.push(kept) }
         for kind in [NameKind.Texts, NameKind.Scripts, NameKind.Folders] {
             if kind == .Folders && (layer.role != .Mod || layer.is_kept) { continue }
             if mount.name_caches.any({ folder => !folder.is_empty() && has_index(folder, hash, kind, language) }) { continue }
