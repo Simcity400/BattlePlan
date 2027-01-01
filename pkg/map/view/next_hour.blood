@@ -541,8 +541,8 @@ fn NextLane.ground_to_make(lane: NextLane, slot: HourSlot, ask: HourAsk) -> map.
 }
 /// How many hours wait for their time. The first ones of a play that nobody has begun hold up nothing.
 fn NextLane.waiting(lane: NextLane) -> u64 { if lane.starts_for is .Some(_) { 0 } else { lane.come.len() } }
-/// Which of the first hours of a play is to be made ahead, while time stands. The first is that of its first picture: whoever presses Play sees another hour in the very next one. The second is that of the moment at which the time of making one
-/// hour is over: both at once would be two quick steps and then a stand, and by then the third is on its way. Once for each rest; another speed, other choices or another part of the map make them anew.
+/// While time stands, ask for the first hour of Play and the hour the hand will reach in the time it takes to make one. At low speeds those are the same hour.
+/// Another speed, other choices or another part of the map make them anew.
 fn NextLane.wants_start(mut lane: NextLane, near: NearFor, filled: map.hour.Filled, speed: f64, away: u64, moment_of: i32 -> Option<map.hour.Moment>) -> Option<map.hour.Moment> {
     if speed <= 0.0 || away != 0 || lane.sought != 0 || !lane.near.is_empty() { return .None }
     lane.starts_at(StartsFor { near, filled, speed: thousandths(speed) })
@@ -551,7 +551,7 @@ fn NextLane.wants_start(mut lane: NextLane, near: NearFor, filled: map.hour.Fill
     let hour = lane.start_hour(near.at.at.hour, speed)
     let .Some(moment) = moment_of(hour) else { return .None }
     // At the end of the line there is no hour behind the last one.
-    if moment.at.hour <= near.at.at.hour || std.slice.any(lane.come, { own => own.at == moment }) { return .None }
+    if moment.at.hour <= near.at.at.hour || lane.asked == .Some(moment) { return .None }
     lane.asked = .Some(moment)
     .Some(moment)
 }
@@ -569,8 +569,8 @@ priv fn NextLane.starts_at(mut lane: NextLane, now: StartsFor) {
 priv fn NextLane.start_hour(lane: NextLane, from: i32, speed: f64) -> i32 {
     let beat = if lane.beat > 0.0 { lane.beat } else { SHORTEST_BEAT }
     let pictures = if lane.starts < 2 { 1.0f64 } else { (lane.pace / beat).ceil().max(2.0) }
-    let passed = (speed * beat * pictures).floor().clamp(0.0, 1.0e6).to_i64().to_i32()
-    from.saturating_add(std.num.max(passed, lane.starts.to_i64().to_i32()))
+    let passed = (speed * beat * pictures).floor().clamp(1.0, 1.0e6).to_i64().to_i32()
+    from.saturating_add(passed)
 }
 /// How long a picture stands on a quick screen, before anybody has seen how long it is.
 priv const SHORTEST_BEAT: f64 = 1.0 / 240.0
