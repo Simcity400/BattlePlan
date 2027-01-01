@@ -2142,6 +2142,15 @@ test "a slow window advances by whole answers and keeps its last picture until a
         live.offer_window(a_window(first, 90, filled("old seek")))
         live.show_window()
         assert live.over[0].windows[MAIN_WINDOW].title() == .Some("112") && live.awaits_click()
+        // A drag has left the ground alone. The window can't be read before the rest of the hour is there, so that must not wait for the window.
+        let wanted = map.hour.Wanted.nothing()
+        wanted.table(.Divisions)
+        live.view_[0].slot.pair = map.hour.Pair.of(map.hour.History.nothing(), wanted)
+        live.view_[0].slot.every = live.view_[0].slot.pair.shown.choose(wanted)
+        live.view_[0].slot.is_ground = true
+        assert live.view_[0].has_ground_alone() && live.awaits_click(true) && !live.awaits_click()
+        live.view_[0].slot.is_ground = false
+        assert live.awaits_click()
         let after = a_window(first, 90, filled("90"))
         after.seek = 2
         live.offer_window(move after)

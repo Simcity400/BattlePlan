@@ -29,7 +29,7 @@ pub fn pictures() -> u8 needs { All, std.sys.Env, std.sys.Stdio, std.sys.Clock }
 pub fn cards() -> u8 needs { All, std.sys.Env, std.sys.Stdio } { answered("cards", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => try every_card(hour, mut slot, mut told) } }) }
 
 /// The program of unit card-play (apps/parity/card-play) calls this: played.blood by itself.
-pub fn while_it_plays() -> u8 needs { All, std.sys.Env, std.sys.Stdio } { answered("played|damaged|battles|battles-damaged|battles-others|battles-damaged-others", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => if bench.args[0] == "damaged" { try damaged(hour, mut slot, mut told) } else if bench.args[0].starts_with("battles") { try battle_cards(hour, mut slot, mut told) } else { try played(hour, mut slot, mut told) } } }) }
+pub fn while_it_plays() -> u8 needs { All, std.sys.Env, std.sys.Stdio } { answered("played|damaged|battles|battles-state|battles-damaged|battles-others|battles-damaged-others", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => if bench.args[0] == "damaged" { try damaged(hour, mut slot, mut told) } else if bench.args[0].starts_with("battles") { try battle_cards(hour, mut slot, mut told) } else { try played(hour, mut slot, mut told) } } }) }
 
 /// The program of unit map-smooth (apps/parity/map-smooth) calls this: with everything else that is compared here the compiler needs more memory than a sandbox has.
 pub fn flights() -> u8 needs { All, std.sys.Env, std.sys.Stdio, std.sys.Clock } {

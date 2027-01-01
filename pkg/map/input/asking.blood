@@ -159,7 +159,8 @@ fn LiveMap.hour_stands(own: LiveMap, held: map.view.Held) -> bool { !(own.at is 
 pub fn LiveMap.awaits_click(own: LiveMap, picture: bool = false) -> bool {
     // ask_next skips clicks and windows on a picture we are leaving. Let the new hour run
     // so they can be answered. A request for a settled picture still waits for them.
-    if !picture && own.view_[0].leaves_hour() { return false }
+    // The same where a drag has left the ground alone: who looks at that hour and what they see (`seen`) comes with its other layers, and no window is read before.
+    if !picture && (own.view_[0].leaves_hour() || own.view_[0].has_ground_alone()) { return false }
     // The frame limit can leave the button release for the next map picture.
     if picture && own.ear.changes.any({ change => change.button.is_some() && !change.is_down }) { return true }
     if own.clicked is .Some(_) && !own.awaits_offers() { return true }

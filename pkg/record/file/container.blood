@@ -67,6 +67,8 @@ pub struct Container {
     unanswered: Shared<std.sync.Mutex<Unanswered>>
     /// Where the epochs of all finished years lie, one or none (`Recording.hold_epochs`).
     pages: Vec<HeldPages>
+    /// The keys that somebody has looked for single rows with (`TableKeys`), for all who read through this hand.
+    pub run_keys: Shared<std.sync.Mutex<Vec<TableKeys>>>
 }
 
 /// Keeps the bytes from a place on in memory. A recorder that goes on moves what lies behind its last lasting section, and nothing before it: so this revision can be read for as long as it takes.
@@ -120,7 +122,7 @@ priv fn newest_revision(move fd: std.os.Fd, path: str, cells: Cells) -> Containe
     let root = Root.decode(raw_root)?
     let files: Vec<std.os.Fd> = Vec.new_linear()
     files.push_linear(move fd)
-    Container { files: move files, path: path.clone(), format, began, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), searched, root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<HeldPages>() }
+    Container { files: move files, path: path.clone(), format, began, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), searched, root, runs: [], unanswered: Shared.new_mutex<Unanswered>(Unanswered.none()), pages: Vec.new_linear<HeldPages>(), run_keys: Shared.new_mutex<Vec<TableKeys>>([]) }
 }
 
 /// The recording as it was when it was `length` bytes long, which is where one of its revisions ended.
@@ -314,9 +316,10 @@ pub fn RunDirectory.cannot_name(directory: RunDirectory, table: TableId) -> bool
 fn is_newer_than_first(table: TableId) -> bool { table is .Recorded(id) && id.to_u64() >= TABLES_OF_FIRST_FORMAT && id.to_u64() < TABLE_NAMES.len() }
 
 pub fn Container.close(move container: Container) needs { std.sys.Fs } {
-    let Container { files, unanswered, pages, .. } = move container
+    let Container { files, unanswered, pages, run_keys, .. } = move container
     pages.drain_with { move own => let_go(move own) }
     Shared.release_mutex(move unanswered)
+    Shared.release_mutex(move run_keys)
     for fd in move files { std.sys.Fs.close_quiet(move fd) }
 }
 

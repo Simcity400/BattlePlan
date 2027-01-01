@@ -16,39 +16,50 @@ pub fn Effective.of(rule: Effective, raw: i64) -> i64 {
 
 /// The definitions of an hour by their number and by their name.
 pub struct Registry {
-    /// By number.
-    definitions: std.BTreeMap<u32, record.tables.domains.politics.ModifierDefinitionRow>
-    /// By name in small letters.
-    by_name: Map<Vec<u8>, u32>
+    /// By number, rising.
+    definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow>
+    /// By name in small letters. None: it was made for whoever asks by number alone (`by_number`).
+    by_name: Option<Map<Vec<u8>, u32>>
     dlc_mask: Option<u32>
 }
 
 /// Needs `READS`.
 pub fn Registry.read(frame: record.derive.Frame) -> Registry fails { record.Invalid } {
+    let registry = Registry.by_number(frame)?
+    let names: Map<Vec<u8>, u32> = Map.new()
+    for definition in registry.definitions {
+        if definition.token == 0 { continue }
+        let word: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_by(definition.token.to_u64())?
+        let .Some(held) = word else { fail record.Invalid { why: "modifier definition ${definition.index} has no lexical token ${definition.token}" } }
+        names.insert(record.derive.small_letters(held.literal), definition.index)
+    }
+    registry.by_name = .Some(names)
+    registry
+}
+/// The same for whoever asks for none by its name: to spell some 3,000 of them takes longer than most texts that want a few numbers.
+pub fn Registry.by_number(frame: record.derive.Frame) -> Registry fails { record.Invalid } {
     frame.check_reads(NEEDS)?
     let definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow> = frame.complete()?
+    definitions.sort_by_key { own => own.index }
     frame.check_complete(.LexicalTokens)?
     let features: Result<Vec<record.tables.domains.presentation.SimulationFeatureRow>, record.Invalid> = try frame.complete()
     let mask: Option<u32> = if features is .Ok(rows) && !rows.is_empty() { .Some(rows[0].dlc_mask) } else { .None }
-    let registry = Registry { definitions: std.BTreeMap.new(), by_name: Map.new(), dlc_mask: mask }
-    for definition in move definitions {
-        if definition.token != 0 {
-            let word: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_by(definition.token.to_u64())?
-            let .Some(held) = word else { fail record.Invalid { why: "modifier definition ${definition.index} has no lexical token ${definition.token}" } }
-            registry.by_name.insert(record.derive.small_letters(held.literal), definition.index)
-        }
-        registry.definitions.insert(definition.index, move definition)
-    }
-    registry
+    Registry { definitions, by_name: .None, dlc_mask: mask }
 }
 
 pub fn Registry.named(registry: Registry, name: str) -> view record.tables.domains.politics.ModifierDefinitionRow from { registry } fails { record.Invalid } {
-    let .Some(index) = registry.by_name.get_cloned(record.derive.small_letters(std.bytes.of_str(name))) else { fail record.Invalid { why: "modifier $name has no recorded definition" } }
+    let names: view Option<Map<Vec<u8>, u32>> = registry.by_name
+    let .Some(known) = names else {
+        assert false
+        fail record.Invalid { why: "the names of the modifiers are not read" }
+    }
+    let .Some(index) = known.get_cloned(record.derive.small_letters(std.bytes.of_str(name))) else { fail record.Invalid { why: "modifier $name has no recorded definition" } }
     registry.indexed(index)?
 }
 pub fn Registry.indexed(registry: Registry, index: u32) -> view record.tables.domains.politics.ModifierDefinitionRow from { registry } fails { record.Invalid } {
-    let .Some(definition) = registry.definitions.get_view(index) else { fail record.Invalid { why: "modifier definition $index is missing" } }
-    definition
+    let at = registry.definitions.view_of().partition_point({ own => own.index < index })
+    if at >= registry.definitions.len() || registry.definitions[at].index != index { fail record.Invalid { why: "modifier definition $index is missing" } }
+    registry.definitions[at]
 }
 /// Whether the modifier counts with the DLCs of the campaign.
 pub fn Registry.eligible(registry: Registry, definition: record.tables.domains.politics.ModifierDefinitionRow) -> bool fails { record.Invalid } {

@@ -59,6 +59,10 @@ fn FoundRows.begin(mut own: FoundRows, on: record.file.Recording, kept: record.h
     own.bring(on, kept, moment, ask, tables)
     let _ = own.rows.frame.take_unread()
 }
+/// Whoever uses these rows next takes none of them for a whole table.
+fn FoundRows.let_go(mut own: FoundRows) {
+    for part in own.parts { if !own.rows.has_all(record.derive.Wanted { table: part.table, mask: 0 }) { own.rows.frame.put(record.derive.Held.without(part.table, .Unavailable { reason: record.derive.NOT_SELECTED })) } }
+}
 /// Reads what the text asked for and was not there.
 fn FoundRows.more(mut own: FoundRows, on: record.file.Recording, kept: record.hour.Kept, moment: map.hour.Moment, ask: FoundAsk) -> Found needs { record.file.Reading, std.tasks.Tasks } {
     let unread = own.rows.frame.take_unread()

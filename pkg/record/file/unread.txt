@@ -43,7 +43,7 @@ pkg/campaign/content/telling.blood Content.bring: the world of one hour says tha
 pkg/campaign/content/windows.blood frame_at: Stand.Unavailable of the table, for the window's hour alone
 pkg/campaign/open/board.blood Campaign.turn Campaign.turn_sending Campaign.end_turn Campaign.turn_in_time: Turned.Rewritten, and Answer.unread for each widget, which is asked again by the next turn
 pkg/app/details/asked.blood Held.read_event: returns true on Turned.Rewritten and shows a failed page or name through EventShown.given_up
-pkg/record/derive/frame/some_rows.blood RowBook.place_of RowBook.read: table_keys fails with record.Invalid, which held_at carries into the frame alongside any unread planes
+pkg/record/derive/frame/some_rows.blood RowBook.read keys_made with_keys: table_keys fails with record.Invalid, which held_at carries into the frame alongside any unread planes
 pkg/record/derive/frame/some_rows.blood FollowedRows.look_ahead RowBook.bring_all epoch_end: a failed look ahead falls back to record.hour.read, whose planes carry Standing.Unreadable
 pkg/dash/page/read.blood Page.read: Turned.Rewritten, and Answer.unread for each widget, which is asked again by the next turn
 pkg/dash/page/playing.blood PlayJob.run PlayJob.run_whole PlayJob.run_in_parts: as Page.read, whose readers it goes by: Answer.unread for each widget, which is asked again by the next one
