@@ -226,7 +226,8 @@ fn Surface.cut(surface: Surface, camera: EntityView) -> Vec<Surface> {
     pieces
 }
 
-priv fn paint(images: [ModelTexture], material: PortraitMaterial, size: [u64; 2], surface: Surface, view_: Option<EntityView>, scene: Option<view PortraitScene>, mut linear: Vec<[f32; 4]>, mut pixels: Vec<u8>, mut depths: Vec<f32>) needs { sys.maths.C } {
+priv fn paint(images: [ModelTexture], material: PortraitMaterial, size: [u64; 2], move surface: Surface, view_: Option<EntityView>, scene: Option<view PortraitScene>, mut linear: Vec<[f32; 4]>, mut pixels: Vec<u8>, mut depths: Vec<f32>) needs { sys.maths.C } {
+    for at in 0u64..3 { for axis in 0u64..2 { surface.points[at][axis] = on_grid(surface.points[at][axis]) } }
     let corners = surface.points
     let (a, b, c) = (corners[0], corners[1], corners[2])
     let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
@@ -237,13 +238,15 @@ priv fn paint(images: [ModelTexture], material: PortraitMaterial, size: [u64; 2]
     let shade = 0.73f32 + 0.53f32 * light.max(0.0f32)
     let weights: [f32; 3] = if view_ is .Some(_) { [-1.0f32 / a[2], -1.0f32 / b[2], -1.0f32 / c[2]] } else { [1.0, 1.0, 1.0] }
     let gradient = Gradient.of(surface, weights, area)
+    let edges: [Edge; 3] = if area > 0.0f32 { [Edge.of(b, c), Edge.of(c, a), Edge.of(a, b)] } else { [Edge.of(c, b), Edge.of(a, c), Edge.of(b, a)] }
     let (columns, rows) = (span_of(corners, 0, size[0]), span_of(corners, 1, size[1]))
     for y in rows[0]..rows[1] {
         for x in columns[0]..columns[1] {
             let (dx, dy) = (x.to_f32() + 0.5f32 - a[0], y.to_f32() + 0.5f32 - a[1])
+            let middle = [x.to_f64() + 0.5, y.to_f64() + 0.5]
+            if !edges[0].holds(middle) || !edges[1].holds(middle) || !edges[2].holds(middle) { continue }
             let u = (dx * (c[1] - a[1]) - dy * (c[0] - a[0])) / area
             let v = (dy * (b[0] - a[0]) - dx * (b[1] - a[1])) / area
-            if u < 0.0f32 || v < 0.0f32 || u + v > 1.0f32 { continue }
             let place = y * size[0] + x
             let factors = [(1.0f32 - u - v) * weights[0], u * weights[1], v * weights[2]]
             let inverse = factors[0] + factors[1] + factors[2]
@@ -268,6 +271,20 @@ priv fn paint(images: [ModelTexture], material: PortraitMaterial, size: [u64; 2]
             depths[place] = depth
         }
     }
+}
+/// The game draws with the graphics card, which moves each corner to the nearest 256th of a pixel.
+fn on_grid(at: f32) -> f32 { ((at.to_f64() * 256.0).round() / 256.0).to_f32() }
+/// One side of a triangle, which lies to its right. A pixel whose middle is on a side belongs to the triangle below it or to its right, so it is never drawn twice.
+@derive(Copy)
+struct Edge { from: [f64; 2], along: [f64; 2], owns: bool }
+fn Edge.of(from: [f32; 3], to: [f32; 3]) -> Edge {
+    let start = [from[0].to_f64(), from[1].to_f64()]
+    let along = [to[0].to_f64() - start[0], to[1].to_f64() - start[1]]
+    Edge { from: start, along, owns: along[1] < 0.0 || (along[1] == 0.0 && along[0] > 0.0) }
+}
+fn Edge.holds(edge: Edge, point: [f64; 2]) -> bool {
+    let inside = edge.along[0] * (point[1] - edge.from[1]) - edge.along[1] * (point[0] - edge.from[0])
+    inside > 0.0 || (inside == 0.0 && edge.owns)
 }
 priv const NO_AREA: f32 = 1.192_092_9e-7f32
 /// The pixels that a triangle can touch along an axis.
