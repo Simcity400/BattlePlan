@@ -675,6 +675,11 @@ priv fn keep_with(
         }
         keeping.owes = .None
         if held.is_empty() {
+            // Its names are asked for in a moment; the map is what somebody looks at now.
+            if inbox.is_reading_anew() {
+                if keeping.waits(orders, stops, { => inbox.is_reading_anew() }) { break }
+                continue
+            }
             let opened = campaign.content.Files.open_beside(on, records, keeping.places, stops.files, mut keeping.memory, mut unpacker, .Some(inbox.walks))
             if opened.is_unread() {
                 opened.close()
@@ -721,7 +726,15 @@ priv fn keep_with(
 }
 /// The drive of the recording did not answer: a second passes before it is asked again. True: nothing more is wanted of this state of the recording.
 priv fn Keeping.waits_for_drive(mut keeping: Keeping, orders: std.sync.Channel<KeeperWork>, stops: Stops) -> bool needs { std.tasks.Tasks } {
-    for _ in 0..DRIVE_PAUSE / PAUSE_PART {
+    let left = DRIVE_PAUSE / PAUSE_PART
+    keeping.waits(orders, stops, { =>
+        left -= 1
+        left >= 0
+    })
+}
+/// The same for as long as `goes_on` says so, which is asked before each part of it.
+priv fn Keeping.waits(mut keeping: Keeping, orders: std.sync.Channel<KeeperWork>, stops: Stops, goes_on: () -> bool) -> bool needs { std.tasks.Tasks } {
+    while goes_on() {
         if stops.files.requested() { return true }
         let _ = try std.tasks.sleep(std.time.millis(PAUSE_PART))
         let before = keeping.heard

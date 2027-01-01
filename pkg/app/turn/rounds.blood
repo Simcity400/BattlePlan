@@ -710,7 +710,7 @@ priv fn App.go_rounds(
                         view_ = a.live_ask_now(with_.basis, hours, place)
                         windows = a.own.maps.live[0].open_windows()
                     }
-                    now = .Some(RevisionAsk { ask, refused: [own.0 for own in parts.refusals()], flags: hours.flags.clone(), view_, windows })
+                    now = .Some(RevisionAsk { ask, refused: [own.0 for own in parts.refusals()], flags: hours.flags.clone(), view_, windows, is_seen: a.has_map_to_show() && !a.is_map_unseen() })
                 }
                 let _ = signs.revision_asks.send(now)
             }

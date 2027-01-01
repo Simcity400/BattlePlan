@@ -39,8 +39,8 @@ fn StillBase.install(mut base: StillBase, move edit: InterfaceEdit, mut parts: m
     base.key = key
 }
 
-/// The running map when its files have changed, with the parts that it lacks, the flags that it shows, how its live map is opened and which windows stand open in it.
-struct RevisionAsk { ask: StillAsk, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow> }
+/// The running map when its files have changed, with the parts that it lacks, the flags that it shows, how its live map is opened and which windows stand open in it. `is_seen`: it is on the screen.
+struct RevisionAsk { ask: StillAsk, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow>, is_seen: bool }
 
 /// How the follower asks the task that draws to put saved pictures into the map that is there, and hears whether they are in it. Both are lent to one follower.
 struct PictureDoor { asks: view std.sync.Channel<Vec<map.world.SavedPicture>>, answers: view std.sync.Channel<bool> }
@@ -129,10 +129,12 @@ priv fn read_beside(mut failed: bool, is_second: bool, base: StillBase, stops: S
     signs.wants_revision.store(true, .Release)
     inbox.wake()
     let .Ok(current) = (try signs.revision_asks.recv()) else { return true }
-    let .Some(RevisionAsk { ask, refused, flags, view_, windows }) = current else { return false }
+    let .Some(RevisionAsk { ask, refused, flags, view_, windows, is_seen }) = current else { return false }
     let stage = Stage { hand, passes, format, refused, flags, inbox, view_, windows, door: PictureDoor { asks: signs.picture_asks, answers: signs.picture_answers } }
     let had = StillHad { base, editing: true, stage: .Some(stage) }
+    if is_seen { inbox.tell_anew(true) }
     let read = read_still(ask, .Some(had), shaders, stops, .None, .Some(inbox.marks), .Some(inbox.walks))
+    if is_seen { inbox.tell_anew(false) }
     inbox.marks.end(begun, { => if is_second { "the map read again beside itself" } else { "edited mod files read" } })
     match move read {
         .Not { why, is_stopped, .. } => {
