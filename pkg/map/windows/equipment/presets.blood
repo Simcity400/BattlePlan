@@ -192,7 +192,8 @@ priv fn Site.preset_modules(site: Site, item: game.presets.Design, kind: u64, un
     }
 }
 /// Resolve references through the same hour and galleries as a manual choice. Foreign templates may
-/// name artwork and companies that this country cannot use.
+/// name artwork and companies that this country cannot use. The unit is that of the design still shown: the game looks for the saved model and
+/// picture in the lists that stand in its window, and makes those of the loaded design only afterwards.
 priv fn Site.preset_look<S: DesignSource>(site: Site, source: S, item: game.presets.Design, design: Design, mut edit: Edit) {
     let (owner, unit) = (site.hour.design.creator_link, site.carrier_key(design))
     edit.model = .Some("")
