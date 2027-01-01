@@ -1,9 +1,7 @@
-/// What an export takes of memory, and what is refused for it. Rust: app-render/src/export/admission.rs, with the sums of app-capture/src/capture.rs.
-///
-/// These are the Rust app's sums and its words, so that the same exports are refused; ours takes less, for it has one store of sheets where Rust has two or three painters.
+/// What an export takes of memory, and what is refused when the computer doesn't have it. Whoever asks says with `fits` whether the system would give so many bytes at this moment (`sys.process.memory_fits`): an allocation that
+/// fails ends the program, and an export that is refused only costs a word. The sums are those of app-render/src/export/admission.rs and app-capture/src/capture.rs of the Rust app.
 namespace app.film
 
-priv const BUDGET: u64 = 1_000_000_000
 /// What has to stay free of it.
 priv const SPARE: u64 = 64_000_000
 // What was measured at 3840 × 2160: the two encoders, and a painter of sheets.
@@ -49,19 +47,21 @@ priv fn map_bytes(ask: MemoryAsk, size: [u32; 2]) -> u64 {
 priv fn at_size(largest: u64, size: [u32; 2]) -> u64 { largest * pixels_of(size) / LARGEST }
 /// All that is held at once, with the room that has to stay.
 priv fn needed(ask: MemoryAsk, taken: Taken, size: [u32; 2]) -> u64 {
-    let picture = pixels_of(size) * 4
     // Whatever comes back from the card has rows of whole 256 bytes.
-    let (converted, read): (u64, u64) = if taken is .Video(_) {
-        let planes = wgpu.rows_size(size[0].to_u64(), 1) * (size[1].to_u64() + size[1].to_u64() / 2)
-        (planes * 2, planes)
-    } else { (wgpu.rows_size(size[0].to_u64() * 4, size[1].to_u64()), picture) }
-    let encoder = match taken {
-        .Video(.MediaFoundation) => MEDIA_FOUNDATION
-        .Video(.Ffmpeg) => FFMPEG
+    let converted = if taken is .Video(_) { read_bytes(taken, size) * 2 } else { wgpu.rows_size(size[0].to_u64() * 4, size[1].to_u64()) }
+    pixels_of(size) * 4 + converted + ask.painters * at_size(SHEETS, size) + map_bytes(ask, size) + still_to_come(taken, size)
+}
+/// One picture as it is read: brightness and colours, or four bytes a pixel.
+priv fn read_bytes(taken: Taken, size: [u32; 2]) -> u64 { if taken is .Video(_) { wgpu.rows_size(size[0].to_u64(), 1) * (size[1].to_u64() + size[1].to_u64() / 2) } else { pixels_of(size) * 4 } }
+priv fn encoder_bytes(taken: Taken, size: [u32; 2]) -> u64 {
+    match taken {
+        .Video(.MediaFoundation) => at_size(MEDIA_FOUNDATION, size)
+        .Video(.Ffmpeg) => at_size(FFMPEG, size)
         .Picture | .Loop => 0
     }
-    picture + converted + ask.painters * at_size(SHEETS, size) + map_bytes(ask, size) + at_size(encoder, size) + read * 2 + SPARE
 }
+/// What is still to come once the film has begun to draw: the encoder, and what it is fed from.
+priv fn still_to_come(taken: Taken, size: [u32; 2]) -> u64 { encoder_bytes(taken, size) + read_bytes(taken, size) * 2 + SPARE }
 /// Smaller sizes of the same shape.
 fn smaller(size: [u32; 2]) -> Vec<[u32; 2]> {
     let short = std.num.min(size[0], size[1]).to_u64()
@@ -69,60 +69,60 @@ fn smaller(size: [u32; 2]) -> Vec<[u32; 2]> {
 }
 priv fn side_at(edge: u32, side: u64, short: u64) -> u32 { (edge.to_u64() * side / short).to_u32() & ~1 }
 /// The largest of the sizes offered that has room.
-priv fn suggested(ask: MemoryAsk, taken: Taken) -> Option<[u32; 2]> {
+priv fn suggested(ask: MemoryAsk, taken: Taken, fits: (u64) -> bool) -> Option<[u32; 2]> {
     let best: Option<[u32; 2]> = .None
     let most: u64 = 0
     for size in ask.sizes {
         let own = pixels_of(size)
-        if own < most || own == 0 || own >= pixels_of(ask.size) || needed(ask, taken, size) > BUDGET { continue }
+        if own < most || own == 0 || own >= pixels_of(ask.size) || !fits(needed(ask, taken, size)) { continue }
         most = own
         best = .Some(size)
     }
     best
 }
-/// Why there is no room, or nothing when there is.
-fn over(ask: MemoryAsk, taken: Taken) -> Option<str> {
-    let bytes = needed(ask, taken, ask.size)
-    if bytes <= BUDGET { return .None }
+/// Why there is no room, or nothing when there is. `draws`: the film has begun, and what it draws with lies in the memory already.
+priv fn over(ask: MemoryAsk, taken: Taken, draws: bool, fits: (u64) -> bool) -> Option<str> {
+    let bytes = if draws { still_to_come(taken, ask.size) } else { needed(ask, taken, ask.size) }
+    if fits(bytes) { return .None }
     let through = if taken is .Video(backend) { " through ${backend.name()}" } else { "" }
-    let fits = if suggested(ask, taken) is .Some(size) { "${size[0]} × ${size[1]} fits" } else { "no smaller size fits" }
-    .Some("A ${ask.size[0]} × ${ask.size[1]} export$through needs about ${megabytes(bytes)} of memory, over the export's budget of ${megabytes(BUDGET)}; $fits")
+    let instead = if suggested(ask, taken, fits) is .Some(size) { "${size[0]} × ${size[1]} fits" } else { "no smaller size fits" }
+    .Some("A ${ask.size[0]} × ${ask.size[1]} export$through needs about ${megabytes(bytes)} of memory, and this computer has less than that left; $instead")
 }
 priv fn megabytes(bytes: u64) -> str { settings.export.megabytes_label((bytes.to_f64() / 1e6).round()) }
 /// Whether there is room for it, with at least one encoder. The first reason is told when there is none.
-fn admit(ask: MemoryAsk) -> Admitted fails { app.agent.NotFilmed } {
+fn admit(ask: MemoryAsk, draws: bool, fits: (u64) -> bool) -> Admitted fails { app.agent.NotFilmed } {
     let withheld: Vec<(app.film.encoder.Backend, str)> = []
     let first: Option<str> = .None
-    let fits = false
+    let has_room = false
     for taken in ask.taken {
-        let why = over(ask, taken)
-        if why is .None { fits = true }
+        let why = over(ask, taken, draws, fits)
+        if why is .None { has_room = true }
         if why is .Some(own) {
             if first is .None { first = .Some(own.clone()) }
             if taken is .Video(backend) { withheld.push((backend, own.clone())) }
         }
     }
-    if !fits { fail app.agent.NotFilmed { why: first ?? "" } }
+    if !has_room { fail app.agent.NotFilmed { why: first ?? "" } }
     Admitted { withheld }
 }
-/// How many threads pack a loop of this size: as many as have something to do, as long as what all of them hold (`kinds`: packed side by side) fits into the budget beside what draws; one at least.
+/// How many threads pack a loop of this size: as many as have something to do, as long as the computer carries what all of them hold (`kinds`: packed side by side) beside what draws; one at least.
 /// Rust: `loop_share` of #2152.
-fn loop_threads(ask: MemoryAsk, kinds: [app.film.encoder.LoopKind], size: [u32; 2], most: u64) -> u64 {
-    let spare = BUDGET.saturating_sub(needed(ask, .Loop, ask.size))
+fn loop_threads(ask: MemoryAsk, kinds: [app.film.encoder.LoopKind], size: [u32; 2], most: u64, carries: (u64) -> bool) -> u64 {
+    let drawn = needed(ask, .Loop, ask.size)
     let threads = std.num.max(most, 1)
     while threads > 1 {
         let held: u64 = 0
         for kind in kinds { held += kind.memory(size, threads) }
-        if held <= spare { break }
+        if carries(drawn + held) { break }
         threads -= 1
     }
     threads
 }
 /// The size in which it has room: its own, or the largest that is offered.
-fn fitting(ask: MemoryAsk) -> [u32; 2] {
+fn fitting(ask: MemoryAsk, fits: (u64) -> bool) -> [u32; 2] {
     for taken in ask.taken {
-        if over(ask, taken) is .None { return ask.size }
-        if suggested(ask, taken) is .Some(size) { return size }
+        if over(ask, taken, false, fits) is .None { return ask.size }
+        if suggested(ask, taken, fits) is .Some(size) { return size }
     }
     ask.size
 }

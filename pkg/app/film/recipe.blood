@@ -112,7 +112,7 @@ priv fn refused(why: str) -> app.agent.NotFilmed { app.agent.NotFilmed { why: wh
 priv const NO_SCALE: str = "The export's scale is not usable"
 
 /// Refuses by name what the Rust app refuses before a film begins: no destination, sound, a crop of something that is no map, a size, widgets of several campaigns, a recording that is no longer
-/// open, more memory than an export may take. `NotFilmed.why` is what the user reads.
+/// open, more memory than the computer has left. `NotFilmed.why` is what the user reads.
 ///
 /// ```blood
 /// // the effect `.Start { token, job }`
@@ -120,7 +120,7 @@ priv const NO_SCALE: str = "The export's scale is not usable"
 /// ```
 ///
 /// 0.1 ms, in the turn: it copies the catalogue's changes, the theme and the placements. A page whose ground is a picture 1 to 10 ms more, for that is copied too.
-pub fn Recipe.of(job: settings.export.Job, lent: AppLent, by: AskedBy, move writes: Writes) -> Recipe needs { sys.maths.C64 } fails { app.agent.NotFilmed } {
+pub fn Recipe.of(job: settings.export.Job, lent: AppLent, by: AskedBy, move writes: Writes) -> Recipe needs { sys.maths.C64, sys.process.Native } fails { app.agent.NotFilmed } {
     if job.destination is .None { fail refused(NO_DESTINATION) }
     let recipe = Recipe.frozen(job, lent, by, move writes, whom_in(lent.app, job)?)?
     recipe.check_room()?
@@ -304,7 +304,7 @@ fn Recipe.memory(recipe: Recipe) -> MemoryAsk {
 }
 priv fn edges_of(rect: draw.marks.Rect, size: [u32; 2]) -> [u32; 2] { [std.num.min(rect.width().round().to_u32(), size[0]), std.num.min(rect.height().round().to_u32(), size[1])] }
 /// A size that the user has chosen himself must have room as it is.
-fn Recipe.check_room(recipe: Recipe) fails { app.agent.NotFilmed } { if !recipe.job.config.auto_size { let _ = admit(recipe.memory())? } }
+fn Recipe.check_room(recipe: Recipe) needs { sys.process.Native } fails { app.agent.NotFilmed } { if !recipe.job.config.auto_size { let _ = admit(recipe.memory(), false, { bytes => sys.process.memory_fits(bytes) })? } }
 
 /// The colours, sizes and letters of the page in the picture. The user's size of texts counts for windows only, as in the Rust app.
 struct Styled { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles }

@@ -106,29 +106,36 @@ test "a film orders the flags and pictures of its widgets from whoever has the g
     shelf.close()
     assert can_load && orders.len() == 1 && orders[0].handle == flag && trouble is .None
 }
+/// A computer that has just so much left.
+priv fn in_a_gigabyte(bytes: u64) -> bool { bytes <= 1_000_000_000 }
 test "a loop is packed by as many threads as have work and memory" {
     let (page, webp, gif): (MemoryAsk, app.film.encoder.LoopKind, app.film.encoder.LoopKind) = (an_ask([1080, 1080], [.Loop], 2), .WebP { quality: 75.0f32, frame_bytes: .None }, .Gif { colours: 128 })
-    assert loop_threads(page, [gif], [480, 480], 0) == 1 && loop_threads(page, [gif], [480, 480], 6) == 6
+    assert loop_threads(page, [gif], [480, 480], 0, in_a_gigabyte) == 1 && loop_threads(page, [gif], [480, 480], 6, in_a_gigabyte) == 6
     let large = page.at([3840, 2160])
-    let threads = loop_threads(large, [webp], [3840, 2160], 32)
-    assert threads < 32 && loop_threads(large, [webp, gif], [3840, 2160], 32) <= threads
+    let threads = loop_threads(large, [webp], [3840, 2160], 32, in_a_gigabyte)
+    assert threads < 32 && loop_threads(large, [webp, gif], [3840, 2160], 32, in_a_gigabyte) <= threads
+    assert loop_threads(large, [webp, gif], [3840, 2160], 32, { _ => true }) == 32 && loop_threads(large, [webp], [3840, 2160], 32, { _ => false }) == 1
 }
 test "a page in 1080p has room with every encoder" {
-    let admitted = admit(an_ask([1920, 1080], [.Video(.MediaFoundation), .Video(.Ffmpeg)], 2))?
+    let admitted = admit(an_ask([1920, 1080], [.Video(.MediaFoundation), .Video(.Ffmpeg)], 2), false, in_a_gigabyte)?
     assert admitted.withheld.is_empty()
 }
-test "FFmpeg has no room beside a film in 2160p, and Windows' own encoder has" {
+test "with a gigabyte left FFmpeg has no room beside a film in 2160p, and Windows' own encoder has; with more both have" {
     // 33,177,600 for the picture, 2 × 12,441,600 for the planes and as much for two that are read, two painters of 34,825,248, 881,500,000 for FFmpeg and 64,000,000 that stay free.
-    let admitted = admit(an_ask([3840, 2160], [.Video(.MediaFoundation), .Video(.Ffmpeg)], 2))?
+    let ask = an_ask([3840, 2160], [.Video(.MediaFoundation), .Video(.Ffmpeg)], 2)
+    let admitted = admit(ask, false, in_a_gigabyte)?
     assert admitted.withheld.len() == 1 && admitted.withheld[0].0 is .Ffmpeg
-    assert admitted.withheld[0].1 == "A 3840 × 2160 export through FFmpeg needs about 1098 MB of memory, over the export's budget of 1000 MB; 2560 × 1440 fits"
+    assert admitted.withheld[0].1 == "A 3840 × 2160 export through FFmpeg needs about 1098 MB of memory, and this computer has less than that left; 2560 × 1440 fits"
+    assert admit(ask, false, { bytes => bytes <= 1_100_000_000 })?.withheld.is_empty()
+    // Once it draws, only the encoder and two pictures are still to come: 970,383,200.
+    assert admit(ask, true, { bytes => bytes <= 970_383_200 })?.withheld.is_empty() && admit(ask, true, { bytes => bytes < 970_383_200 })?.withheld.len() == 1
     let left = admitted.of(app.film.encoder.Allowed { backends: [.MediaFoundation, .Ffmpeg], ffmpeg: .Some("ffmpeg.exe") })
     assert left.backends == [.MediaFoundation] && left.ffmpeg == .Some("ffmpeg.exe")
 }
 test "where nothing has room the first reason is told, and a size that fits" {
     let ask = an_ask([3840, 2160], [.Video(.Ffmpeg)], 2)
-    assert (try admit(ask)) is .Err(refused) && refused.why.starts_with("A 3840 × 2160 export through FFmpeg")
-    assert fitting(ask) == [2560, 1440] && fitting(ask.at([1280, 720])) == [1280, 720]
+    assert (try admit(ask, false, in_a_gigabyte)) is .Err(refused) && refused.why.starts_with("A 3840 × 2160 export through FFmpeg")
+    assert fitting(ask, in_a_gigabyte) == [2560, 1440] && fitting(ask.at([1280, 720]), in_a_gigabyte) == [1280, 720] && fitting(ask, { _ => true }) == [3840, 2160]
 }
 test "smaller sizes keep the shape and are even" {
     assert smaller([3840, 2160]) == [[2560, 1440], [1920, 1080], [1280, 720]]
