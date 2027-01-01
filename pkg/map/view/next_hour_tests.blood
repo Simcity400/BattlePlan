@@ -397,7 +397,7 @@ test "an hour to which somebody has gone waits for none that a play has begun, a
     lane.receive(NextHour { is_sought: true, ..made(1_003, 7, 0.02) })
     // Before the picture that takes it in nobody asks for another one, and what a play foresaw is in nobody's way.
     lane.receive(made(1_006, 7, 0.02))
-    lane.drop_foreseen()
+    lane.keep_sought(AskedHour { line: 1, seek: 1, hour: 1_003, pace: .Stands }, { _ => true })
     assert lane.come.len() == 1 && lane.wants(at_hour(1_000), sought, 0, { hour => .Some(at_hour(hour)) }) is .None && lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(1_003), sought) == .Come(at_hour(1_003))
     // One whose task came to nothing never answers.
     assert lane.wants(at_hour(1_003), Plays { position: 9.0, ..sought }, 0, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(9)) && lane.wants(at_hour(1_003), Plays { position: 9.0, ..sought }, 0, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(9))
@@ -729,9 +729,27 @@ priv fn start_from(mut lane: NextLane, hour: i32, speed: f64, away: u64, last: i
     let asked = lane.wants_start(rest_at(hour), map.hour.History.nothing().filled(), speed, away, { own => .Some(at_hour(std.num.min(own, last))) })
     if asked is .Some(moment) { moment.at.hour } else { 0 }
 }
-priv fn comes(mut lane: NextLane, hour: i32) { lane.receive(NextHour { fills: true, is_start: true, start_speed: 1_440_000, ..made(hour, 7, 0.05) }) }
+priv fn comes(mut lane: NextLane, hour: i32) { lane.receive(NextHour { fills: true, starts_from: .Some(at_hour(1_000).at), start_speed: 1_440_000, ..made(hour, 7, 0.05) }) }
 /// The hour that a picture goes to whose hand is there, from the one that it shows.
 priv fn goes_to(mut lane: NextLane, shown: i32, hand: i32) -> i32 { if lane.goal(.Some(at_hour(shown)), 1, 7, at_hour(hand), Plays { speed: 1_440.0, position: hand.to_f64() }) is .Come(at) { at.at.hour } else { 0 } }
+
+test "a step takes its exact hour already made for Play if it still serves the picture" {
+    let step = AskedHour { line: 1, seek: 2, hour: 1_001, pace: .Stands }
+    for (wish, serves, takes) in [(step, true, true), (step, false, false), (AskedHour { line: 2, ..step }, true, false), (AskedHour { pace: .Jumps, ..step }, true, false)] {
+        let lane = NextLane.new()
+        comes(mut lane, 1_001)
+        comes(mut lane, 1_002)
+        lane.keep_sought(wish, { _ => serves })
+        let sought = Plays { position: 1_001.0, speed: 0.0, is_sought: true }
+        let wanted = lane.wants(at_hour(1_000), sought, 0, { hour => .Some(at_hour(hour)) })
+        if takes {
+            assert wanted is .None && lane.come.len() == 1 && hour_ready(lane, wish, true) == 1_001
+            assert lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(1_001), sought) == .Come(at_hour(1_001))
+        } else {
+            assert wanted == .Some(at_hour(1_001)) && lane.come.is_empty()
+        }
+    }
+}
 
 test "while time stands the hours of the first two pictures of a play are made once, and the first picture behind Play has another hour" {
     let lane = NextLane.new()
@@ -761,7 +779,7 @@ test "while time stands the hours of the first two pictures of a play are made o
     assert lane.starts_for is .None
 }
 
-priv fn is_left(mut lane: NextLane, hour: i32) { lane.receive(NextHour { fills: true, is_start: true, is_made: false, is_given_up: true, start_speed: 1_440_000, ..made(hour, 7, 0.001) }) }
+priv fn is_left(mut lane: NextLane, hour: i32) { lane.receive(NextHour { fills: true, starts_from: .Some(at_hour(1_000).at), is_made: false, is_given_up: true, start_speed: 1_440_000, ..made(hour, 7, 0.001) }) }
 /// The hour that is begun behind the first picture of a play whose hand is an hour's picture further on.
 priv fn asks_in_play(mut lane: NextLane, shown: i32) -> i32 { if lane.wants(at_hour(shown), Plays { speed: 1_440.0, position: 1_024.0 }, 0, { hour => .Some(at_hour(hour)) }) is .Some(own) { own.at.hour } else { 0 } }
 test "whoever clicks while the first hours of a play are being made and then presses Play has them as if nobody had clicked" {

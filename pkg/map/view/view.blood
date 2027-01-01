@@ -440,7 +440,11 @@ pub fn View.asks_sought(mut view_: View, given: MapGiven, source: Source, wish: 
         options: view_.on_screen[0], camera: view_.heights_of(was.camera, was.target), ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), raid_offers: .Some(view_.scripts.offers), is_served: view_.asks_held && !source.held.is_holding_deferred()
         plays: .Some(Plays { speed: 0.0, position: wish.hour.to_f64(), is_sought: true }), jumps: true, grounds: wish.pace.jumps() || view_.slot.has_ground_alone(), is_aided: true, coming: view_.way.coming()
     }
-    view_.next.drop_foreseen()
+    let slot: view HourSlot = view_.slot
+    view_.next.keep_sought(wish, { own =>
+        !source.knows_next(own.at.at.run) && (try map.hour.Moment.of(source.line, wish.hour)).ok() == .Some(own.at) &&
+            own.serves_picture(slot, source.held.history, given.world, ask.options) && !slot.layers.shows_more_than(own.slot.layers)
+    })
     view_.next.asks(view_.slot, source, ask, false, away)
 }
 /// The hour to which the next picture can go as a whole: what was worked out for the clock at `wish` or before it. None: it stays where it is.

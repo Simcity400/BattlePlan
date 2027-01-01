@@ -84,8 +84,8 @@ pub struct NextHour {
     /// Whether time plays there: what the memory lacks of it is read from the file. And whether it was (`HourSlot.was_read`).
     fills: bool = false
     is_read: bool = false
-    /// Whether time stands, and it lies ready for whoever presses Play. And for which speed, in thousandths of an hour a second.
-    is_start: bool = false
+    /// For a first hour of Play, the rest it belongs to and the speed in thousandths of an hour a second.
+    starts_from: Option<record.file.RunHour> = .None
     start_speed: i64 = 0
     /// What the hour made before it has read of a run that the memory lacks, and then what this one has (`map.hour.KnownRun`).
     known: Option<map.hour.KnownRun> = .None
@@ -224,8 +224,15 @@ fn NextLane.lay_back(mut lane: NextLane) {
     for own in move std.mem.replace(mut lane.come, []) { lane.idle.push(own) }
     lane.asked = .None
 }
-/// None of those that a play has foreseen is of any use.
-fn NextLane.drop_foreseen(mut lane: NextLane) { for own in move std.mem.replace(mut lane.come, []) { if own.is_sought { lane.come.push(own) } else { lane.idle.push(own) } } }
+/// A step can land on the very hour already made for Play. Take that one as the answer, never a nearby hour.
+fn NextLane.keep_sought(mut lane: NextLane, wish: AskedHour, serves: NextHour -> bool) {
+    for own in move std.mem.replace(mut lane.come, []) {
+        if own.starts_from is .Some(before) {
+            own.is_sought = wish.pace is .Stands && own.line == wish.line && own.at.at.hour == wish.hour && before.run == own.at.at.run && serves(own) && own.serves_all(lane.followers)
+        }
+        if own.is_sought { lane.come.push(own) } else { lane.idle.push(own) }
+    }
+}
 /// So many hours at most lie between the hand and one that was asked for on its way. To a hand that stands, behind a pause or at the end, none comes any more but its own.
 priv fn NextLane.most(lane: NextLane, plays: Plays) -> i64 { if plays.speed == 0.0 || lane.stands { 0 } else { (plays.speed * (lane.lead() + lane.beat + lane.took)).clamp(0.0, 1.0e9).to_i64() + 1 } }
 /// How many hours are worked out or wait at a time.
@@ -316,8 +323,9 @@ fn NextHour.make_room(mut next: NextHour, source: Source) {
 /// stand as they do: it is made with the shown one, and what that leaves out comes from the file.
 fn NextHour.source_of(next: NextHour, source: Source) -> Source from { source } { if next.fills && !next.is_texts { source.for_run(next.at.at.run) } else { source } }
 /// Between two parts of the work. True: somebody waits for a click, or it was for a play that has stopped at another hour. Then there is no hour, and what it has read is there for the next one.
-priv fn NextHour.gives_up(mut next: NextHour, source: Source) -> bool {
-    let is_passed = next.fills && !next.is_start && !next.is_texts && source.held.stands_elsewhere(next.at.at)
+fn NextHour.gives_up(mut next: NextHour, source: Source) -> bool {
+    // A first hour is ahead of the hand on purpose. It belongs to the hour the hand rested on until Play begins.
+    let is_passed = next.fills && !next.is_texts && source.held.stands_elsewhere(next.starts_from ?? next.at.at)
     if next.is_awaited() || next.opens || !is_passed && !map.base.gives_way(source.way) { return false }
     next.is_given_up = true
     next.is_made = false
@@ -393,7 +401,7 @@ pub fn NextLane.asks(mut lane: NextLane, slot: HourSlot, source: Source, ask: Ho
     next.camera = ask.camera
     next.ground = ask.ground
     next.is_texts = true
-    next.is_start = false
+    next.starts_from = .None
     next.is_made = false
     next.is_near = false
     next.is_sought = false
@@ -433,6 +441,8 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     if ask.is_led && !rests { return .None }
     if rests {
         if lane.wants_near(slot, near, ask, away) { is_near = true } else {
+            // The shown hour can stay behind the hand, even for good if the file cannot give the requested hour.
+            if source.held.stands_elsewhere(before.at) { return .None }
             // When the memory was filled further since, a picture would read all of an hour again that was made before (`HourColumns.follow`): then they are made anew. Not for each hour that a recording under way grows by.
             let here = NearFor { recording: source.held.history.recording, ..near }
             at = lane.wants_start(here, source.held.history.filled(), if ask.is_aided { ask.sets ?? 0.0 } else { 0.0 }, away, { hour => (try map.hour.Moment.of(source.line, std.num.min(hour, source.line.through()))).ok() })?
@@ -475,7 +485,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.is_ground = next.is_sought && ask.jumps && ask.grounds
     next.opens = opens
     next.fills = !is_near && !next.is_sought
-    next.is_start = rests && !is_near
+    next.starts_from = if rests && !is_near { .Some(before.at) } else { .None }
     next.start_speed = thousandths(ask.sets ?? 0.0)
     next.hour_ns = if ask.plays is .Some(plays) && plays.speed > 0.0 { (1.0e9 / plays.speed).to_u64() } else { std.u64.MAX }
     if next.fills { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? record.hour.Lately.of_play()) }
@@ -484,7 +494,7 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.asked_with = .Some(held_now(source))
     // Those that are passed over on the way to it are told with it. From afar nobody sees them, and only those are of use that are owed from before.
     // One that lies ready tells none: nobody has pressed Play yet, and then the hour behind it tells them.
-    let passes = if is_near || ask.jumps || next.is_start { [] } else {
+    let passes = if is_near || ask.jumps || next.starts_from is .Some(_) { [] } else {
         let map_text_away = !map.layers.run.Layer.MapText.shows(ask.options, ask.camera, source.held.limits)
         lane.texts.missing(if map_text_away { shown.hour } else { at.at.hour }, false)
     }
@@ -524,7 +534,7 @@ fn NextLane.wants_start(mut lane: NextLane, near: NearFor, filled: map.hour.Fill
 }
 priv fn thousandths(speed: f64) -> i64 { (speed * 1000.0).to_i64() }
 /// Whether it still waits for its time in this play. At another speed than the one that it was made for the hand may not come there for seconds.
-priv fn NextHour.waits_for(next: NextHour, plays: Plays) -> bool { next.is_start && next.start_speed == thousandths(plays.speed) }
+priv fn NextHour.waits_for(next: NextHour, plays: Plays) -> bool { next.starts_from is .Some(_) && next.start_speed == thousandths(plays.speed) }
 /// What was made for another place or speed goes back.
 priv fn NextLane.starts_at(mut lane: NextLane, now: StartsFor) {
     if lane.starts_for == .Some(now) { return }
@@ -694,7 +704,7 @@ priv fn NextLane.gives_back(mut lane: NextLane, next: NextHour) {
         return
     }
     // They are asked for one at a time, so this was the last.
-    if next.is_start { lane.starts = lane.starts.saturating_sub(1) }
+    if next.starts_from is .Some(_) { lane.starts = lane.starts.saturating_sub(1) }
     if lane.asked == .Some(next.at) { lane.asked = if lane.come.is_empty() { .None } else { .Some(lane.come[lane.come.len() - 1].at) } }
 }
 
