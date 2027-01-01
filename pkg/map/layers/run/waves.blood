@@ -33,6 +33,8 @@ pub struct LayerSlot {
     pub version: u64
     /// The number behind which its versions begin.
     behind: u64
+    /// Whether its version is one of the set that it came from (`Layers.take_back`): the next one is counted from `behind`, for the other set goes on with its own.
+    is_guest: bool = false
     /// Whether it is another view's and stands here only for a while (`Layers.borrow`).
     is_lent: bool = false
     /// The nanoseconds of the thread that built it last. A layer that shares its work out counts only its own thread.
@@ -212,7 +214,22 @@ pub fn Layers.nothing() -> Layers { Layers.counted_from(std.perf.now_ns()) }
 /// every version is one of a kind in the whole program, and a view that keeps something by a version never takes another result for it. The highest bit keeps them apart from those that begin with the clock.
 ///
 /// A million seats, 65,536 sets that are in use at a time, and 268 million results of a layer in each, which is 51 days of play at 60 hours a second.
-pub fn Layers.numbered(seat: u64, number: u64) -> Layers { Layers.counted_from(1u64 << 63 | (seat & 0xf_ffff) << 43 | (number & 0xffff) << 27) }
+pub fn Layers.numbered(seat: u64, number: u64) -> Layers { Layers.counted_from(1u64 << 63 | (seat & 0xf_ffff) << 43 | (number & 0xffff) << NUMBER_BITS) }
+priv const NUMBER_BITS: u64 = 27
+/// Whether its versions meet those of no other set.
+priv fn Layers.is_numbered(layers: Layers) -> bool { layers.newest >> 63 == 1 }
+/// A result with this version is or was here. One of another set says nothing of the versions that this one has given.
+priv fn Layers.note_version(mut layers: Layers, version: u64) { if !layers.is_numbered() || version >> NUMBER_BITS == layers.newest >> NUMBER_BITS { layers.newest = std.num.max(layers.newest, version) } }
+/// Takes a result that another set has shown until now, in the place of one that goes there. What it was made of stays known with it, so the next hour that is made here keeps it if none of that is another one by then. Until 1 January 2027 that was forgotten, and
+/// nearly every layer of every hour of a play was built from nothing, the names of countries that no hour had changed as well.
+priv fn Layers.take_back(mut layers: Layers, mut slot: LayerSlot, goes: u64, from_numbered: bool) {
+    slot.renews = false
+    if !layers.is_numbered() || !from_numbered { return slot.let_go() }
+    layers.note_version(goes)
+    layers.newest += 1
+    slot.behind = layers.newest
+    slot.is_guest = true
+}
 
 /// The versions begin with the clock, so that those of two views never meet. A test begins where it likes.
 fn Layers.counted_from(first: u64) -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, recording: 0, parts: PartsSeen {}, newest: first } }
@@ -233,7 +250,7 @@ fn Layers.adopt_for(mut layers: Layers, set: LayerSet, columns: map.hour.HourCol
     let here = old.len()
     for slot in move std.mem.replace(mut layers.parked, []) { old.push(slot) }
     // One that comes, perhaps again, begins behind all that ever were here.
-    for slot in old { layers.newest = std.num.max(layers.newest, slot.version) }
+    for slot in old { layers.note_version(slot.version) }
     let is_taken: Vec<bool> = Vec.filled(old.len(), false)
     for i in 0..set.layers.len() {
         let layer = set.layers[i]
@@ -323,7 +340,7 @@ pub fn Layers.take_made(mut layers: Layers, mut others: Layers, layer: Layer) {
         layers.waves[layer.wave()][own].parts = parts
         return
     }
-    for slot in layers.parked { layers.newest = std.num.max(layers.newest, slot.version) }
+    for slot in layers.parked { layers.note_version(slot.version) }
     layers.parked.retain { slot => slot.layer != layer }
     let slot = LayerSlot.of(layer, made, layers.newest)
     slot.parts = parts
@@ -339,8 +356,21 @@ fn Layers.take_over(mut layers: Layers, mut others: Layers, scene: Scene) -> Vec
         // While a wave is taken over nobody can reach it: a layer hangs only on the ones before.
         let now = std.mem.replace(mut layers.waves[wave], [])
         for at in 0..now.len() {
-            if now[at].refused || !now[at].waits && !now[at].is_due(scene, layers) { continue }
+            if now[at].refused { continue }
             let layer = now[at].layer
+            if !now[at].waits && !now[at].is_due(scene, layers) {
+                // Both are right for this hour, so they are one result: what rests on it and goes back knows it by our number.
+                if others.waves[wave].find_index({ slot => slot.layer == layer }) is .Some(same) && others.waves[wave][same].is_made_for(scene.hour, now[at].reads) && layers.is_numbered() && others.is_numbered() {
+                    let had = others.waves[wave][same].version
+                    others.note_version(had)
+                    others.newest += 1
+                    others.waves[wave][same].version = now[at].version
+                    others.waves[wave][same].behind = others.newest
+                    others.waves[wave][same].is_guest = true
+                    others.waves[wave][same].key = now[at].key
+                }
+                continue
+            }
             let .Some(place) = others.waves[wave].find_index({ slot => slot.layer == layer }) else { continue }
             if !others.waves[wave][place].is_made_for(scene.hour, now[at].reads) { continue }
             let mine = std.mem.replace(mut now[at], LayerSlot.of(layer, LayerOut.nothing(), 0))
@@ -349,12 +379,15 @@ fn Layers.take_over(mut layers: Layers, mut others: Layers, scene: Scene) -> Vec
             mine.lacks = false
             mine.late = 0
             mine.missing = 0
-            mine.let_go()
+            let goes = others.waves[wave][place].version
+            others.take_back(mut mine, goes, layers.is_numbered())
             // Numbers of two sets could meet, so it gets one of ours that no layer had before.
-            layers.newest = std.num.max(layers.newest, mine.version) + 1
+            layers.note_version(mine.version)
+            layers.newest += 1
             let own = std.mem.replace(mut others.waves[wave][place], mine)
             own.version = layers.newest
             own.behind = layers.newest
+            own.is_guest = false
             own.waits = false
             own.late = 0
             own.missing = 0
@@ -792,7 +825,7 @@ fn Layers.look_at(mut layers: Layers, scene: Scene) {
         }
     }
     let parked = std.mem.replace(mut layers.parked, [])
-    for slot in parked { layers.newest = std.num.max(layers.newest, slot.version) }
+    for slot in parked { layers.note_version(slot.version) }
     for slot in move parked {
         let has_news = slot.layer.reads_any(news)
         if has_news || !is_same_map { slot.parts = 0 }
@@ -845,7 +878,10 @@ fn LayerSlot.done(mut slot: LayerSlot, scene: Scene, earlier: Layers, used: Used
     slot.key = slot.key_for(scene, earlier)
     slot.by = scene.hour.stands_by()
     slot.stands = .Some(scene.hour.shown())
-    if !is_same || slot.fault is .Some(_) { slot.version = std.num.max(slot.version, slot.behind) + 1 }
+    if !is_same || slot.fault is .Some(_) {
+        slot.version = if slot.is_guest { slot.behind } else { std.num.max(slot.version, slot.behind) } + 1
+        slot.is_guest = false
+    }
     slot.took = took
     slot.late = 0
     slot.renews = false
