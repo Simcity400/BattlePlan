@@ -868,8 +868,12 @@ pub fn Layers.refusals(layers: Layers) -> Vec<(Layer, str)> {
 const CHECKED: [Layer; 2] = [.Political, .Names]
 /// Those that leave out what lies clear of the ground in view: what does lie on it has to be just what a build for the whole world has there.
 const CHECKED_IN_VIEW: [Layer; 2] = [.Orders, .Installations]
-/// Builds every layer of the scene's hour once more, from nothing, and names those of `CHECKED` that show something else here, or are refused only here or there. Empty: none does. For cases and for whoever checks a campaign: it costs a whole hour.
-pub fn Layers.against_nothing(layers: Layers, scene: Scene) -> Vec<str> needs { Building } {
+/// How many borders each of them is tried at in an hour (`Edge`).
+const EDGES: u64 = 8
+/// Builds every layer of the scene's hour once more, from nothing, and names those of `CHECKED` that show something else here, or are refused only here or there. Empty: none does. For whoever checks a campaign: it costs a whole hour.
+///
+/// Where the camera stands hardly ever has a thing just at its border, so those of `CHECKED_IN_VIEW` are also built for pieces of ground whose border runs through things of theirs, other ones each hour. `edges` counts them.
+pub fn Layers.against_nothing(layers: Layers, scene: Scene, mut edges: u64) -> Vec<str> needs { Building } {
     let fresh = Layers.counted_from(0)
     fresh.camera = layers.camera
     fresh.ships_limit = layers.ships_limit
@@ -902,6 +906,24 @@ pub fn Layers.against_nothing(layers: Layers, scene: Scene) -> Vec<str> needs { 
         if own.refused || own.waits || own.lacks || own.fault is .Some(_) { continue }
         let (.Some(one), .Some(two)) = (own.out.seen_marks(layer, scene.world.basis(), scene.ground), other.out.seen_marks(layer, scene.world.basis(), scene.ground)) else { continue }
         if one != two { out.push("${layer.name()} in view (${one.len()} and ${two.len()})") }
+    }
+    let wanted: Vec<(Edge, Vec<u64>)> = []
+    let hour = (scene.hour.hour() ?? 0).unsigned_abs().to_u64()
+    for layer in CHECKED_IN_VIEW {
+        let .Some(own) = fresh.slot(layer) else { continue }
+        let things = own.out.things(layer, scene.world.basis(), scene.ground) ?? []
+        if things.is_empty() { continue }
+        for side in 0..EDGES {
+            let edge = Edge.through(layer, things[(hour * EDGES + side) * 7_919 % things.len()], side)
+            wanted.push((edge, own.out.seen_marks(layer, scene.world.basis(), edge.ground) ?? []))
+        }
+    }
+    for (edge, whole) in wanted {
+        fresh.build(Scene { later: false, ground: edge.ground, ..scene }, .Every)
+        let .Some(own) = fresh.slot(edge.layer) else { continue }
+        let seen = own.out.seen_marks(edge.layer, scene.world.basis(), edge.ground) ?? []
+        edges += 1
+        if seen != whole { out.push("${edge.layer.name()} at a border (${seen.len()} and ${whole.len()})") }
     }
     out
 }

@@ -345,8 +345,9 @@ priv fn NextHour.tell_check(mut next: NextHour, source: Source, ask: HourAsk, wo
         next.checked = "counted $hour: $things"
         return
     }
-    let others = next.slot.layers.against_nothing(scene_beside(next.slot.pair, source, ask, next.is_awaited()))
-    next.checked = if others.is_empty() { "built twice $hour, alike: $things" } else { "built twice $hour, OTHER ${std.text.join(others, ", ")}: $things" }
+    let edges: u64 = 0
+    let others = next.slot.layers.against_nothing(scene_beside(next.slot.pair, source, ask, next.is_awaited()), mut edges)
+    next.checked = if others.is_empty() { "built twice $hour, alike: at $edges borders, $things" } else { "built twice $hour, OTHER ${std.text.join(others, ", ")}: $things" }
 }
 /// The columns of the hour. Answers whether the memory had all of it that will come there, but for what the picture itself goes without (`NextHour.without`).
 fn HourSlot.go_ahead(mut slot: HourSlot, source: Source, at: map.hour.Moment, ask: HourAsk, limits: map.layers.run.Limits, without: [map.layers.run.Layer], lacks_own: bool, is_awaited: bool = false) -> bool needs { record.file.Reading, std.tasks.Tasks } {
