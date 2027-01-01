@@ -193,6 +193,11 @@ test "a state is made once for all who ask for its hour, and nobody makes one wh
         }
         assert shelf.has(on, at) && !shelf.has(on, record.file.RunHour { hour: 9, ..at })
         assert shelf.look(on, record.file.RunHour { hour: 9, ..at }, false) { kept => !kept.state.is_empty() && kept.state[0].at.hour == 5 }
+        // Whoever comes into another run has no use for it, and one in the same run does.
+        shelf.forget_others(at.run)
+        assert shelf.has(on, at) && shelf.has_any(on)
+        shelf.forget_others(at.run + 1)
+        assert !shelf.has_any(on) && shelf.look(on, at, true) { kept => kept.state[0].at.hour } == 5
         shelf.forget()
         assert shelf.look(on, at, false) { kept => kept.state.is_empty() }
     }

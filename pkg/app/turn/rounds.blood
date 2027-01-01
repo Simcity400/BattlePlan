@@ -1259,6 +1259,7 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
     }
     while signs.next_news.try_recv() is .Ok(news) { if !hours.next.is_empty() && hours.next[0].take(news) is .Some(gone) { Errands.throw_away(.Hours(gone)) } }
     if a.goes_elsewhere(source_of(hours)) { a.go_over(mut hours, signs) }
+    if a.is_playing() { with_.state.forget_others(hours.held.hand_hour().run) }
     if a.gives_rooms_back() {
         a.said.has_given_rooms = true
         with_.state.forget()

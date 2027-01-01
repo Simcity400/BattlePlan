@@ -156,6 +156,13 @@ pub fn StateShelf.forget(shelf: StateShelf) {
     std.mem.replace(mut held.now, Vec.new_linear<std.sync.Shared<Kept>>()).drain_with { move one => one.release() }
     shelf.lay_back(move held)
 }
+/// Somebody has come into this run: the state of an hour in another one helps nobody there, for it is made anew (`Kept.go_to`), and as long as it is here nobody makes one beforehand (`has_any`).
+pub fn StateShelf.forget_others(shelf: StateShelf, run: u32) {
+    let held = shelf.take()
+    let is_other = !held.now.is_empty() && held.now[0].with { kept => !kept.state.is_empty() && kept.state[0].at.run != run }
+    if is_other { std.mem.replace(mut held.now, Vec.new_linear<std.sync.Shared<Kept>>()).drain_with { move one => one.release() } }
+    shelf.lay_back(move held)
+}
 priv fn StateHeld.release(move held: StateHeld) {
     let StateHeld { now, making } = move held
     now.drain_with { move one => one.release() }
