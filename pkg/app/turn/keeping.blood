@@ -243,10 +243,11 @@ fn compare_beside(given: LaneGiven, go: Option<view std.sync.Channel<bool>> = .N
     if given.lists.has_ended() { return }
     let (marks, order, lists): (view sys.marks.Marks, view sys.order.Order, view LaneLists) = (given.inbox.marks, given.inbox.order, given.lists)
     let from = marks.begin()
-    let is_read = given.files.read_beside(given.stops.files, { => order.is_map_first() }, { => !lists.has_ended() })
+    // Linux puts no thread behind the others, so there whoever stands back sleeps, and may do that only for something that has an end.
+    let is_read = given.files.read_beside(given.stops.files, { => if std.os.target() is .Linux { order.is_map_awaited() } else { order.is_map_first() } }, { => !lists.has_ended() })
     marks.end(from, { => "keep the digests of the installed files" })
-    // It takes one place, and that is one of few.
-    while is_read && order.is_map_first() && std.tasks.Tasks.width() < FEW_PLACES && !lists.has_ended() { std.sys.Clock.sleep(std.time.millis(PAUSE_PART)) }
+    // It takes one place, and that is one of few: behind the first whole map, but not behind a play, for the names of definitions wait for it.
+    while is_read && order.is_map_awaited() && std.tasks.Tasks.width() < FEW_PLACES && !lists.has_ended() { std.sys.Clock.sleep(std.time.millis(PAUSE_PART)) }
     if lists.has_ended() { return }
     from = marks.begin()
     if is_read && (try given.files.weigh(given.stops.files)) is .Err(why) { return given.tell(.Failed(why.clone())) }

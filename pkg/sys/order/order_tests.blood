@@ -14,7 +14,9 @@ test "a map that is put first is told apart from anything else that is missing" 
     assert !order.is_map_first()
     order.puts_map_first(true)
     order.lacks(false)
-    assert order.is_map_first() && !order.gives_way()
+    assert order.is_map_first() && !order.gives_way() && !order.is_map_awaited()
+    order.awaits_map(true)
+    assert order.is_map_awaited()
     order.puts_map_first(false)
     assert !order.is_map_first()
 }

@@ -318,6 +318,7 @@ pub fn App.turns(mut a: App, around: Around, still: MapStill) -> Shown needs { D
         from = marks.begin()
         around.inbox.order.lacks(a.lacks_something())
         around.inbox.order.puts_map_first(a.puts_map_first())
+        around.inbox.order.awaits_map(a.waits_for_map())
         if shown.drew is .Sent { a.note_picture() }
         if a.counted.losses != losses { marks.at({ => "card lost: ${a.counted.last_loss.clone() ?? ""}" }) }
         let was_due = a.clock.is_due
@@ -850,7 +851,7 @@ fn App.lacks(a: App, awaits_unstarted_map: bool) -> Option<str> {
         if held.reached.is_empty() { continue }
         if role == .Some(held.role) {
             if !held.is_settled { return .Some("the recording is still being read") }
-            if held.waits_for_names() || held.is_naming() { return .Some("names are being read") }
+            if held.waits_for_names() || held.is_naming() { return .Some(if held.awaits_comparison() { "the game's files are being compared" } else { "names are being read" }) }
         } else if a.is_page_shown() && held.waits_for_comparison(a.page.widgets()) { return .Some("names of a compared recording are being read") }
     }
     if a.is_page_shown() && !a.page.waiting().is_empty() { return .Some("widgets without their figures") }
