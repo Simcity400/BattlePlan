@@ -97,7 +97,7 @@ priv fn Stage.finish(stage: Stage, basis: map.world.Basis, words: StillWords, lo
         ask.capture = hours.capture
         ask.partial = hours.partial.clone()
         let first = std.mem.replace(mut hours.first, [])
-        let (state, events) = (record.hour.StateShelf.new(map.input.state_wishes()), content.events.LazyEvents.new())
+        let (state, events) = (map.input.state_shelf(), content.events.LazyEvents.new())
         let given = map.world.LoadGiven { basis, card: stage.hand, shaders, ask: load, stop: .Some(stop), marks: .Some(stage.inbox.marks) }
         let opened = with_over(ask, card, opened_live(ask, card, map.view.MapGiven { world: parts.world(basis), passes: stage.passes, shaders, facts: .None, state: .Some(state) }, source_of(hours), move first, stage.inbox.marks))
         match move opened {
@@ -579,7 +579,7 @@ priv fn hour_ahead(ask: StillAsk, on: record.file.Recording, ahead: Option<view 
 priv fn hour_for(ask: StillAsk, on: record.file.Recording, height: f32, limits: map.layers.run.Limits) -> (map.view.Held, map.view.FirstHour) needs { StillReading } {
     let options = map.input.options_of(ask.options, ask.shown, ask.capture, true, false)
     let own_reads = map.view.OwnReads.of(options, map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
-    map.view.Held.at_first_with(on, options, map.layers.run.Heights { height, target: .None }, limits, own_reads, moment_near(ask.line, ask.hour))
+    map.view.Held.at_first_with(on, options, map.layers.run.Heights { height, target: .None }, limits, own_reads, moment_near(ask.line, ask.hour), map.input.PLAYED_FROM_STATE)
 }
 /// `base_for` answers with nothing only where that of the map before serves.
 priv fn basis_of(fresh: [StillBase], had: Option<StillHad>) -> Option<view map.world.Basis> from { fresh, had } {

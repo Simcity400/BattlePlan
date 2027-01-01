@@ -228,7 +228,7 @@ linear struct StillKept {
     notes: Vec<str>
 }
 fn StillKept.new() -> StillKept {
-    StillKept { revisions: std.sync.Channel.unbounded<StillRead>(), base: Vec.new_linear(), parts: map.world.Parts.nothing(), lookups: StillLookups { events: content.events.LazyEvents.new(), shown: record.hour.StateShelf.new(map.input.state_wishes()) }, benches: map.input.MapBenches.new(), left: [], notes: [] }
+    StillKept { revisions: std.sync.Channel.unbounded<StillRead>(), base: Vec.new_linear(), parts: map.world.Parts.nothing(), lookups: StillLookups { events: content.events.LazyEvents.new(), shown: map.input.state_shelf() }, benches: map.input.MapBenches.new(), left: [], notes: [] }
 }
 /// Everything goes back to the card and to the system. When nobody sees a map.
 fn StillKept.let_go(mut still: StillKept, passes: shade.Passes, shaders: shade.Store) needs { wgpu.Gpu } {

@@ -13,16 +13,16 @@ priv const LIMITS: map.layers.run.Limits = map.layers.run.Limits {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
     let is_right = false
-    provide { std.tasks.PoolTasks, codec.zstd.Library, std.Unsafe } { is_right = read(args) }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.process.Native, std.Unsafe } { is_right = read(args) }
     if is_right { 0u8 } else { 1u8 }
 }
-priv fn read(args: Vec<str>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {
+priv fn read(args: Vec<str>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, sys.process.Native } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     match move (try record.file.Recording.open_runs(args[0], .Today, mut unpacker)) {
         .Err(_) => false
         .Ok(on) => {
-            let is_right = if args[1] == "time" { time(on, numbers_of(args)) } else if args[1] == "walk" { walk(on, numbers_of(args)) } else { compare(on, numbers_of(args)) }
+            let is_right = if args[1] == "time" { time(on, numbers_of(args)) } else if args[1] == "play" { play(on, numbers_of(args)) } else if args[1] == "walk" { walk(on, numbers_of(args)) } else { compare(on, numbers_of(args)) }
             on.close()
             is_right
         }
@@ -71,6 +71,57 @@ priv fn time(on: record.file.Recording, given: Vec<u64>) -> bool needs { record.
     std.sys.Stdio.eprintln("$count hours, $step apart, ${chosen.count()} columns: ${(std.perf.now_ns() - begun) / 1000 / std.num.max(count, 1)} us an hour")
     true
 }
+/// The hours of a play behind an hour that stands, as the map's lane makes them: each in the room of another, with the epochs, rows and notes of the one before, and with 1 as the second number with the state of the hour that stands. Cycles of each.
+/// hour_steps RECORDING play HOUR STATE COMPARES AHEAD..
+priv fn play(on: record.file.Recording, given: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, sys.process.Native } {
+    let hour = given[0].to_i64().to_i32()
+    let Option.Some(at) = on.runs.find_index({ own => own.directory.first <= hour && hour <= own.directory.through }) else { return false }
+    let run: view record.file.RunDirectory = on.runs[at].directory
+    let (wanted, line, near) = (asked(), line_of(run), map.hour.Near.nothing())
+    // Without the looks of units: the map has them out of its memory, and with other rules than its own they would be worked out anew for every hour.
+    let moment = map.hour.Moment { at: record.file.RunHour { run: run.run, hour }, read_from: run.first }
+    let ahead = given[1].to_i64().to_i32() - 1
+    let from = cycles()
+    let (history, _, planes) = map.hour.History.at_first_ahead(on, wanted, moment, std.num.max(ahead, 0))
+    let before = cycles()
+    // As in the app: what the first picture has read lies in the state, and the play begins before anybody has made the rest of it.
+    let shelf = record.hour.StateShelf.new(map.input.state_wishes(), std.num.max(ahead, 0))
+    if ahead > 0 { shelf.lay(on, moment.at, std.mem.replace(mut planes, [])) }
+    let laid = cycles()
+    let is_right = shelf.look(on, moment.at, false) { kept => plays(on, given, kept, history, wanted, moment, line, near, "first hour ${(before - from) / 1_000_000} M, laid ${(laid - before) / 1_000_000} |") }
+    shelf.close()
+    is_right
+}
+priv fn plays(on: record.file.Recording, given: Vec<u64>, kept: record.hour.Kept, history: map.hour.History, wanted: map.hour.Wanted, moment: map.hour.Moment, line: record.hour.Line, near: map.hour.Near, begins: str) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio, sys.process.Native } {
+    let (hour, run): (i32, view record.file.RunDirectory) = (moment.at.hour, on.runs[on.runs.find_index({ own => own.directory.run == moment.at.run }) ?? 0].directory)
+    let told = begins.clone()
+    let wrong: u64 = 0
+    // More than 1: so many plays one behind the other, for whoever looks where the time goes.
+    for _ in 0..std.num.max(given[2], 1) {
+        let rooms = [map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted), map.hour.Pair.of(history, wanted)]
+        let chosen = rooms[0].shown.choose(wanted)
+        let store = record.hour.Lately.of_play()
+        let known: Option<map.hour.KnownRun> = .None
+        let (cells, all): (u64, u64) = (0, 0)
+        for number in 3..given.len() {
+            let room = number % 3
+            rooms[room].take_over(move store)
+            if known is .Some(own) { rooms[room].is_told(own) }
+            let there = std.num.min(hour + given[number].to_i64().to_i32(), run.through)
+            let begun = cycles()
+            if given[1] != 0 { if (try rooms[room].go(on, history, near, line, there, chosen, .Some(kept))) is .Err(_) { return false } } else if (try rooms[room].go(on, history, near, line, there, chosen)) is .Err(_) { return false }
+            let cost = (cycles() - begun) / 1_000_000
+            all += cost
+            if given[2] == 1 { wrong += rooms[room].shown.differences(history, on, chosen, mut cells).len() }
+            if rooms[room].tells(history, known) is .Some(own) { known = .Some(own) }
+            store = rooms[room].hand_on() ?? record.hour.Lately.of_play()
+            told.push(" +${given[number]}:$cost")
+        }
+        std.sys.Stdio.eprintln("$told | all $all M, store ${store.bytes() / 1_000_000} MB, $cells cells, $wrong differ")
+    }
+    wrong == 0
+}
+priv fn cycles() -> u64 needs { sys.process.Native } { sys.process.Native.thread_cycles() }
 /// A column of the walk: its epoch laid open, and its cells as they stand.
 priv struct Walked { table: u64, column: u64, rows: u64, eras: Vec<record.held.Era>, plane: record.file.Plane, first: i32, last: i32, opened: u64 }
 priv fn walk(on: record.file.Recording, given: Vec<u64>) -> bool needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } {

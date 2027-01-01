@@ -40,6 +40,11 @@ priv struct TableAsked {
 
 /// The same, and beside it what else is lacking.
 fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], move lacks: Vec<Piece>, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+    let nobody: Vec<record.hour.Planes> = []
+    read_pieces_ahead(on, kept, history, columns, move lacks, 0, mut out, mut nobody)
+}
+/// The same for whoever goes on from there: what is read of the tables, with what changes in them in so many hours behind this one (`Kept.of_hour`), goes to `laid` as well, for the state of the hour (`record.hour.StateShelf.lay`).
+priv fn read_pieces_ahead(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], move lacks: Vec<Piece>, ahead: i32, mut out: HourColumns, mut laid: Vec<record.hour.Planes>) needs { record.file.Reading, std.tasks.Tasks } {
     let .At(moment) = out.shown else { return }
     let asked: Vec<TableAsked> = []
     let (looks, look_places): (Vec<record.looks.Look>, Vec<u64>) = ([], [])
@@ -82,7 +87,7 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
     let shelf: Option<view record.file.Shelf> = if lately is .Some(own) { .Some(own.shelf) } else { .None }
     let tables: view Vec<TableHour> = out.tables
     let read = std.tasks.par_map_dynamic(pieces, 1) { piece =>
-        if piece is .Looks(run) && history.looks is .Some(rules) { read_looks(on, run, moment.at.hour, looks, rules, shelf, if has_lately { .Some(looks_walk) } else { .None }) } else if piece is .Pages { PieceRead.Pages(read_pages(on, moment, paged.wishes, paged.rows)) } else if piece is .States { read_states(on, kept, moment, wishes, shelf, if has_lately { .Some(walk) } else { .None }) } else { read_piece(on, moment, log_tables, tables, piece) }
+        if piece is .Looks(run) && history.looks is .Some(rules) { read_looks(on, run, moment.at.hour, looks, rules, shelf, if has_lately { .Some(looks_walk) } else { .None }) } else if piece is .Pages { PieceRead.Pages(read_pages(on, moment, paged.wishes, paged.rows)) } else if piece is .States { read_states(on, kept, moment, wishes, shelf, if has_lately { .Some(walk) } else { .None }, ahead) } else { read_piece(on, moment, log_tables, tables, piece) }
     }
     let (pages, has_come): (Vec<PageColumn>, Vec<bool>) = ([], Vec.filled(out.columns.len(), false))
     let (walked, looked) = (std.sync.Mutex.into_inner(move walk), std.sync.Mutex.into_inner(move looks_walk))
@@ -91,6 +96,7 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: Histo
         match move one {
             .States(planes, told) => {
                 unpacked.join(move told)
+                if ahead > 0 { laid = planes.clone() }
                 out.take_tables(on, history, chapter, moment, left, move planes)
             }
             .Pages(own) => {
@@ -210,8 +216,8 @@ priv fn PagesAsked.refused(paged: PagesAsked, asked: [TableAsked], states: [u64]
 
 priv fn wishes_of(asked: [TableAsked], tables: Vec<TableHour>, history: History, chapter: Option<u64>, run: u32) -> Vec<record.hour.Wish> { [record.hour.Wish { table: tables[one.table].table, fields: one.fields.clone(), rows: rows_at(history, chapter, run, tables[one.table].table) } for one in asked] }
 
-priv fn read_states(on: record.file.Recording, kept: record.hour.Kept, moment: Moment, wishes: [record.hour.Wish], shelf: Option<view record.file.Shelf>, walk: Option<view std.sync.Mutex<record.hour.Walk>>) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
-    let (planes, told) = record.hour.read_near(on, kept, wishes, [moment.at], shelf, walk)
+priv fn read_states(on: record.file.Recording, kept: record.hour.Kept, moment: Moment, wishes: [record.hour.Wish], shelf: Option<view record.file.Shelf>, walk: Option<view std.sync.Mutex<record.hour.Walk>>, ahead: i32) -> PieceRead needs { record.file.Reading, std.tasks.Tasks } {
+    let (planes, told) = record.hour.read_near(on, kept, wishes, [moment.at], shelf, walk, ahead)
     .States(planes, told)
 }
 

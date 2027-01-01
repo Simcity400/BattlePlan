@@ -88,6 +88,21 @@ pub struct Planes {
     fields: Vec<record.file.Field>
 }
 
+/// The planes of a table for a wish of which somebody else has read a part. What is lacking says of no hour that it knows it.
+fn Planes.partly(move own: Planes, wish: Wish, move before: Planes) -> Planes {
+    let has_old = before.is_of(wish, own.at.run) && before.standing.has_values() && before.read.is_some() == own.read.is_some()
+    let columns: Vec<record.file.Plane> = []
+    for at in 0..wish.fields.len() {
+        let place = own.fields.find_index({ field => field == wish.fields[at] }) ?? own.columns.len()
+        if place < own.columns.len() { columns.push(std.mem.replace(mut own.columns[place], record.file.Plane.with_capacity(.Number, 0))) } else if has_old { columns.push(std.mem.replace(mut before.columns[at], record.file.Plane.with_capacity(.Number, 0))) } else {
+            let unread = record.file.Plane.with_capacity(.Number, 0)
+            unread.since = std.i32.MAX
+            columns.push(unread)
+        }
+    }
+    Planes { columns, held: Held.NEVER, fields: wish.fields.clone(), ..own }
+}
+
 /// What nobody has read yet.
 pub fn Planes.nothing() -> Planes {
     let empty = record.file.Plane.with_capacity(.Number, 0)
@@ -150,6 +165,8 @@ struct Plan {
     same_rows: bool
     /// Which of the sources are the campaign's words, that are read once and not for every hour (`Container.has_words`).
     words: Option<u64> = .None
+    /// Up to which hour the cells bring along what changes behind theirs.
+    looks_to: i32 = std.i32.MIN
 }
 
 /// The words of a campaign: the texts that its other tables name by number.
@@ -164,18 +181,19 @@ fn are_words(table: record.file.TableId, field: record.file.Field) -> bool { tab
 
 /// Brings `planes`, which `read`, this or `Planes.step` gave for the same wishes in the same recording at one hour, to another hour. Only the
 /// columns of which something may be another there are read again; in most hours that are none. Planes of other wishes are read anew.
-pub fn read_again(on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour, mut planes: Vec<Planes>) needs { record.file.Reading, std.tasks.Tasks } {
+pub fn read_again(on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour, mut planes: Vec<Planes>, ahead: i32 = 0) needs { record.file.Reading, std.tasks.Tasks } {
     planes.truncate(wishes.len())
     while planes.len() < wishes.len() { planes.push(Planes.nothing()) }
     let (plans, places): (Vec<Plan>, Vec<u64>) = ([], [])
     let unpacker = on.container.unpacker()
     for i in 0..wishes.len() {
         let is_same = planes[i].is_of(wishes[i], at.run)
-        if is_same && planes[i].held.holds(at.hour) {
+        if is_same && planes[i].held.holds(at.hour) && (ahead == 0 || planes[i].held.until > at.hour.saturating_add(ahead)) {
             planes[i].at = at
             continue
         }
         let planned = plan(on, kept, wishes[i], at, mut unpacker)
+        if ahead > 0 { planned.looks_to = at.hour.saturating_add(ahead) }
         if is_same { planned.leave(planes[i]) }
         plans.push(planned)
         places.push(i)
@@ -204,7 +222,7 @@ fn Planes.is_of(planes: Planes, wish: Wish, run: u32) -> bool {
 /// Leaves out what the planes from before still hold at the planned hour.
 priv fn Plan.leave(mut planned: Plan, before: Planes) {
     if !before.standing.has_values() || planned.marks_reads != before.read.is_some() { return }
-    for source in 0..planned.sources.len() { if before.column_of(source).stays(planned.at.hour) { planned.sources[source] = .Same } }
+    for source in 0..planned.sources.len() { if before.column_of(source).stays(planned.at.hour) && before.column_of(source).answers(std.num.max(planned.looks_to, planned.at.hour)) { planned.sources[source] = .Same } }
 }
 
 /// The plane that a source of the plan became: the rows that are there, the ones that were read, then the columns.
@@ -222,15 +240,15 @@ pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.f
     planes
 }
 /// The same for whoever reads one hour after another: with the sections `lately` of the last one and the epochs that lie open for him, and beside the values the sections of this one.
-pub fn read_near(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour], lately: Option<view record.file.Shelf>, walk: Option<view std.sync.Mutex<Walk>>) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
+pub fn read_near(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour], lately: Option<view record.file.Shelf>, walk: Option<view std.sync.Mutex<Walk>>, ahead: i32 = 0) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
     // Only for one hour at a time. One, or none.
     let stands: Vec<Walk> = if walk is .Some(own) && at.len() == 1 { [own.with { mut held => std.mem.replace(mut held, Walk.nothing()) }] } else { [] }
-    let read = read_from(on, kept, wishes, at, lately, mut stands)
+    let read = read_from(on, kept, wishes, at, lately, mut stands, ahead)
     if walk is .Some(own) && !stands.is_empty() { own.with { mut held => held = std.mem.replace(mut stands[0], Walk.nothing()) } }
     read
 }
 /// `stands`: where whoever reads one hour after another stands in the file, for one hour at a time. One, or none.
-fn read_from(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour], lately: Option<view record.file.Shelf>, mut stands: Vec<Walk>) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
+fn read_from(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour], lately: Option<view record.file.Shelf>, mut stands: Vec<Walk>, ahead: i32 = 0) -> (Vec<Planes>, record.file.Unpacked) needs { record.file.Reading, std.tasks.Tasks } {
     if !stands.is_empty() { stands[0].turn_to(on, at[0]) }
     let plans: Vec<Plan> = Vec.with_capacity(at.len() * wishes.len())
     {
@@ -241,6 +259,7 @@ fn read_from(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.
             for wish in wishes { plans.push(plan_near(on, kept, wish, hour, stands, mut next, mut unpacker)) }
         }
     }
+    if ahead > 0 { for planned in mut plans { planned.looks_to = planned.at.hour.saturating_add(ahead) } }
     plans_near(on, kept, wishes, plans, [], lately, mut stands)
 }
 
@@ -527,7 +546,11 @@ priv fn words_of(container: record.file.Container, planned: Plan, place: record.
 
 priv fn read_need(container: record.file.Container, planned: Plan, source: u64, later: record.file.Sections, mut walker: record.file.Walker) -> record.file.Plane needs { record.file.Reading } fails { record.file.Refused } {
     let .Epoch(place) = planned.sources[source] else { return record.file.Plane.with_capacity(.Number, 0) }
-    let .Some(rows) = planned.listed else { return walker.cells(container, place, later, planned.at.hour, record.file.Chunks.for_rows(planned.rows))? }
+    let .Some(rows) = planned.listed else {
+        let every = record.file.Chunks.for_rows(planned.rows)
+        if planned.looks_to > planned.at.hour { return walker.cells_ahead(container, place, later, planned.at.hour, every, planned.looks_to)? }
+        return walker.cells(container, place, later, planned.at.hour, every)?
+    }
     if rows.is_empty() {
         // Nothing is read; the hours are those of the epoch.
         let plane = record.file.Plane.with_capacity(.Number, 0)
@@ -598,7 +621,7 @@ priv fn first_hour_of(source: Source) -> Option<i32> {
 
 /// A column for which no file is read.
 priv fn held_column(planned: Plan, source: Source, kept: Kept, mut codes: Vec<u16>) -> record.file.Plane fails { record.file.Refused } {
-    if source is .State(place) { return kept.of_state(place, planned.listed)? }
+    if source is .State(place) { return kept.of_state(place, planned.at.hour, planned.listed)? }
     if source is .Kept { at, kind, .. } { return kept.plane(at, kind, planned.at.hour, planned.listed, mut codes)? }
     record.file.Plane.unrecorded(.Number, if planned.listed is .Some(rows) { rows.len() } else { planned.rows })
 }

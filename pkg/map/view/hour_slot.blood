@@ -116,7 +116,7 @@ pub fn HourSlot.new(history: map.hour.History) -> HourSlot {
 
 /// The first hour as `Held.at_first` read it. The next `turn` to that hour asks the file for nothing that is there.
 pub fn HourSlot.begin_with(mut slot: HourSlot, move first: FirstHour, history: map.hour.History) {
-    let FirstHour { columns, wanted } = move first
+    let FirstHour { columns, wanted, .. } = move first
     slot.pair = map.hour.Pair { shown: move columns, spare: map.hour.HourColumns.of(history, wanted) }
     slot.room = wanted
     slot.asked.clear()
@@ -461,7 +461,7 @@ fn go_to(mut pair: map.hour.Pair, source: Source, hour: i32, moment: Result<map.
         map.hour.show(source.on, source.held.history, source.held.near, at, chosen, mut pair.shown)
         return
     }
-    pair.go(source.on, source.held.history, source.held.near, source.line, hour, chosen)?
+    pair.go(source.on, source.held.history, source.held.near, source.line, hour, chosen, source.stands)?
 }
 
 /// The heights at which the game shows something: the still map's. Without its files, as in a comparison of layers, those that the hours are held for, which are the same.

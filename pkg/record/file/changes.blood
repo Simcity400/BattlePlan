@@ -17,7 +17,10 @@ struct Replay {
 }
 
 fn Plane.replay<W: Watcher>(mut plane: Plane, raw: [u8], coding: Coding, replay: Replay, mut watcher: W) fails { Refused } {
-    if coding.is_early() { return plane.replay_early(raw, coding.rewrite(), replay, mut watcher)? }
+    if coding.is_early() {
+        plane.replay_early(raw, coding.rewrite(), replay, mut watcher)?
+        return plane.tell_missed(mut watcher)
+    }
     let c = Cursor.over(raw)
     match c.u8()? {
         0 => plane.replay_by_hour(c, replay, mut watcher)?
@@ -36,6 +39,10 @@ fn Plane.replay<W: Watcher>(mut plane: Plane, raw: [u8], coding: Coding, replay:
         _ => fail damaged(CHANGE_RUN, "names an unknown change run mode")
     }
 }
+
+/// Behind a run that tells nobody what comes.
+@inline
+fn Plane.tell_missed<W: Watcher>(plane: Plane, mut watcher: W) { if plane.until <= watcher.looks_to() { watcher.misses() } }
 
 /// A key's changes within a chunk.
 @derive(Copy)
@@ -159,7 +166,7 @@ priv fn Plane.replay_numbers<W: Watcher>(mut plane: Plane, mut c: Cursor, law: N
 /// Replays the numbers of a chunk, which follow all its hours, key by key.
 fn Plane.replay_key_numbers<W: Watcher>(mut plane: Plane, rest: Cursor, runs: [KeyRun], hours: [i32], marks: Marks, law: NumberLaw, mut watcher: W) fails { Refused } {
     let values = rest
-    if !watcher.hears() && !marks.marked && law.steps != .SinceLast && plane.add_up(values, runs, hours.len(), law) { return }
+    if !watcher.hears() && !marks.marked && law.steps != .SinceLast && plane.add_up(values, runs, hours, law, mut watcher) { return }
     let states = if marks.marked { marks.states(hours.len()) } else { [] }
     let (from, room): (u64, Vec<i64>) = (0, [])
     // Rows that nobody wants mostly lie side by side, so what is written of them is passed over in one go: from this change on.
@@ -207,13 +214,15 @@ priv fn are_values(states: [State]) -> bool {
 /// Moves each key by the sum of its due steps, for whoever asks for nothing in between. False, and nothing done, when a number cannot be
 /// read or a step is so large that its scale could carry it out of range: then they are taken one by one, which says what is wrong.
 @overflow(wrap)
-priv fn Plane.add_up(mut plane: Plane, rest: Cursor, runs: [KeyRun], changes: u64, law: NumberLaw) -> bool {
+priv fn Plane.add_up<W: Watcher>(mut plane: Plane, rest: Cursor, runs: [KeyRun], hours: [i32], law: NumberLaw, mut watcher: W) -> bool {
     let c = rest
-    let varints = c.varints(changes)
+    let varints = c.varints(hours.len())
     if varints.refused is .Some(_) || c.remaining() > 0 { return false }
     let written: view Vec<u64> = varints.read
     let widest = (std.i64.MAX.to_u64() / law.scale / 2).to_i64()
     let moves: Vec<i64> = Vec.with_capacity(runs.len())
+    // By how much each row that changes soon has moved by then, beside where it stands at the asked hour.
+    let (to, coming): (i32, Vec<Coming>) = (watcher.looks_to(), [])
     let from: u64 = 0
     for run in runs {
         let (step, moved, high, low): (i64, i64, i64, i64) = (0, 0, 0, 0)
@@ -224,11 +233,22 @@ priv fn Plane.add_up(mut plane: Plane, rest: Cursor, runs: [KeyRun], changes: u6
             high = std.num.max(high, step)
             low = std.num.min(low, step)
         }
+        let (at, beyond) = (from + run.due, 0i64)
+        while at < from + run.changes && hours[at] <= to {
+            let number = written[at]
+            step = if law.steps == .Twice { step + unzig(number) } else { unzig(number) }
+            beyond += step
+            high = std.num.max(high, step)
+            low = std.num.min(low, step)
+            coming.push(Coming { hour: hours[at], row: run.row.to_u32(), state: .Value, number: beyond * law.scale.to_i64() })
+            at += 1
+        }
         if law.scale != 1 && (high > widest || low < -widest) { return false }
         moves.push(moved * law.scale.to_i64())
         from += run.changes
     }
     for i in 0..runs.len() { if runs[i].due > 0 { plane.step_number(runs[i].row, moves[i]) } }
+    for change in coming { watcher.comes(Coming { number: plane.number_before(change.row.to_u64()) + change.number, ..change }) }
     true
 }
 
@@ -253,7 +273,15 @@ priv fn Plane.replay_plain_key<W: Watcher>(mut plane: Plane, mut values: Cursor,
         }
         plane.step_number(run.row, now.wrapping_sub(before))
     }
-    values.skip_varints(run.changes - run.due)?
+    let at = run.due
+    while at < run.changes && hours[at] <= watcher.looks_to() {
+        let number = values.zigzag()?
+        step = if law.steps == .Twice { step.wrapping_add(number) } else { number }
+        now = now.wrapping_add(law.unscale(step)?)
+        watcher.comes(Coming { hour: hours[at], row: run.row.to_u32(), state: .Value, number: now })
+        at += 1
+    }
+    values.skip_varints(run.changes - at)?
 }
 
 @inline
@@ -270,20 +298,32 @@ priv fn Plane.replay_marked_key<W: Watcher>(mut plane: Plane, mut values: Cursor
     if (states.is_empty() || are_values(states)) && law.steps == .SinceLast && law.scale == 1 {
         // Only the first step is written.
         let first = values.zigzag()?
+        let (at, base) = (run.due, plane.number_before(run.row).wrapping_add(first))
+        while at < run.changes && hours[at] <= watcher.looks_to() {
+            watcher.comes(Coming { hour: hours[at], row: run.row.to_u32(), state: .Value, number: base.wrapping_add(hours[at].to_i64() - hours[0].to_i64()) })
+            at += 1
+        }
         if run.due == 0 { return }
         plane.step_number(run.row, first)
         if watcher.hears() { watcher.counts_up(run.row, hours[..run.due], plane.held_number(run.row)) }
         plane.step_number(run.row, hours[run.due - 1].to_i64() - hours[0].to_i64())
         return
     }
+    // What the cell is behind the asked hour, as far as somebody looks there. None: as the plane has it.
+    let beyond: Option<i64> = .None
     for at in 0..run.changes {
         let state: State = if states.is_empty() { .Value } else { states[at] }
         let due = at < run.due
+        let is_soon = !due && hours[at] <= watcher.looks_to()
         if state != .Value {
             let reason = if state == .Missing { values.zigzag()? } else { 0 }
             if due {
                 plane.clear(run.row, state, reason)
                 watcher.emptied(run.row, hours[at], state, reason)
+            }
+            if is_soon {
+                watcher.comes(Coming { hour: hours[at], row: run.row.to_u32(), state, number: reason })
+                beyond = .Some(0)
             }
             step = 0
             last = .None
@@ -299,6 +339,11 @@ priv fn Plane.replay_marked_key<W: Watcher>(mut plane: Plane, mut values: Cursor
         if due {
             plane.step_number(run.row, law.unscale(step)?)
             watcher.number(run.row, hours[at], plane.held_number(run.row))
+        }
+        if is_soon {
+            let number = (beyond ?? plane.number_before(run.row)).wrapping_add(law.unscale(step)?)
+            watcher.comes(Coming { hour: hours[at], row: run.row.to_u32(), state, number })
+            beyond = .Some(number)
         }
     }
 }
@@ -319,10 +364,29 @@ struct HourRun {
     rows: Vec<u64>
     marks: Marks
     numbers: Vec<i64>
+    /// The changes of later hours are only told to whoever looks there.
+    upto: i32 = std.i32.MAX
+}
+
+/// Of the hours that were read only those up to this one count for the cells.
+priv fn HourRun.end_at(mut run: HourRun, upto: i32) {
+    run.upto = upto
+    if run.since <= upto { return }
+    run.since = std.i32.MIN
+    for group in run.groups {
+        if group.held == 0 { continue }
+        if group.hour > upto {
+            run.until = group.hour
+            return
+        }
+        run.since = group.hour
+    }
 }
 
 priv fn Plane.replay_by_hour<W: Watcher>(mut plane: Plane, rest: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
-    let (run, c) = read_hour_run(rest, replay)?
+    // For whoever looks ahead the hours behind the asked one are read as well, and only told.
+    let (run, c) = read_hour_run(rest, Replay { upto: std.num.max(replay.upto, watcher.looks_to()), ..replay })?
+    run.end_at(replay.upto)
     plane.stay(run.since, run.until)
     if plane.kind == .Number {
         plane.replay_hour_numbers(run, .Nothing, mut watcher)
@@ -442,6 +506,8 @@ priv fn add_up_far_steps(rows: [u64], marks: Marks, mut numbers: Vec<i64>) {
 fn Plane.replay_hour_numbers<W: Watcher>(mut plane: Plane, run: HourRun, rewrite: Rewrite, mut watcher: W) {
     let next: u64 = 0
     let at: u64 = 0
+    // By row what its cell is behind the asked hour, where it has changed there.
+    let beyond: Map<u64, i64> = Map.new()
     for group in run.groups {
         for _ in 0..group.held {
             let row = run.rows[at]
@@ -454,6 +520,12 @@ fn Plane.replay_hour_numbers<W: Watcher>(mut plane: Plane, run: HourRun, rewrite
             }
             if !run.wanted.wants(row / CHUNK) { continue }
             row -= run.wanted.first_row()
+            if group.hour > run.upto {
+                let now = if state == .Value { (beyond.get_cloned(row) ?? plane.number_before(row)).wrapping_add(number) } else { 0 }
+                let _ = beyond.insert(row, now)
+                watcher.comes(Coming { hour: group.hour, row: row.to_u32(), state, number: if state == .Value { now } else { number } })
+                continue
+            }
             if state == .Value {
                 plane.step_number(row, number)
                 if rewrite.is_none(plane.held_number(row)) { watcher.emptied(row, group.hour, .Missing, NO_REASON) } else { watcher.number(row, group.hour, plane.held_number(row)) }

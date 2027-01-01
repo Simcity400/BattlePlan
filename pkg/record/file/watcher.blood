@@ -29,6 +29,44 @@ pub trait Watcher {
     fn takes_entries(watcher: Self) -> bool { let _ = watcher; false }
     fn entry(mut watcher: Self, number: u64, value: [u8]) { let _ = (number, value.len()) }
     fn names(mut watcher: Self, row: u64, hour: i32, number: u64) { let _ = (row, hour, number) }
+    /// Up to which hour it also wants to hear of what changes behind the asked one (`comes`). To say how long a cell stays the decoder has those changes at hand anyway.
+    fn looks_to(watcher: Self) -> i32 { let _ = watcher; std.i32.MIN }
+    /// A change behind the asked hour, each row's in the order of their hours. In a column of texts the number of a value is the one that `keeps` gave.
+    fn comes(mut watcher: Self, change: Coming) { let _ = change.row }
+    /// Keeps a text that changes may name.
+    fn keeps(mut watcher: Self, text: [u8]) -> i64 {
+        let _ = text.len()
+        0
+    }
+    /// Something changes up to that hour of which it isn't told.
+    fn misses(mut watcher: Self) { let _ = watcher }
+}
+
+/// What a cell becomes in an hour that is still to come.
+@derive(Copy, Eq)
+pub struct Coming { pub hour: i32, pub row: u32, pub state: State, pub number: i64 }
+
+/// Hears of nothing but what comes behind the asked hour, up to `to`.
+struct LooksAhead { to: i32, changes: Vec<Coming> = [], texts: Vec<u8> = [], is_sure: bool = true }
+impl Watcher for LooksAhead {
+    fn hears(watcher: LooksAhead) -> bool { let _ = watcher.to; false }
+    fn opened(mut watcher: LooksAhead, plane: Plane, hour: i32) { let _ = (watcher.to, plane.len(), hour) }
+    fn number(mut watcher: LooksAhead, row: u64, hour: i32, number: i64) { let _ = (watcher.to, row, hour, number) }
+    fn bytes(mut watcher: LooksAhead, row: u64, hour: i32, value: [u8]) { let _ = (watcher.to, row, hour, value.len()) }
+    fn emptied(mut watcher: LooksAhead, row: u64, hour: i32, state: State, reason: i64) { let _ = (watcher.to, row, hour, state, reason) }
+    fn looks_to(watcher: LooksAhead) -> i32 { watcher.to }
+    fn comes(mut watcher: LooksAhead, change: Coming) { watcher.changes.push(change) }
+    fn keeps(mut watcher: LooksAhead, text: [u8]) -> i64 {
+        let from = watcher.texts.len()
+        // Far more than a column has in a month. Whoever misses something reads the epoch.
+        if from + text.len() > std.u32.MAX.to_u64() {
+            watcher.is_sure = false
+            return 0
+        }
+        watcher.texts.push_bytes(text)
+        Span { from: from.to_u32(), length: text.len().to_u32() }.number()
+    }
+    fn misses(mut watcher: LooksAhead) { watcher.is_sure = false }
 }
 
 /// Hears nothing, for a read of one hour.

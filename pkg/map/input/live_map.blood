@@ -201,7 +201,11 @@ pub fn LiveMap.open(card: wgpu.Card, given: map.view.MapGiven, source: map.view.
     let view_ = map.view.View.open(card, given, source.held.history, eye.map[0], shape, begins.format, move passes)?
     // The app does, between two of its rounds (`LiveMap.options`).
     view_.asks_held = true
-    for hour in move first { view_.slot.begin_with(move hour, source.held.history) }
+    for hour in move first {
+        let own = move hour
+        if given.state is .Some(shelf) { own.lay_in(source.on, shelf) }
+        view_.slot.begin_with(move own, source.held.history)
+    }
     match (try map.view.steering.CameraLaw.of(basis)) { .Ok(law) => eye.law.push(law), .Err(_) => {} }
     let live = LiveMap {
         view_: Vec.new_linear<map.view.View>(), over: Vec.new_linear<Overlay>(), format: begins.format, number: std.perf.now_ns(), eye, choices, selected: map.input.clicks.Selected.nothing(), focus: map.windows.land_combat.host.Focus.new(), capture: begins.capture, counts
