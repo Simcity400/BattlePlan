@@ -58,6 +58,12 @@ fn last_step(text: str) -> Option<str> {
     let last = steps.len() - 1
     .Some("${steps[last].1} at ${tenths(steps[last].0)} s")
 }
+priv const AWAITS_HOUR: str = "last_hour_awaited"
+/// Whether the collector waits for the game to be through with its last hour. At a midnight on a full computer that can take seconds.
+fn awaits_last_hour(text: str) -> bool {
+    let steps = steps_of(text)
+    !steps.is_empty() && steps[steps.len() - 1].1.starts_with(AWAITS_HOUR)
+}
 /// What the time went into from the last step called `from` to the next one called `to`, and what the collector says of the files that it brought to the disk (flush.c).
 fn steps_between(text: str, from_: str, to: str) -> Option<str> {
     let steps = steps_of(text)

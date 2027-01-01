@@ -30,8 +30,26 @@ CONTROLS = {
         ("native/dll.c", "        core_side_looks();\n", "")]),
     "counts-only-hours": ("gives-way-paused", "half a second later the writer stands beside the game's threads", "what stands in no count of hours is left below the game for good", [
         ("native/side.c", " > SOON_MS) core_side_rises", " > SOON_MS && (core_telling() || core_hours_queued())) core_side_rises")]),
-    "forgets-running-hours": ("inside-update", "that hour is counted, and lost", "an hour still under way at the end isn't counted", [
+    "forgets-running-hours": ("stopped-inside", "that hour is counted, and lost", "an hour still under way at the end isn't counted", [
         ("native/ledger.c", "    hours.ended += hours.running;\n", "")]),
+    "gives-the-last-hour-a-second": ("inside-update inside-midnight", "the end waits", "the end gives the game one second for the last hour", [
+        ("native/gate.c", "        if (!can_be_asked()) {\n", "        if (at - since >= 1000) break;\n        if (!can_be_asked()) {\n")]),
+    "asks-nobody-for-the-last": ("last-bare last-refused", "the last hour is recorded like the others", "the end waits for an hour that nobody has been asked to read", [
+        ("native/gate.c", "            ask_once_more();\n", "            if (at - since >= 5000) break;\n")]),
+    "counts-on-behind-the-end": ("inside-midnight", "the last hour is recorded like the others", "hours that begin behind the end are counted too", [
+        ("native/ledger.c", "    u32 counted = hours.open && !is_closing;\n", "    u32 counted = hours.open;\n")]),
+    "reads-the-next-for-the-last": ("last-overtaken", "nobody tried to read it in a later world", "an hour behind the end leaves the last one waiting, and it is read out of a later world", [
+        ("native/ledger.c", "    u32 counted = hours.open && !is_closing;\n", "    u32 counted = hours.open && !is_closing;\n    if (is_closing) { ReleaseSRWLockExclusive(&lock); return 0; }\n")]),
+    "forgets-what-is-owed": ("last-owed", "recorded at the second try", "the end doesn't wait for an hour that is to be read once more", [
+        ("native/ledger.c", "atomic_load(&core_hour_waits) || is_owed_now,\n", "atomic_load(&core_hour_waits),\n")]),
+    "a-hanging-game-says-so-too": ("hangs-inside", "gives no sign of life", "a game that hangs counts as one that works, so nobody ends the wait for it", [
+        ("native/gate.c", "        if (ran != had_run) has_moved = 1;\n", "        has_moved = 1;\n")]),
+    "waits-for-the-dead": ("killed-inside hangs-writing", "", "the end waits for ever for a thread that stands or died while it wrote", [
+        ("native/gate.c", "at - moved_at >= STANDS && at - ready_at >= STANDS", "0")]),
+    "waits-for-a-hanging-game": ("hangs-inside hangs-behind", "", "the end waits until the recorder gives everything up when the game hangs in its hour", [
+        ("native/gate.c", "hour.is_in_game && at - moved_at >= HANGS", "0")]),
+    "tries-for-ever": ("hangs-in-ours", "", "a reading that nobody can make is asked for again and again", [
+        ("native/gate.c", "is_ready && in_vain >= TRIES", "0")]),
     "leaves-ended-threads": ("exit-inside", "no value is torn", "a thread that ends in the middle of a writer goes unnoticed", [
         ("native/threads.c", "    if (atomic_load(&t->inside)) core_stop(ESCAPED, \"a hooked call\", \"its thread ended in the middle of it\");\n", "")]),
     "first-piece-only": ("straggler", "its half-done change was never read", "only the piece a function begins with is searched for a writer under way", [
@@ -241,12 +259,8 @@ CONTROLS = {
     "looks-again-and-again": ("still-batches", "gets out of its batch all the same", "a thread that may be in a batch is looked at every millisecond, whether it had a turn or not", [
         ("unseen.blood", "if Core.has_run_since(thread, had_run) != 0 {", "if Core.has_run_since(thread, had_run) < 2 {"),
         ("unseen.blood", "priv const LONGEST_WAIT_MS: i64 = 64", "priv const LONGEST_WAIT_MS: i64 = 1")]),
-    "takes-one-gate-for-another": ("tell-stop", "stays shut when the hour is told", "every closing of the gate looks like the one before", [
-        ("native/gate.c", "atomic_fetch_add(&closings, CLOSINGS_APART)", "atomic_fetch_add(&closings, 0)")]),
     "keeps-the-gate-shut": ("still-late-out", "goes on with the rest of the game", "a stop that is let go keeps the gate shut until its own thread is back", [
         ("native/stand.c", "    hooks_goes_on();\n", "")]),
-    "opens-another-gate": ("still-late-out", "keeps its gate shut", "the end of a stop opens the gate, whoever has shut it", [
-        ("native/gate.c", "{ open_gate(atomic_exchange(&for_a_stop, 0)); }", "{ atomic_store(&for_a_stop, 0); open_gate(atomic_load(&core_gate)); }")]),
     "counts-from-the-first-try": ("still-late-then-busy still-late-then-busy-out still-late-then-inside", "after the threads didn't stop in time for six seconds", "the five seconds for somebody in the way begin with the first try, though nobody could see him yet", [
         ("hookup.blood", "    if p.seen is .None { p.seen = .Some(now) }\n", "    if p.seen is .None { p.seen = .Some(p.since) }\n")]),
     "counts-out-early": ("still-inside", "the DLL stays as long as a call is in its last steps", "a call counts as out before our part behind it", [
@@ -349,7 +363,9 @@ CONTROLS = {
         ("native/gate.c", "core_mark_everything();\n    open_gate(closing);\n", "core_mark_everything();\n    open_gate(atomic_load(&core_gate));\n")]),
     "leaves-before-it-is-told": ("tell-held", "the hour that was told then is recorded", "the way out doesn't wait for an hour that is still told", [
         ("native/gate.c", "atomic_load(&core_gate) || core_telling(); }", "atomic_load(&core_gate); }"),
-        ("native/gate.c", "atomic_load(&core_gate) || core_telling(); Sleep(1)) {", "atomic_load(&core_gate); Sleep(1)) {")]),
+        ("native/gate.c", "atomic_load(&core_gate) || core_telling(); Sleep(1)) {", "atomic_load(&core_gate); Sleep(1)) {"),
+        ("native/gate.c", "int is_busy = atomic_load(&core_gate) || atomic_load(&telling);", "int is_busy = atomic_load(&core_gate) != 0;"),
+        ("native/ledger.c", "hours.running || hours.reading || atomic_load", "hours.running || atomic_load")]),
     "takes-one-wait-for-another": ("still-call-then-inside", "has his own five seconds", "a call that was under way has used up the time of whoever is found behind it", [
         ("quiet.blood", "else { is_out_of(mut for_calls, false) }", "else { is_out_of(mut for_somebody, false) }")]),
     "knows-of-no-reading": ("images", "knows of it, and can wait", "a hook that doesn't wait at the gate hears nothing of a capture", [

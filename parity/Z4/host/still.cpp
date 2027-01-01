@@ -679,18 +679,14 @@ static void late_out() {
     wait_until([&] { return times_mute == 3; });
     check(longest_pause < 2000, "somebody waits for the end, so the next try comes soon after a stop that took too long: after %llu ms", longest_pause.load());
     Sleep(100);
-    r.rehearse(AT_READ, WAIT, 1);
     quiet_hour();
-    bool reads = wait_until([&] { return r.reached(AT_READ) != 0; }, MUTE_MS / 2);
     mute = 0;
-    Sleep(MUTE_MS + 200);
-    check(reads && r.look().gate, "an hour that is read by the time such a stop ends keeps its gate shut");
-    r.rehearse(AT_READ, NOTHING, 0);
     check(r.wait_done() && r.wait_gone(), "called off, done and gone");
     Stops out = stops_of(r.file(L"progress"), "hooks_taken_out");
     check(out.let_go >= (tells_who_sleeps() ? 3u : 2u), "%llu of %llu stops were let go", out.let_go, out.stops);
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
+    check(s.hours == 3 && s.frames.size() == 3, "an hour that begins while the hooks go is owed to nobody: %llu hours, %zu frames", s.hours, s.frames.size());
     check_session(s, judge(s), 0);
     check_game();
 }

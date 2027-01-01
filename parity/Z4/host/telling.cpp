@@ -213,8 +213,7 @@ static void without_a_reader() {
             check(writer.gets_through(), "no other thread waits for it");
         }
         SetEvent(r.detach);
-        bool out = wait_until([] { return original.same(HOURLY); });
-        check(out && WaitForSingleObject(r.done, 1500) == WAIT_TIMEOUT, "called off meanwhile, the recording waits for it");
+        check(WaitForSingleObject(r.done, 1500) == WAIT_TIMEOUT && !original.same(HOURLY), "called off meanwhile, the recording waits for it, and the hourly hook stays as long");
         r.rehearse(AT_TELL, NOTHING, 0);
         check(game.gets_through() && !raised, "it goes on with its own priority");
     }
@@ -264,40 +263,20 @@ static void world_without_a_reader() {
     check_game();
 }
 
-static decltype(&SuspendThread) plain_suspend;
-static const Recorder *telling;
-enum GateWas { NOT_SEEN, OPEN, SHUT, TOO_LATE };
-static std::atomic<int> gate_was;
-static DWORD WINAPI suspend_behind_the_telling(HANDLE thread) {
-    if (gate_was == NOT_SEEN) {
-        gate_was = TOO_LATE;
-        telling->rehearse(AT_TELL, NOTHING, 0);
-        for (ULONGLONG from = microseconds(); telling->look().telling && microseconds() - from < 20000;) SwitchToThread();
-        Look l = telling->look();
-        if (!l.telling) gate_was = l.gate ? SHUT : OPEN;
-    }
-    return plain_suspend(thread);
-}
 static void stop_meanwhile() {
-    for (int turn = 0; turn < 10; turn++) {
-        Recorder r(dll, folder + L"\\" + std::to_wstring(turn));
-        truth.hours.clear();
-        telling = &r;
-        gate_was = NOT_SEEN;
-        check(begins(r), "ready");
-        r.rehearse(AT_TELL, WAIT, 1);
-        quiet_hour();
-        check(is_told(r), "an hour is read and is told now");
-        replace_import(r.module, "SuspendThread", suspend_behind_the_telling, plain_suspend);
-        check(r.leave(), "called off meanwhile, done and gone");
-        check_left(r, nullptr);
-        Session s = read_recording(r.replay).sessions.at(0);
-        check(s.lost == 0, "the hour is recorded");
-        check_session(s, judge(s), 0);
-        if (gate_was != TOO_LATE) break;
-        printf("NOTE the test itself was too slow, once more\n");
-    }
-    check(gate_was == SHUT, "a gate that was shut for a stop meanwhile stays shut when the hour is told (%d)", gate_was.load());
+    Recorder r(dll, folder);
+    check(begins(r), "ready");
+    r.rehearse(AT_TELL, WAIT, 1);
+    quiet_hour();
+    check(is_told(r), "an hour is read and is told now");
+    SetEvent(r.detach);
+    check(WaitForSingleObject(r.done, 1000) == WAIT_TIMEOUT && !original.same(HOURLY) && !has(r.file(L"progress"), " final_hour_read"), "called off meanwhile, no hook goes before it is told");
+    r.rehearse(AT_TELL, NOTHING, 0);
+    check(r.wait_done() && r.wait_gone(), "done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check(s.lost == 0, "the hour is recorded");
+    check_session(s, judge(s), 0);
     check_game();
 }
 

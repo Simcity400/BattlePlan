@@ -193,8 +193,9 @@ static u32 take_hour(void) {
     atomic_store(&core_hour_due, 0);
     return atomic_exchange(&core_hour_waits, 0);
 }
+static u32 is_closing, has_gone_on;
 static int is_owed(void) {
-    return !atomic_load(&core_hour_waits) && !hours.reading && !hours.running && world != captured_world && hours.world == played && hours.ended != hours.settled && hours.number != NO_HOUR;
+    return !has_gone_on && !atomic_load(&core_hour_waits) && !hours.reading && !hours.running && world != captured_world && hours.world == played && hours.ended != hours.settled && hours.number != NO_HOUR;
 }
 static int is_new(void) { return world != captured_world && played != captured_played; }
 static u32 wants_reading(void) { return hours.open && (is_new() || is_owed()); }
@@ -342,11 +343,30 @@ u32 core_hours_unread(void) {
     return unread;
 }
 
+void core_hours_close(void) {
+    AcquireSRWLockExclusive(&lock);
+    is_closing = !atomic_load(&core_stopped);
+    ReleaseSRWLockExclusive(&lock);
+}
+LastHour core_last_hour(void) {
+    AcquireSRWLockExclusive(&lock);
+    int is_owed_now = hours.open && is_owed();
+    LastHour last_one = {
+        .comes = hours.running || hours.reading || atomic_load(&core_hour_waits) || is_owed_now,
+        .is_in_game = hours.running || (atomic_load(&core_hour_waits) && !atomic_load(&core_hour_due)),
+        .can_be_read = is_owed_now || (atomic_load(&core_hour_waits) && atomic_load(&core_hour_due)),
+        .is_read = !hours.running && hours.ended == hours.settled,
+        .tries = captures.over,
+    };
+    ReleaseSRWLockExclusive(&lock);
+    return last_one;
+}
 u32 core_hour_begins(void) {
     AcquireSRWLockExclusive(&lock);
-    u32 counted = hours.open;
-    if (counted) give_world_up();
+    u32 counted = hours.open && !is_closing;
+    if (hours.open) give_world_up();
     hours.running += counted;
+    has_gone_on |= is_closing;
     take_hour();
     ReleaseSRWLockExclusive(&lock);
     if (!counted) return 0;

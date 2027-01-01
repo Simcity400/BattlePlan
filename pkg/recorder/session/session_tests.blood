@@ -146,6 +146,7 @@ test "steps say where the time went" {
     assert last_step(text) == .Some("done at 9.0 s") && last_step("nothing here") == .None
     assert steps_between(text, "attach_started", "ready") == .Some("took 4.0 s; slowest steps: ready 2.4 s, sites located 1.5 s, hooks placed 0.1 s")
     assert steps_between(text, "ready", "attach_started") == .None
+    assert !awaits_last_hour(text) && awaits_last_hour("100 detach_requested\n360 last_hour_awaited 255\n") && !awaits_last_hour("360 last_hour_awaited 255\n900 final_hour_read 1\n")
     let ended = "10 detach_requested\n20 flushes count=3 longest_ms=41 under_way_ms=7 waited_ms=5 put_off=0 left=0\n50 done\n"
     assert steps_between(ended, "detach_requested", "done") == .Some("took 0.0 s; slowest steps: done 0.0 s, flushes count=3 longest_ms=41 under_way_ms=7 waited_ms=5 put_off=0 left=0 0.0 s; flushes count=3 longest_ms=41 under_way_ms=7 waited_ms=5 put_off=0 left=0")
 }

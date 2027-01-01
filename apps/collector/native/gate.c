@@ -254,6 +254,7 @@ static void until_somebody_stirs(u64 us) {
 enum { STARVED = 16 };
 static int may_read(void) { return atomic_load(&admitted) && !atomic_load(&core_stopped) && !atomic_load(&core_lapsed); }
 enum { STILL_IN, ALL_OUT, PAST_THEM };
+static _Atomic(u32) passes_by;
 static u32 look_for_writers(u32 placement, const Thread *held) {
     enum { US = 1000000, LOOKS_US = 500 };
     LARGE_INTEGER second;
@@ -263,7 +264,7 @@ static u32 look_for_writers(u32 placement, const Thread *held) {
     for (;;) {
         core_pause_others(held, 0);
         if (!others_inside(held)) return ALL_OUT;
-        if (placement == BESIDE && atomic_load(&kept_waiting)) return STILL_IN;
+        if (placement == BESIDE && (atomic_load(&kept_waiting) || atomic_load(&passes_by))) return STILL_IN;
         help_them_out(held);
         u64 at = now();
         if (!hinders_since && (core_waiting() || !may_read())) hinders_since = at;
@@ -292,7 +293,7 @@ static int can_pass(const Thread *held) {
 }
 static u32 writers_are_out(u32 placement) {
     const Thread *held = placement == HELD ? atomic_load(&stands_still) : NULL;
-    int halfway = held && (atomic_load(&held->inside) & HALFWAY || held->halfway), last = placement == HELD && atomic_load(&is_last);
+    int halfway = held && (atomic_load(&held->inside) & HALFWAY || held->halfway), last = atomic_load(placement == HELD ? &is_last : &passes_by);
     if (halfway && !last) return STILL_IN;
     atomic_store(&looks_at_writers, 1);
     FlushProcessWriteBuffers();
@@ -593,6 +594,60 @@ u32 core_batches_seen(void) { return atomic_load(&batches_seen); }
 u32 core_admitted(void) { return atomic_load(&admitted); }
 u32 core_telling(void) { return atomic_load(&telling); }
 u32 core_unread(void) { return core_hours_unread() || atomic_load(&core_gate) || core_telling(); }
+static int can_be_asked(void) { return reader && atomic_load(&batches_seen); }
+static void ask_once_more(void) {
+    if (!is_answered(atomic_load(&asked))) return;
+    ask();
+    atomic_store(&wants_beside, 1);
+    rise();
+    wake_reader();
+}
+static void gives_up(const char *why) { core_step("last_hour_given_up: ", why, -1); }
+void core_read_to_the_end(void) {
+    enum { SOON = 250, TELL_AGAIN = 10000, ASKS_EVERY = 20, UNADMITTED = 1000, NOBODY_READS = 10000, STANDS = 2000, HANGS = 30000, ENDLESS = 600000, TRIES = 3 };
+    u64 since = GetTickCount64(), looks_at = since + SOON, tells_at = looks_at, asks_at = since, until = 0, ran = 0, moved_at = since, ready_at = since, tries = core_last_hour().tries, refusals = 0;
+    u32 has_moved = 1;
+    for (; !atomic_load(&core_stopped) && !core_is_called_off() && !core_is_gone(); Sleep(1)) {
+        LastHour hour = core_last_hour();
+        u64 at = GetTickCount64();
+        int is_busy = atomic_load(&core_gate) || atomic_load(&telling);
+        if (!hour.comes && !is_busy) break;
+        if (at - since >= ENDLESS) { gives_up("the game has not come out of it"); break; }
+        if (!core_admitted()) {
+            if (!until || atomic_load(&telling)) until = at + UNADMITTED;
+            if (at >= until) break;
+            continue;
+        }
+        int is_ready = hour.can_be_read && !is_busy;
+        u64 in_vain = hour.tries - tries + (atomic_load(&passes_by) ? atomic_load(&refused) - refusals : 0);
+        if (is_ready && in_vain >= TRIES) { gives_up("it could not be read"); break; }
+        if (!can_be_asked()) {
+            if (!until || !is_ready) until = at + NOBODY_READS;
+            if (at >= until) { gives_up("nobody can read it while the game stands still"); break; }
+        } else if (is_ready && at >= asks_at) {
+            ask_once_more();
+            asks_at = at + ASKS_EVERY;
+        }
+        if (at < looks_at) continue;
+        u64 had_run = ran;
+        looks_at = at + SOON;
+        ran = core_inside_ran();
+        if (ran != had_run) has_moved = 1;
+        if (ran != had_run) moved_at = at;
+        if (!hour.can_be_read) ready_at = at;
+        if (hour.is_in_game && at - moved_at >= HANGS) { gives_up("the game stands still in the middle of it"); break; }
+        if (!atomic_load(&passes_by) && at - moved_at >= STANDS && at - ready_at >= STANDS) {
+            refusals = atomic_load(&refused);
+            atomic_store(&passes_by, 1);
+        }
+        if (at < tells_at) continue;
+        tells_at = at + TELL_AGAIN;
+        if (has_moved) core_step("last_hour_awaited", NULL, (i64)(at - since));
+        has_moved = 0;
+    }
+    atomic_store(&passes_by, 0);
+    core_step("final_hour_read", NULL, core_last_hour().is_read);
+}
 enum { GONE_PATIENCE = 2000 };
 DWORD core_patience(void) { return atomic_load(&core_gone) ? GONE_PATIENCE : INFINITE; }
 int core_reader_stop(void) {

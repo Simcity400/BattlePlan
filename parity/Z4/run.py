@@ -63,7 +63,7 @@ import written
 
 WORK = Path(os.environ.get("Z4_WORK") or TREE / "build" / "Z4")
 PACKAGES = ("codec", "collector", "engine", "exe", "game", "record", "sys", "x86")
-SCENARIOS = """play crowded held unproved unreadable within overrun hour-pending double-hour inside-update cut frame-memory poor poor-thread
+SCENARIOS = """play crowded held unproved unreadable within overrun hour-pending double-hour inside-update inside-midnight stopped-inside hangs-inside hangs-behind hangs-in-ours hangs-writing last-overtaken last-owed last-bare last-refused last-unproved cut frame-memory poor poor-thread
     poor-for-good part-written unnamed straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after
     trap-escaped trap-read trap-kept trap-again trap-again-held trap-held trap-part trap-errand trap-errand-again trap-job trap-tell trap-tell-held trap-locked-read trap-locked-hook trap-storm refused question-trap trap-write trap-written trap-runtime trap-steps
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing slow-writer lingering ending exit-inside refuse

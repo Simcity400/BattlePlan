@@ -1,13 +1,7 @@
 #include "linux.h"
 #include "../../collector/native/ledger.h"
 
-#define core_hour_begins core_hour_is_counted
 #include "../../collector/native/ledger.c"
-#undef core_hour_begins
-
-static _Atomic(u32) is_closing;
-u32 core_hour_begins(void) { return atomic_load(&is_closing) ? 0 : core_hour_is_counted(); }
-void core_hours_close(void) { atomic_store(&is_closing, 1); }
 
 void core_ledger_holds(void) { AcquireSRWLockExclusive(&told_lock); AcquireSRWLockExclusive(&lock); AcquireSRWLockExclusive(&words_lock); }
 void core_ledger_lets_go(void) { ReleaseSRWLockExclusive(&words_lock); ReleaseSRWLockExclusive(&lock); ReleaseSRWLockExclusive(&told_lock); }
@@ -55,5 +49,5 @@ void core_ledger_anew(void) {
     atomic_store(&is_breaking, 0);
     ReleaseSRWLockExclusive(&words_lock);
     atomic_store(&core_stopped, RUNNING);
-    atomic_store(&is_closing, 0);
+    is_closing = has_gone_on = 0;
 }

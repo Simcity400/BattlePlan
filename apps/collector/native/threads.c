@@ -77,6 +77,18 @@ int core_gets_on(Thread *t, f64 most_ns) {
     f64 tick = core_tick_ns();
     return !t->helped || !QueryThreadCycleTime(t->helped, &has_run) || (f64)(has_run - t->had_run) * (tick == 0 ? 1 : tick) < most_ns;
 }
+u64 core_inside_ran(void) {
+    u64 all = 0;
+    for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
+        if (!atomic_load(&t->inside) && !atomic_load(&t->in_batch)) continue;
+        HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, atomic_load(&t->id));
+        u64 ran = 0;
+        if (!thread) continue;
+        if (QueryThreadCycleTime(thread, &ran)) all += ran;
+        core_let_go(thread);
+    }
+    return all;
+}
 void core_helped_out(void) {
     for (Thread *t = atomic_load(&core_threads); t; t = t->next) {
         if (!t->helped) continue;
