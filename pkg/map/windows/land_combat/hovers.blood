@@ -18,14 +18,14 @@ priv fn Omissions.tell(omissions: Omissions, id: u64, mut out: map.windows.land_
 
 const NULL_TACTIC: str = "nullCombatTactic"
 priv const PLANE_PARTS: [str; 3] = ["air_text", "air_count", "air_icon"]
-priv const SIDE_PARTS: [str; 9] = ["tactic", "countered_tactic_overlay", "leader_skill", "leader_skill_bg", "leader_army_hq_icon", "leader_initiative_overlay_glow", "air_text", "air_count", "air_icon"]
+priv const SIDE_PARTS: [str; 10] = ["flag", "tactic", "countered_tactic_overlay", "leader_skill", "leader_skill_bg", "leader_army_hq_icon", "leader_initiative_overlay_glow", "air_text", "air_count", "air_icon"]
 priv fn refuse_parts(mut out: map.windows.land_combat.host.Bindings, prefix: str, parts: [str]) { for part in parts { out.values.set_hover("${prefix}_$part", .None, .None) } }
 
 /// Writes them all (Rust: `tooltips::bind`).
-fn Land.bind_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, battle: Battle) {
+fn Land.bind_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords, battle: Battle) {
     let (id, words) = (battle.id, land.words())
     if battle.details.is_empty() {
-        out.warnings.push("Land combat $id: no LandCombatDetails row, so the tactic, commander skill, HQ badge, CAS, balance and combat width hovers are omitted.")
+        out.warnings.push("Land combat $id: no LandCombatDetails row, so the flag, tactic, commander skill, HQ badge, CAS, balance and combat width hovers are omitted.")
         out.values.refuse_hovers(["tactics_list_button", "combat_width", "combat_progress", "land_battle_progress_frame"])
         for side in 0u64..2 { refuse_parts(mut out, side_name(side), SIDE_PARTS) }
         return
@@ -45,6 +45,8 @@ fn Land.bind_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, 
     for path in ["combat_progress", "land_battle_progress_frame"] { out.values.set_hover(path, balance, story) }
     for side in 0u64..2 {
         land.bind_tactic_hover(mut out, battle, side)
+        let flag = omissions.take(try land.flag_name(mut names, battle, side))
+        out.values.set_hover("${side_name(side)}_flag", flag, .None)
         land.bind_level_hovers(mut out, battle, side, mut omissions)
         let glow = "${side_name(side)}_leader_initiative_overlay_glow"
         let glows = out.values.get(glow) is .Some(widget) && !widget.hidden
@@ -53,6 +55,17 @@ fn Land.bind_hovers(land: Land, mut out: map.windows.land_combat.host.Bindings, 
         land.bind_plane_hovers(mut out, battle, side, mut omissions)
     }
     omissions.tell(id, mut out)
+}
+
+/// Without a primary participant the flag can still show the controller, but has no name.
+priv fn Land.flag_name(land: Land, mut names: map.cards.CountryWords, battle: Battle, side: u64) -> str fails { content.Refused } {
+    if battle.sides.is_empty() { fail content.Refused { why: "LandCombatSides lacks combat ${battle.id}" } }
+    let row: view record.tables.domains.land.LandCombatSideRow = battle.sides[0]
+    let primary: [u32] = if side == 0 { row.attacker_primary.view_of() } else { row.defender_primary.view_of() }
+    if primary.is_empty() { return "" }
+    let raw = battle.details[0].sides[side].commander_country
+    let .Some(slot) = land.desk.links.slot(raw) else { fail content.Refused { why: "CountryLinks lacks flag country $raw" } }
+    land.words().checked("\u{11}H${names.name(land.frame(), land.words().texts, slot)?}\u{11}!")?
 }
 
 priv fn Land.width_text(land: Land, province: u32) -> str fails { content.Refused } {

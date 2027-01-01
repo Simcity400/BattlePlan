@@ -184,10 +184,78 @@ fn EntryKit.bind_side(kit: EntryKit, mut out: map.windows.land_combat.host.Bindi
         if is_counted {
             let (kind, key) = if reserve == 0 { ("committed", "COMBAT_COMMITED_LABEL") } else { ("reserves", "COMBAT_RESERVES_LABEL") }
             let label = (try land.words().say(key, [("COUNT", .Text("${lists[reserve].len()}"))])).map_err({ move refusal => content.Refused { why: "Land combat $prefix $kind label is hidden: ${refusal.why}." } })
-            out.bind("${prefix}_window/${prefix}_${kind}_label", .Text(label))
+            let path = "${prefix}_window/${prefix}_${kind}_label"
+            out.bind(path, .Text(label))
+            let summary = try land.summary(lists[reserve])
+            let later: Result<str, content.Refused> = if reserve == 1 { try land.words().say("COMBAT_RESERVES", []) } else { .Ok("") }
+            out.bind_hover(path, summary, later)
         }
     }
 }
+const BY_DIVISION: [record.tables.Table; 3] = [.DivisionLandInputs, .DivisionEquipment, .NewDivisionEquipment]
+/// Ask for the divisions on the four lists. Older recordings give their roles on individual rows.
+fn force_rows(frame: record.derive.Frame, id: u64, wanted: [record.derive.Wanted]) -> Vec<record.derive.RowsAsked> {
+    let units: Vec<u64> = []
+    if (try frame.find_available<record.tables.domains.land.LandCombatDetailsRow>(id)) is .Ok(.Some(detail)) {
+        for side in detail.sides {
+            for unit in side.committed { units.push(unit) }
+            for unit in side.reserves { units.push(unit) }
+        }
+    } else if (try frame.between<record.tables.domains.land.LandCombatDivisionRow>(member_key(id, 0, 0), member_key(id, 1, 0xffff_ffff))) is .Ok(members) {
+        for member in members { units.push(member.division) }
+    }
+    let asked: Vec<record.derive.RowsAsked> = []
+    for one in wanted {
+        if one.table == .DivisionLandInputs { asked.push(record.derive.RowsAsked.of(one, units)) } else {
+            asked.push(record.derive.RowsAsked { wanted: one, keys: [equipment_keys(unit) for unit in units] })
+        }
+    }
+    asked
+}
+priv fn equipment_keys(unit: u64) -> (record.file.Key, record.file.Key) {
+    let first = record.file.Key { high: unit >> 32, low: unit << 32 }
+    (first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff })
+}
+
+/// The count above each list opens the totals for just those divisions. A design can count in both groups.
+struct Forces { manpower: i32, vehicles: i64, artillery: i64 }
+fn Forces.add(mut forces: Forces, flags: u64, amount: i64) {
+    if flags & 0x14 != 0 { forces.vehicles = forces.vehicles.wrapping_add(amount) }
+    if flags & 0x1000_0000 != 0 { forces.artillery = forces.artillery.wrapping_add(amount) }
+}
+priv const CLASSIFIER: u64 = record.derive.column_at(.VariantDefinitions, "classifier_flags")
+priv fn Land.summary(land: Land, units: [u64]) -> str fails { content.Refused } {
+    if units.is_empty() { return "" }
+    let frame = land.frame()
+    let forces = Forces { manpower: 0, vehicles: 0, artillery: 0 }
+    for unit in units {
+        let inputs: record.tables.domains.land.DivisionLandInputsRow = land.whole_row(unit, "division $unit manpower unavailable")?
+        for own in inputs.manpower { forces.manpower = forces.manpower.wrapping_add(own.amount) }
+        for part in equipment_of(frame, unit)? {
+            let handle = part.variant_handle
+            let .Some(design) = frame.spot(.VariantDefinitions, number_key(handle)) else { fail content.Refused { why: "division $unit lacks equipment design $handle" } }
+            if design.state(CLASSIFIER) != .Value { fail content.Refused { why: "equipment design $handle lacks classifier flags" } }
+            forces.add(design.number(CLASSIFIER).to_u64(), part.amount_raw)
+        }
+    }
+    land.words().say("COMBAT_SIDE_SUMMARY", [
+        ("MANPOWER", .Int32(forces.manpower)), ("VEHICLES", .Int32((forces.vehicles / game.number.SCALE).to_i32())), ("ARTILLERY", .Int32((forces.artillery / game.number.SCALE).to_i32()))
+    ])?
+}
+
+/// Earlier recordings counted all equipment daily and only new divisions between counts.
+/// An empty hourly supplement cannot tell whether an older division still has yesterday's equipment.
+fn equipment_of(frame: record.derive.Frame, unit: u64) -> Vec<record.tables.domains.economy.DivisionEquipmentRow> fails { content.Refused } {
+    let (first, last) = equipment_keys(unit)
+    for table in [record.tables.Table.DivisionEquipment, .NewDivisionEquipment] {
+        if frame.table(table) is .Some(held) && held.sampled == .Some(frame.hour) {
+            let rows = told(try frame.between_in<record.tables.domains.economy.DivisionEquipmentRow>(table, first, last))?
+            if table == .DivisionEquipment || !rows.is_empty() { return rows }
+        }
+    }
+    fail content.Refused { why: "division $unit equipment was not counted this hour" }
+}
+
 priv fn EntryKit.entry(kit: EntryKit, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, side: u64, member: u64, is_committed: bool, mut undecided: Undecided, mut cuts: Cuts) fails { content.Refused } {
     let (land, battle) = (kit.land, kit.battle)
     let row = battle.row(member)
