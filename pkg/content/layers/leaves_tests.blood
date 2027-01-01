@@ -290,7 +290,7 @@ test "a recording's files beside the installed ones lie as if all had been sorte
             if !is_art(content.parser.lower(path)) { let _ = own.insert(path) }
         }
         own.for_each { path => carried.push(Carried { path: std.bytes.of_str(path), file: carried.len().to_u32(), beaten: false, length: 1 + drawn(mut rng, 3), digest: [0u8; 32] }) }
-        let joined = with_carried(installed, carried)
+        let joined = with_carried(installed, carried, false)
         let sorted = sorted_together(installed, carried)
         assert told_inventory(joined) == told_inventory(sorted)
     }

@@ -20,6 +20,7 @@ priv fn remember_and_read(root: str) -> (content.script.script_constants.Constan
     mount.words = content.script.sample_words()
     let old = content.politics.script_constants.read(mount.layers())?
     mount.remember_names("english", Stop.new())
+    forget_copies(root)
     let nobody = Roster { dlc: [], mods: [] }
     let identity = Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
     let written = write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")?

@@ -149,10 +149,16 @@ priv fn layer_digest(layer: Layer) -> [u8; 32] {
     }
     push_told(mut hash, layer.unproven)
     push_told(mut hash, layer.art_unmounted)
+    if layer.plans_missing { hash.update("unknown ship plans") }
+    if layer.texts_missing { hash.update("missing translations") }
     // With an index more is known of the same layer.
     if layer.is_gone_known() { hash.update(layer.gone_digest()) }
     for path in layer.replace_paths { push_field(mut hash, path) }
     if layer.inventory.stamp is .Some(stamp) { push_stamp(mut hash, stamp) }
+    if layer.saved is .Some((path, stamp, _)) {
+        push_field(mut hash, path)
+        push_stamp(mut hash, stamp)
+    }
     hash.update(if layer.hashed && layer.inventory.digested is .Some(own) { own } else { layer.inventory.dated })
     hash.finish()
 }
@@ -230,11 +236,17 @@ priv fn is_walked(path: [u8], lower: [u8]) -> bool {
     true
 }
 priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8], sure: bool, settled: bool) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
+    if layer.from_saved(path) {
+        // An absent fact is absent even if the installed mod has since added it.
+        let known = if layer.was_folder() { find_member(layer.inventory, lower) } else { member_of(layer.inventory, path) }
+        let .Some(member) = known else { return .None }
+        return .Some(Hit { layer: index, member: .Some(member), path: layer.inventory.path(member).to_vec(), password: .None, fact: .None })
+    }
     match layer.source {
         .Archive(place) => {
             let .Some(contents) = layer.inventory.archive else { return .None }
             // Kept of a folder, in which the case of letters doesn't count.
-            if layer.was_folder() { return if find_member(layer.inventory, lower) is .Some(member) { .Some(Hit { layer: index, member: .Some(member), path: layer.inventory.path(member).to_vec(), password: .None, fact: .None }) } else { .None } }
+            if layer.saved is .None && layer.was_folder() { return if find_member(layer.inventory, lower) is .Some(member) { .Some(Hit { layer: index, member: .Some(member), path: layer.inventory.path(member).to_vec(), password: .None, fact: .None }) } else { .None } }
             let .Some((record, password)) = find_record(contents, path) else { return .None }
             let own: view Record = contents.records[record]
             if !own.opens || !own.encrypted() && password is .Some(_) { return .None }
@@ -272,7 +284,7 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
                 if find_member(layer.inventory, content.parser.lower(own)) is .Some(member) && layer.inventory.path(member) == own.view_of() { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }
                 fail changed(own)
             }
-            if layer.facts == .Carried && is_fact(own) { fail content.Failure.invalid("${display(path)} names the recorded game fact ${display(own)} by another spelling, which playback does not read from the installed game") }
+            if (layer.facts == .Carried || layer.saved is .Some(_)) && is_fact(own) { fail content.Failure.invalid("${display(path)} names the recorded game fact ${display(own)} by another spelling, which playback does not read from the installed game") }
             let hit_member: Option<u64> = if inside { if member_of(layer.inventory, own) is .Some(m) { .Some(m) } else { known } } else { known }
             .Some(Hit { layer: index, member: hit_member, path: own, password: .None, fact: .None })
         }
@@ -311,6 +323,7 @@ priv fn unfollowed(path: [u8]) -> content.Failure { content.Failure.invalid("${d
 /// A known file disappearing or changing under an open campaign is an interrupted read.
 priv fn load(mount: Mount, layer: Layer, hit: Hit) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     if hit.fact is .Some(file) { return mount.packs[0].read(file)? }
+    if layer.saved is .Some((place, stamp, contents)) && is_fact(hit.path) { return load_from(mount, layer, hit, place, .Some(stamp), contents)? }
     match layer.source {
         // A file behind a link goes by the name it was asked for, and is read by its own.
         .Folder(root) => load_file(mount, layer, hit, joined(root, text_of(if hit.member is .Some(member) { layer.inventory.path(member) } else { hit.path.view_of() })?))?
@@ -361,18 +374,21 @@ priv fn dated_file(path: str) -> (FileStamp, u64, Vec<u8>) needs { content.Files
 }
 
 priv fn load_record(mount: Mount, layer: Layer, hit: Hit, place: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let .Some(contents) = layer.inventory.archive else { fail changed(hit.path) }
+    load_from(mount, layer, hit, place, layer.inventory.stamp, contents)?
+}
+priv fn load_from(mount: Mount, layer: Layer, hit: Hit, place: str, stamp: Option<FileStamp>, contents: Contents) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     if hit.link { fail unfollowed(hit.path) }
-    let same = (try stamp_of(place)).ok() == layer.inventory.stamp
+    let same = (try stamp_of(place)).ok() == stamp
     if !same {
         let why = "archive changed since verification: $place"
         mount.standing.meet(why, place)
         fail content.Failure { cause: .System, why }
     }
-    let .Some(contents) = layer.inventory.archive else { fail changed(hit.path) }
     let opened = open_archive(place) catch { failure => if failure.cause == .NotFound { fail changed(hit.path) } else { fail failure.clone() } }
     let read = try read_record(mut opened, contents, hit)
     close_archive(move opened)
-    if (try stamp_of(place)).ok() != layer.inventory.stamp { fail changed(hit.path) }
+    if (try stamp_of(place)).ok() != stamp { fail changed(hit.path) }
     let bytes = read?
     if hit.member is .Some(at) && layer.hashed && layer.inventory.is_covered(at) && hit.password is .None && std.crypto.sha256(bytes) != layer.inventory.digest(at) {
         mount.standing.meet(changed(hit.path).why, place)

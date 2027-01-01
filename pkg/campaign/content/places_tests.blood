@@ -41,6 +41,7 @@ test "of a region or a province that an update changed nobody hears whether it i
         let written = try content.layers.write_pack(mount, mounted_as(identity), identity.language, [], .Err("no tables"), "no equipment")
         mount.remember_names("english", content.layers.Stop.new())
         let _ = mount.close()
+        let _ = content.layers.forget_kept_mods(content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$root/recorder" })
         let bytes = written?
         let memory = content.layers.Memory.new()
         let stop = content.layers.Stop.new()
