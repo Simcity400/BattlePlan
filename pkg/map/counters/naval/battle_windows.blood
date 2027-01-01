@@ -19,6 +19,13 @@ fn SeaBattles.bars_at(battles: SeaBattles, battle: u64) -> Option<u64> {
 @derive(Copy, Eq, Hash)
 struct BattleOwner { province: u32, battle: u64 }
 
+/// Another battle can inherit the grid's picture when a window is reused, but not its task forces.
+@derive(Copy, Eq)
+struct BattleGridSource { battle: u64, stamp: u64 }
+fn BattleOwner.owns_grid(owner: BattleOwner, source: Option<BattleGridSource>) -> bool {
+    source is .Some(filled) && filled.battle == owner.battle
+}
+
 /// Whether the picture of an icon counts as set from now on. The first one of an icon whose history nobody knows does not: it is set again and again.
 @derive(Copy, Eq)
 enum Framing { Set, Open, AsBefore }
@@ -83,20 +90,22 @@ priv fn BattleSpots.of(window: map.gui.files.Window) -> BattleSpots {
 /// What lies in the grids of one window. It goes on with the window, whoever has it.
 priv struct BattleSlot {
     ships: Vec<Vec<NavyTile>>
+    /// A cached grid keeps the forces behind its counters until that side is filled again.
+    flotillas: [Flotillas; 2]
     convoys: Vec<Vec<ConvoyTile>>
     /// By grid the places of those that lie in it.
     ship_places: Vec<Vec<[i32; 2]>>
     convoy_places: Vec<Vec<[i32; 2]>>
     placed: Option<u64>
     /// What it was filled from, and what was missing then. That is told in every picture.
-    filled_of: Option<u64>
+    filled_of: Option<BattleGridSource>
     lacking: Vec<(Tally, str, u64)>
     /// Why nobody knows picture, bars or ships in this window, until an icon at its battle's own place writes them. Empty where they are known.
     parts_gap: str
     /// Why nobody knew once what the counters in it show. One that is made later might be an older one in the game.
     ships_gap: str
 }
-priv fn BattleSlot.new() -> BattleSlot { BattleSlot { ships: [[], []], convoys: [[], []], ship_places: [[], []], convoy_places: [[], []], placed: .None, filled_of: .None, lacking: [], parts_gap: "", ships_gap: "" } }
+priv fn BattleSlot.new() -> BattleSlot { BattleSlot { ships: [[], []], flotillas: [Flotillas.new(), Flotillas.new()], convoys: [[], []], ship_places: [[], []], convoy_places: [[], []], placed: .None, filled_of: .None, lacking: [], parts_gap: "", ships_gap: "" } }
 /// Nobody knows any more what the counters in this window show.
 priv fn BattleSlot.doubt_ships(mut slot: BattleSlot, why: str) {
     let gap = grids_gap(why)
@@ -124,8 +133,6 @@ struct BattleWindows {
     /// Why the game may have given out its windows in another way than ours, once that is so.
     diverged: str
     slots: Vec<BattleSlot>
-    /// The counters of both sides of the battles in view.
-    flotillas: Flotillas
     members: Vec<u32>
     scratch: std.BTreeMap<str, u64>
     /// `PoolView.present` has the walk of the canvas while it lets us write.
@@ -134,7 +141,7 @@ struct BattleWindows {
 }
 fn BattleWindows.new() -> BattleWindows {
     BattleWindows {
-        view_: map.gui.sprites.PoolView.new(), results: map.gui.sprites.PoolView.new(), spots: .None, convoys: ConvoyKit.new(), shown: [], known: [], known_before: [], owners: [], result_owners: [], seats: [], diverged: "", slots: [], flotillas: Flotillas.new(), members: []
+        view_: map.gui.sprites.PoolView.new(), results: map.gui.sprites.PoolView.new(), spots: .None, convoys: ConvoyKit.new(), shown: [], known: [], known_before: [], owners: [], result_owners: [], seats: [], diverged: "", slots: [], members: []
         scratch: std.BTreeMap.new(), walk: map.gui.files.Walk.new(), are_tiles_running: false
     }
 }
@@ -427,7 +434,6 @@ fn BattleWindows.draw(mut windows: BattleWindows, ask: NavyAsk, mut navy: NavyKi
     let battles: Option<view SeaBattles> = if ask.made.naval_markers is .Some(markers) { .Some(markers.battles) } else { .None }
     if battles is .Some(all) && !windows.shown.is_empty() {
         windows.tell_lost(mut canvas.notes)
-        windows.flotillas.clear()
         let shown: [ShownBattle] = windows.shown.view_of()
         windows.view_.far_to_near({ owner => if shown_among(shown, owner) is .Some(at) { ask.now.depth(shown[at].place) } else { 0.0f32 } })
         for next in 0..windows.view_.drawn.len() {
@@ -489,10 +495,28 @@ priv fn BattleWindows.draw_battle(mut windows: BattleWindows, own: map.gui.sprit
         tell(mut canvas.notes.battle_gaps, "icon omitted: ${map.gui.files.NAVAL_COMBAT_WINDOW} is not drawn: ${now.world.interface().path(lacking.path)} (${lacking.kind.name()}): ${lacking.detail}", own.owner.battle)
         return
     }
-    if now.wants_hits { windows.put_hits(own, spots, key, now, mut canvas) }
+    if now.wants_hits {
+        windows.put_hits(own, spots, key, now, mut canvas)
+        for side in 0u64..2 {
+            let .Some(grid) = spots.ships[side] else { continue }
+            let .Some(holder) = windows.holder_at(own.slot, grid) else { continue }
+            windows.slots[slot].put_ship_hits(side, holder, own, navy, key, all.ships.ours, now, mut canvas)
+        }
+    }
     canvas.order.battles += 1
     canvas.notes.counts.battles += 1
     if windows.shown[at].keeps_frame { canvas.notes.count(.KeptFrames, "", 1) }
+}
+priv fn BattleSlot.put_ship_hits(mut slot: BattleSlot, side: u64, holder: map.gui.files.Holder, own: map.gui.sprites.Drawn<BattleOwner>, navy: NavyKit, key: u64, ours: u32, now: Picture, mut canvas: Canvas) {
+    if !own.owner.owns_grid(slot.filled_of) { return }
+    for at in 0..slot.ship_places[side].len() {
+        if !slot.ships[side][at].is_drawn() { continue }
+        let lies = TilePlace { holder, place: slot.ship_places[side][at], origin: own.origin, around: own.version }
+        slot.ships[side][at].hold(.None, lies)
+        let flotilla = slot.flotillas[side].at(at.to_u32())
+        let hit = lies.grid_hit(slot.ships[side][at].held.size, key, .Combats, flotilla.owner == ours)
+        navy.put_hits(slot.ships[side][at], flotilla, hit, own.origin, now, mut canvas)
+    }
 }
 priv fn BattleWindows.put_hits(windows: BattleWindows, own: map.gui.sprites.Drawn<BattleOwner>, spots: BattleSpots, key: u64, now: Picture, mut canvas: Canvas) {
     let (.Some(window), .Some(instance)) = (windows.view_.window(), windows.view_.instance(own.slot)) else { return }
@@ -517,13 +541,14 @@ priv fn BattleWindows.fill(mut windows: BattleWindows, slot: u64, at: u64, own: 
     if !icon.is_home { return }
     // What the grids show rests on the hour's battles, on who is picked and how countries look, and their places on the window around them.
     let stamp = stamped(stamped(stamped(ask.shared, own.version), ask.made.versions[6]), ask.now.picked.version)
-    stamp = stamped(stamped(stamped(stamp, ask.made.versions[0]), ask.made.versions[1]), icon.battle)
-    if windows.slots[slot].filled_of == .Some(stamp) { return }
-    windows.slots[slot].filled_of = .Some(stamp)
+    let source = BattleGridSource { battle: icon.battle, stamp: stamped(stamped(stamp, ask.made.versions[0]), ask.made.versions[1]) }
+    if windows.slots[slot].filled_of == .Some(source) { return }
+    windows.slots[slot].filled_of = .Some(source)
     windows.slots[slot].lacking.clear()
     let bars: Option<u64> = if icon.progress is .Some(_) && !windows.shown[at].is_small { all.bars_at(icon.battle) } else { .None }
     for side in 0u64..2 {
         windows.slots[slot].ship_places[side].clear()
+        windows.slots[slot].flotillas[side].clear()
         windows.slots[slot].convoy_places[side].clear()
     }
     let .Some(told) = bars else { return }
@@ -561,13 +586,13 @@ priv fn BattleWindows.fill_ships(mut windows: BattleWindows, slot: u64, side: u6
         windows.members.clear()
         let counter = all.counters[counters.from.to_u64() + at]
         for member in counter.from..counter.to { windows.members.push(member) }
-        let number = windows.flotillas.add_in_port(all.ships, windows.members, ask.made.relations, ask.now.world.basis().names.equipment)
+        let number = windows.slots[slot].flotillas[side].add_in_port(all.ships, windows.members, ask.made.relations, ask.now.world.basis().names.equipment)
         if windows.slots[slot].ships[side].len() == at {
             let tile = navy.tile(true)
             if !windows.slots[slot].ships_gap.is_empty() { tile.doubt(windows.slots[slot].ships_gap) }
             windows.slots[slot].ships[side].push(tile)
         }
-        navy.write_held(mut windows.slots[slot].ships[side][at], windows.flotillas.at(number), room.opacity, ask, mut canvas.walk)
+        navy.write_held(mut windows.slots[slot].ships[side][at], windows.slots[slot].flotillas[side].at(number), room.opacity, ask, mut canvas.walk)
     }
     windows.slots[slot].ship_places[side] = places
 }
@@ -592,7 +617,7 @@ priv fn BattleWindows.fill_convoys(mut windows: BattleWindows, slot: u64, side: 
 priv fn BattleWindows.settle(mut windows: BattleWindows, slot: u64, spots: BattleSpots, ask: NavyAsk, mut navy: NavyKit, tick: map.gui.files.Tick, mut canvas: Canvas) -> u64 needs { sys.maths.C, sys.maths.C64 } {
     let now = ask.now
     let shows = FRESH
-    let stamps = map.gui.files.LayFor { regions: false, stamp: now.art_stamp(), flag_stamp: now.flag_stamp(ask.made) }
+    let stamps = map.gui.files.LayFor { regions: now.wants_hits, stamp: now.art_stamp(), flag_stamp: now.flag_stamp(ask.made) }
     for side in 0u64..2 {
         for at in 0..windows.slots[slot].ship_places[side].len() {
             if navy.settle(mut windows.slots[slot].ships[side][at], now, tick, stamps, mut canvas.walk) { windows.are_tiles_running = true }

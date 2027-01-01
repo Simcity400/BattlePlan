@@ -462,8 +462,7 @@ priv fn draw_port_item(mut tile: NavyTile, own: Flotilla, lies: TilePlace, key: 
     canvas.notes.counts.plates += 1
     if !now.wants_hits { return runs }
     navy.put_wing_hits(mut wings, tile, own, lies, layer, .Bases, ask, mut canvas)
-    let size: [i32; 2] = if tile.instance.layout() is .Some(layout) { layout.size } else { [0, 0] }
-    let hit = TileHit { rect: held_bounds(lies.holder, lies.place, size, lies.origin), plate: .None, layer, family: .Bases, is_ours: own.owner == ours }
+    let hit = lies.grid_hit(tile.held.size, layer, .Bases, own.owner == ours)
     navy.put_hits(tile, own, hit, lies.origin, now, mut canvas)
     runs
 }

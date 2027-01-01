@@ -841,7 +841,7 @@ priv fn MissionWindows.put_grid_hits(mut windows: MissionWindows, own: map.gui.s
             let lies = TilePlace { holder: room, place: windows.slots[slot].places[side][at], origin: own.origin, around: own.version }
             windows.slots[slot].ships[side][at].hold(.None, lies)
             let flotilla = windows.flotillas.at(windows.items[items.from.to_u64() + at])
-            let hit = TileHit { rect: held_bounds(room, lies.place, windows.slots[slot].ships[side][at].held.size, own.origin), plate: .None, layer: key, family: .Missions, is_ours: flotilla.owner == areas.ships.ours }
+            let hit = lies.grid_hit(windows.slots[slot].ships[side][at].held.size, key, .Missions, flotilla.owner == areas.ships.ours)
             navy.put_hits(windows.slots[slot].ships[side][at], flotilla, hit, own.origin, ask.now, mut canvas)
         }
     }
