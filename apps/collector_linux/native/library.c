@@ -13,7 +13,7 @@ enum { STACK = 16 << 20, LONGEST_WORD = 8192 };
 enum { NOTHING_TO_DO = 1, LOOK_NOW, BEGIN_NOW };
 enum { GOES_ON = 1, CALLED_OFF };
 enum { ANSWER_WAITS = 2 };
-enum { LOOKS_EVERY = 100, WHILE_ONE_WAITS = 20, TELLS_EVERY = 1000, LAST_HOUR = 1000, OLD_CALLS = 60000 };
+enum { LOOKS_EVERY = 100, WHILE_ONE_WAITS = 20, TELLS_EVERY = 1000, OLD_CALLS = 60000 };
 
 HANDLE core_thread(LPTHREAD_START_ROUTINE run) { return core_reach(AT_THREAD) ? NULL : system_thread(run, STACK); }
 
@@ -137,11 +137,7 @@ static void finish(void) {
     core_step("detach_requested", NULL, -1);
     core_flushes_stop();
     core_hours_close();
-    for (u64 until = 0; core_unread() && !atomic_load(&core_stopped) && !core_is_called_off(); Sleep(1)) {
-        if (!until || core_telling()) until = GetTickCount64() + LAST_HOUR;
-        if (GetTickCount64() >= until) break;
-    }
-    core_step("final_hour_read", NULL, !core_unread());
+    core_read_to_the_end();
     int all_end = core_reader_stop();
     all_end &= core_crew_stop(CREW_READERS);
     core_close();

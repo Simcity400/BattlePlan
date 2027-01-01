@@ -131,6 +131,7 @@ DWORD core_two_ticks(void);
 void core_help_out(Thread *t);
 void core_helped_out(void);
 int core_gets_on(Thread *t, f64 most_ns);
+u64 core_inside_ran(void);
 f64 core_tick_ns(void);
 
 COLLECTOR_INLINE u64 core_ticks(void) { _mm_lfence(); return __rdtsc(); }
@@ -152,6 +153,7 @@ void core_update_left(void);
 void core_read_before_update(void);
 void core_read_before_load(void);
 u32 core_unread(void);
+void core_read_to_the_end(void);
 u32 core_telling(void);
 u32 core_admitted(void);
 u32 core_batches_seen(void);
@@ -243,6 +245,9 @@ u32 core_world_unread(void);
 u32 core_hours_unread(void);
 i64 core_hour_waiting(void);
 u32 core_hour_begins(void);
+void core_hours_close(void);
+typedef struct LastHour { u32 comes, is_in_game, can_be_read, is_read; u64 tries; } LastHour;
+LastHour core_last_hour(void);
 void core_hour_ends(i64 number);
 i64 core_hour_of(u64 state);
 void core_hour_is_over(void);

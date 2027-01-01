@@ -189,12 +189,9 @@ static void finish(HMODULE module) {
     core_side_ends();
     core_step("detach_requested", NULL, -1);
     core_flushes_stop();
+    core_hours_close();
+    core_read_to_the_end();
     core_step("hourly_restored", NULL, take_out(THE_HOUR));
-    for (u64 until = 0; core_unread() && !atomic_load(&core_stopped) && !core_is_called_off(); Sleep(1)) {
-        if (!until || core_telling()) until = GetTickCount64() + 1000;
-        if (GetTickCount64() >= until) break;
-    }
-    core_step("final_hour_read", NULL, !core_unread());
     int is_quiet = core_reader_stop();
     if (!core_crew_stop(CREW_READERS)) { is_quiet = 0; stay("a thread that helps to read doesn't end"); }
     core_close();

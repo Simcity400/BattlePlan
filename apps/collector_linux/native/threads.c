@@ -67,6 +67,11 @@ void core_help_out(Thread *t) {
 int core_gets_on(Thread *t, f64 most_ns) {
     return !t->helped || (f64)(system_thread_ran(atomic_load(&t->id)) - t->had_run) < most_ns;
 }
+u64 core_inside_ran(void) {
+    u64 all = 0;
+    for (Thread *t = atomic_load(&core_threads); t; t = t->next) if (atomic_load(&t->inside) || atomic_load(&t->in_batch)) all += system_thread_ran(atomic_load(&t->id));
+    return all;
+}
 void core_helped_out(void) { for (Thread *t = atomic_load(&core_threads); t; t = t->next) t->helped = NULL; }
 
 typedef struct Traffic { u64 entered, inside, escaped; } Traffic;

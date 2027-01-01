@@ -906,7 +906,7 @@ fn Course.settle_down(mut course: Course, around: Around, session: Session, even
     let has_waited = !is_done
     if has_waited { around.ask_to_leave(events)? }
     let wait = CollectorWait.new(began, DONE_STALL)
-    let joined: Option<f64> = .None
+    let (joined, tells_hour): (Option<f64>, bool) = (.None, false)
     while !is_done || joined.is_none() {
         if joined.is_none() {
             if crew.hear(COLLECTOR_POLL) is .Some(news) { if news is .Rested(_) { joined = .Some(seconds_since(began)) } else { course.take(news) } }
@@ -923,7 +923,13 @@ fn Course.settle_down(mut course: Course, around: Around, session: Session, even
         if is_done { continue }
         is_done = around.has_let_go(events)? || around.process.has_exited()?
         if is_done || joined.is_none() { continue }
-        if wait.ended(std.sys.Clock.now(), CollectorStamp.of(session.folder)) is .Some(ended) { fail course.give_up(around, ended.describe(session.folder), mut crew) }
+        let stamp = CollectorStamp.of(session.folder)
+        // Whoever chose Stop sees that an hour is still on its way, and nothing hangs.
+        if !tells_hour && stamp.steps != wait.stamp.steps && awaits_last_hour(text_in(path_in(session.folder, COLLECTOR_PROGRESS)) ?? "") {
+            tells_hour = true
+            Owner.saving(.Some(1))
+        }
+        if wait.ended(std.sys.Clock.now(), stamp) is .Some(ended) { fail course.give_up(around, ended.describe(session.folder), mut crew) }
     }
     if has_waited && step_summary(session.folder, "detach_requested", "done") is .Some(summary) { say("Collector detach $summary") }
     joined ?? 0.0
