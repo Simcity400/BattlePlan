@@ -366,6 +366,7 @@ fn begun_later(root: str, cache: str, recorder: str, identity: Identity, bytes: 
     let mount = mount_recorded_with(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", options, .None, mut memory)?
     let begun = (mount.is_compared(), mount.hashed.files_read, mount.names_told())
     let done = try compared_whole(mount)
+    mount.flush_unsaved()
     let _ = mount.close()
     done?
     begun
@@ -398,6 +399,74 @@ test "after an update of a mod the first opening compares before anything is tol
         assert (try begun_later(root, "$root/late", "$root/cache", identity, bytes)) is .Err(failure) && failure.why == FOUND_OTHERWISE
         let known = begun_later(root, "$root/late", "$root/cache", identity, bytes)?
         assert known.0 && known.2 is .Some(why) && why == "Changed or missing definitions and texts are withheld: Mod 111 $CHANGED_LAYER"
+    }
+}
+test "an earlier viewer book takes new and updated files from the recorder only while their stamps match" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-recorder")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let archive = "$root/steamapps/common/Game/tweakergui_assets.zip"
+        std.sys.Fs.write(archive, make_stored_zip([("common/ideas/z.txt", "ideas = { z = 1 }")]))?
+        let (before, first) = recorded_in(root)?
+        let _ = begun_later(root, "$root/app", "$root/cache", before, first)?
+        let ideas = "$root/steamapps/workshop/content/394360/111/common/ideas"
+        std.sys.Fs.write(archive, make_stored_zip([("common/ideas/z.txt", "ideas = { z = 22 }")]))?
+        put("$ideas/mod.txt", "ideas = { b = 22 }")?
+        put("$ideas/more.txt", "ideas = { c = 3 }")?
+        let (after, second) = recorded_in(root)?
+        let updated = begun_later(root, "$root/app", "$root/cache", after, second)?
+        assert updated.0 && updated.1 == 0 && updated.2 is .None
+        let saved = read_book("$root/app/$BOOK") ?? Map.new()
+        let newer = read_book("$root/cache/$BOOK") ?? Map.new()
+        assert !newer.is_empty()
+        newer.for_each { path, row => assert saved.get_cloned(path) is .Some(now) && now.stamp == row.stamp && now.digest == row.digest }
+        let again = begun_later(root, "$root/app", "", after, second)?
+        assert again.0 && again.1 == 0 && again.2 is .None
+        // A further edit makes both books stale. The other file still needs no reading.
+        put("$ideas/mod.txt", "ideas = { b = 333 }")?
+        let edited = begun_later(root, "$root/app", "$root/cache", after, second)?
+        assert edited.0 && edited.1 == 1 && edited.2 == .Some("$NAMES_OF_TODAY: Mod 111 $CHANGED_LAYER")
+        // A partially written recorder book is a miss. The viewer still checks the changed archive.
+        put("$root/cache/$BOOK", "short")?
+        std.sys.Fs.write(archive, make_stored_zip([("common/ideas/z.txt", "ideas = { z = 333 }")]))?
+        let broken = begun_later(root, "$root/app", "$root/cache", after, second)?
+        assert broken.0 && broken.1 == 1 && broken.2 is .Some(why) && why.contains("Game vanilla")
+    }
+}
+test "both immediate and deferred comparisons keep doubts about a file known only to the recorder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-later-doubts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (before, first) = recorded_in(root)?
+        let _ = begun_later(root, "$root/app", "$root/cache", before, first)?
+        let ideas = "$root/steamapps/workshop/content/394360/111/common/ideas"
+        let large = "$ideas/large.txt"
+        let small = "$ideas/small.txt"
+        // More than half of the installation by bytes needs a fresh read.
+        put(large, "# ${"long ".repeat(1_000)}\nideas = { d = 1 }")?
+        put(small, "ideas = { c = 1 }")?
+        let (identity, bytes) = recorded_in(root)?
+        let memory = Memory.new()
+        let _ = memory.doubted.insert(book_name(large))
+        let options = ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/app", compares_later: true, recorder_dir: "$root/cache" }
+        let mount = mount_recorded_with(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", options, .None, mut memory)?
+        let later = !mount.is_compared()
+        let work = mount.begin_comparing()
+        let _ = mount.close()
+        let unknown = book_known(work.book, book_name(large), stamp_of(large)?)
+        let known = book_known(work.book, book_name(small), stamp_of(small)?)
+        assert later && unknown is .None && known is .Some(_)
+        // Doubt only the small file instead. The large one can come from the recorder.
+        let next = Memory.new()
+        let _ = next.doubted.insert(book_name(small))
+        let again = mount_recorded_with(identity, .Some(Pack.open(.Held(bytes.clone()), bytes.len())?), "", options, .None, mut next)?
+        let (immediate, read) = (again.is_compared(), again.hashed.files_read)
+        let _ = again.close()
+        assert immediate && read == 1
     }
 }
 test "what an update brought is saved behind the opening, with all that was known before" {

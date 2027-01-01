@@ -200,9 +200,12 @@ pub fn Mount.weigh(mount: Mount, stop: Stop) needs { content.Reading } fails { c
 }
 fn Mount.begin_comparing(mount: Mount) -> Comparing needs { content.Reading } {
     let memory = Memory.new()
+    memory.doubted = mount.standing.doubted()
     let (cache_dir, recorder_dir) = if mount.recording is .Some(made) { (made.options.cache_dir.clone(), made.options.recorder_dir.clone()) } else { ("", "") }
     let own = Comparing { book: open_book(cache_dir, recorder_dir, mut memory), left: [] }
     own.book.open()
+    // The mount put this comparison off because even the two books together had misses.
+    if own.book.beside != "" { own.book.look_beside() }
     for layer in 0..mount.layers.len() {
         let inventory: view Inventory = mount.layers[layer].inventory
         if mount.layers[layer].art_unmounted is .Some(_) || inventory.digested is .Some(_) { continue }

@@ -546,7 +546,11 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
     match source {
         .Folder(root) => {
             let places: Vec<u64> = []
-            for index in 0..inventory.count() { if inventory.is_covered(index) { places.push(index) } }
+            for index in 0..inventory.count() {
+                if !inventory.is_covered(index) { continue }
+                if !book.checked_members && book.beside != "" { let _ = book.knows_member(root, inventory, index) }
+                places.push(index)
+            }
             let held: view Inventory = inventory
             let known: view HashBook = book
             let workers = std.num.min(std.num.max(std.tasks.Tasks.width(), 1), std.num.max(places.len(), 1))
@@ -582,7 +586,7 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
                 }
                 let own = display(inventory.path(index))
                 let key = record_key(name, inventory.path(index))
-                let answer = if book_known(book, key, stamp) is .Some((digest, settled, one_name)) { Answer { key, stamp, digest, settled, one_name, read: false } } else {
+                let answer = if book.find(key, stamp) is .Some((digest, settled, one_name)) { Answer { key, stamp, digest, settled, one_name, read: false } } else {
                     let digest = archive_digest(mut opened, contents.records[inventory.member(index).record]) catch { content.Failure { cause, why } => {
                         close_archive(move opened)
                         fail content.Failure.invalid("$own: $why")
