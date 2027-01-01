@@ -272,6 +272,7 @@ fn Tile.think(mut tile: Tile) -> Tile {
     }
     if mind.made is .Some(_) { tile.right_for = mind.hours_of_picture() }
     tile.coming = []
+    tile.told_for = .None
     tile.is_ask_due = false
     tile.is_make_due = false
     tile.wants_options = false
@@ -325,12 +326,13 @@ fn Tile.take_coming(mut tile: Tile, move coming: Coming, around: widget.family.A
     let since: Option<i32> = if !tile.before.is_empty() && told.body is .Loading { .. } | .UpdatingAnalytics { .. } | .Waiting { tile.shown_hour } else { .None }
     if since is .None { tile.use_chosen() }
     for deed in move deeds { if deed is .Anew { tile.begin_anew(kinds, catalogue) } else { tile.bodies.do_deed(move deed, around) } }
-    let Thought { body, is_told, is_head_due, shown_hour, next_hour, is_next_same, glides, time, is_playing, version, country, campaign, header_row, header_key, came_from, absent, is_absent, is_asking, names, drilling, stamp, subject, options, questions, right_for, .. } = move told
+    let Thought { hour: told_for, body, is_told, is_head_due, shown_hour, next_hour, is_next_same, glides, time, is_playing, version, country, campaign, header_row, header_key, came_from, absent, is_absent, is_asking, names, drilling, stamp, subject, options, questions, right_for, .. } = move told
     tile.say_body(if since is .Some(hour) { .Held { since: hour } } else { body })
     tile.say_time(time)
     tile.is_told = is_told
     tile.shown_hour = if since is .Some(_) { since } else { shown_hour }
     tile.next_hour = next_hour
+    tile.told_for = .Some(told_for)
     tile.right_for = right_for
     tile.is_next_same = is_next_same
     tile.glides = glides
@@ -426,8 +428,11 @@ pub fn Page.play(mut page: Page, track: Track, moment: Moment, ticket: u64) -> O
     let (at, by, hour) = page.go_on_with(track, moment)?
     let own = page.at
     if page.leaves[own].fields[at].away is .Some(_) || page.leaves[own].fields[at].naming != track.naming { return .None }
-    // The hour at which it will be back, so that what comes is of the hour that is shown then.
-    let position = std.num.min(moment.position + by.to_f64() + page.leaves[own].fields[at].takes * moment.hours_per_second, track.extent.last.to_f64())
+    // The hour at which it will be back, so that what comes is of the hour that is shown then. Where the clock still stands as it did when the last one left, a script waits for the page and lets no time pass: what was made for an hour ahead would
+    // never be shown, and asked for again each time.
+    let stands = page.leaves[own].fields[at].sent == moment.position && page.leaves[own].fields[at].jumps == moment.jumps
+    let takes = if stands { 0.0 } else { page.leaves[own].fields[at].takes }
+    let position = std.num.min(moment.position + by.to_f64() + takes * moment.hours_per_second, track.extent.last.to_f64())
     let aimed = std.num.max(position.floor().to_i32(), hour)
     let next: Option<i32> = if moment.next() is .Some(_) && aimed < track.extent.last { .Some(aimed + 1) } else { .None }
     .Some(page.set_out(at, track, moment, ticket, campaign.open.PageHour { hour: aimed, next, is_playing: true, pace: moment.hours_per_second, jumps: moment.jumps, has_time: true }))
@@ -721,6 +726,8 @@ pub fn Page.played(mut page: Page, move job: PlayJob, campaign: campaign.open.Ca
         page.leaves[n].fields[at].branch = shell.branch
         page.leaves[n].fields[at].asked_hour = shell.asked_hour
         page.leaves[n].fields[at].laid = shell.laid
+        page.leaves[n].fields[at].sent = shell.sent
+        page.leaves[n].fields[at].jumps = shell.jumps
         // What the job has given to other lanes meanwhile (`played_in_part`).
         page.leaves[n].fields[at].drawing = shell.drawing
         if shell.search is .Busy(held) { page.leaves[n].fields[at].search = .Busy(held) }
@@ -785,10 +792,15 @@ fn Leaf.end_play(mut leaf: Leaf, at: u64, hour: i32, track: Track) {
     leaf.fields[at].given = []
     leaf.fields[at].is_due = true
 }
-/// Whether what it shows is of another hour than the page has, because its pictures are made beside the frames.
+/// Whether what it shows is of another hour than the page has, because its pictures are made beside the frames, or of before something was chosen on it. Words in place of a picture have no hour of their own, and are of the one that they were told for.
 fn Tile.is_behind_clock(tile: Tile, fields: [Field]) -> bool {
-    if !tile.is_asking || !(tile.drawn.time is .Follow) { return false }
-    for field in fields { if tile.role == .Some(field.role) && (field.away is .Some(_) || !field.minds.is_empty()) { return field.asked_hour is .Some(hour) && tile.shown_hour != .Some(hour) } }
+    for field in fields {
+        if tile.role != .Some(field.role) || field.away is .None && field.minds.is_empty() { continue }
+        if tile.is_touched() || tile.told_for is .None { return true }
+        if !tile.is_asking || !(tile.drawn.time is .Follow) { return false }
+        let own = if tile.shown_hour is .Some(_) { tile.shown_hour } else { tile.told_for }
+        return field.asked_hour is .Some(_) && own != field.asked_hour
+    }
     false
 }
 /// Whether a job of this campaign is under way for the page that is shown.
