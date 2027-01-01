@@ -211,6 +211,24 @@ test "a part of a table that is made anew is held against what stood there" {
     assert kept.tell_part(at(8), [one], [told_row(1, 5, 0, "a"), told_row(1, 1, 0, "a")]) == .Unavailable(NOT_COVERED)
 }
 
+test "a part with the same keys replaces only changed values across gaps" {
+    let kept: Rows<UnitRow> = Rows.new()
+    let all = [unit(1, 1, 100, "a"), unit(2, 1, 200, "b"), unit(4, 1, 300, "c"), unit(4, 2, 400, "d")]
+    let covers = [Range.from_owner<UnitRow>(1), Range.from_owner<UnitRow>(3), Range.from_owner<UnitRow>(4)]
+    assert tell(mut kept, at(0), all) is .Whole(_)
+    let part: Vec<UnitRow> = [told_row(1, 1, 199, "a"), told_row(4, 1, 380, "new"), told_row(4, 2, 550, "d")]
+    assert kept.tell_part(at(1), covers, part.clone()) == .Changed { on: 0, rows: [told_row(4, 1, 300, "new"), told_row(4, 2, 500, "d")], gone: [], kept: [] }
+    assert kept.tell_part(at(2), covers, move part) == .Same { on: 1 }
+    // A late deletion must still compare the first change against the original row.
+    let shorter: Vec<UnitRow> = [told_row(1, 1, 200, "a"), told_row(4, 1, 300, "new")]
+    assert kept.tell_part(at(3), covers, move shorter) == .Changed { on: 2, rows: [told_row(1, 1, 200, "a")], gone: [key(4, 2)], kept: [] }
+    assert kept.tell_part(at(4), [Range.from_owner<UnitRow>(4)], []) == .Changed { on: 3, rows: [], gone: [key(4, 1)], kept: [] }
+    assert tell(mut kept, at(5), [unit(1, 1, 200, "a"), unit(2, 1, 200, "b")]) == .Same { on: 4 }
+    // A full reading can change the order without changing any value.
+    assert tell(mut kept, at(6), [unit(2, 1, 200, "b"), unit(1, 1, 200, "a")]) == .Same { on: 5 }
+    assert kept.tell_part(at(7), [], []) == .Unavailable(NOT_COVERED)
+}
+
 /// The rows of owner 1 with their masks.
 priv fn tell_kept(mut keys: Keys, moment: Moment, move rows: Vec<UnitRow>, move kept: Vec<u64>) -> Told<UnitRow> { keys.tell_masked(moment, [Range.from_owner<UnitRow>(1)], move rows, move kept) }
 

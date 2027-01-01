@@ -4,9 +4,14 @@ namespace collector.projection
 /// The rows that were told last, in the order in which the reader gave them.
 ///
 ///     let told = kept.tell(moment, outcome, [row_of(one) for one in found])
-pub struct Rows<R> { priv rows: Vec<R>, priv last: Last }
+pub struct Rows<R> {
+    priv rows: Vec<R>
+    priv last: Last
+    /// A part needs rising keys. A full reading may give them in any order.
+    priv checked_order: bool
+}
 
-pub fn Rows.new<R>() -> Rows<R> { Rows { rows: [], last: Last.never() } }
+pub fn Rows.new<R>() -> Rows<R> { Rows { rows: [], last: Last.never(), checked_order: false } }
 /// Nothing that was told counts any more. The core says so when a world was lost.
 pub fn Rows.forget<R>(mut kept: Rows<R>) {
     kept.rows.clear()
@@ -31,6 +36,7 @@ pub fn Rows.missed<R>(mut kept: Rows<R>, table: record.tables.Table, at: Moment,
 ///
 /// Readers mostly give the same rows in the same order, so as long as the keys agree each row is looked at where it stands.
 pub fn Rows.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kept: Rows<R>, at: Moment, outcome: engine.memory.Outcome, move rows: Vec<R>) -> Told<R> {
+    kept.checked_order = false
     let on = kept.last.take(at)
     let old = std.mem.take(mut kept.rows)
     let .Some(on) = on else {
@@ -106,17 +112,26 @@ pub fn Rows.tell_part<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mu
     record.rows.round_rows(mut rows)
     let keys: Vec<uint.U128> = [record.rows.Row.key(row) for row in rows]
     if !rises(keys) || !are_apart(covers) || !are_in(covers, keys) { return .Unavailable(NOT_COVERED) }
+    if !kept.checked_order && !are_rising(old) { return .Unavailable(NOT_COVERED) }
+    kept.checked_order = true
+    if replacements(old, covers, rows, keys) is .Some(places) {
+        let changed: Vec<R> = Vec.with_capacity(places.len())
+        for (place, next) in places {
+            old[place] = rows[next].clone()
+            changed.push(rows[next].clone())
+        }
+        kept.rows = move old
+        kept.last.is_told(at)
+        if changed.is_empty() { return .Same { on } }
+        return .Changed { on, rows: move changed, gone: [], kept: [] }
+    }
+    // A key came or went. Merge the two lists in order.
     let all: Vec<R> = Vec.with_capacity(old.len() + rows.len())
     let changed: Vec<R> = []
     let gone: Vec<uint.U128> = []
     let (next, cover): (u64, u64) = (0, 0)
-    let last: Option<uint.U128> = .None
     for one in move old {
         let key = record.rows.Row.key(one)
-        if last is .Some(before) {
-            if !before.lt(key) { return .Unavailable(NOT_COVERED) }
-        }
-        last = .Some(key)
         while next < rows.len() && keys[next].lt(key) {
             changed.push(rows[next].clone())
             all.push(rows[next].clone())
@@ -140,6 +155,24 @@ pub fn Rows.tell_part<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mu
     kept.rows = move all
     kept.last.is_told(at)
     if changed.is_empty() && gone.is_empty() { .Same { on } } else { .Changed { on, rows: move changed, gone, kept: [] } }
+}
+/// In most hours only values change. Seek each range in the old rows and keep the pairs of places
+/// that differ. Leave the baseline intact until the last range agrees on its keys, including empty ranges.
+priv fn replacements<R: record.rows.Row + std.Eq>(old: [R], covers: [Range], rows: [R], keys: [uint.U128]) -> Option<Vec<(u64, u64)>> {
+    let places: Vec<(u64, u64)> = []
+    let (place, next): (u64, u64) = (0, 0)
+    for cover in covers {
+        let skip = std.slice.partition_point(old[place..]) { row => record.rows.Row.key(row).lt(cover.first) }
+        place += skip
+        while next < rows.len() && !cover.last.lt(keys[next]) {
+            if place == old.len() || record.rows.Row.key(old[place]) != keys[next] { return .None }
+            if old[place] != rows[next] { places.push((place, next)) }
+            place += 1
+            next += 1
+        }
+        if place < old.len() && !cover.last.lt(record.rows.Row.key(old[place])) { return .None }
+    }
+    .Some(move places)
 }
 /// Whether each of these keys lies in one of these ranges. Both rise.
 priv fn are_in(covers: [Range], keys: [uint.U128]) -> bool {
