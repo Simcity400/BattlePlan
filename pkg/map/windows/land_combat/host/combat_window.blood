@@ -39,7 +39,8 @@ impl std.Eq for WindowAsk {
 
 /// Which hour the map shows. `seek` counts the jumps in time: a reply from before one cannot answer it.
 @derive(Copy, Eq)
-pub struct OnScreen { pub at: record.file.RunHour, pub seek: u64, pub viewer: Option<u32> = .None }
+/// `branch`: of which history the hour is. None: nobody says, so only hours of one session belong together.
+pub struct OnScreen { pub at: record.file.RunHour, pub seek: u64, pub viewer: Option<u32> = .None, pub branch: Option<u64> = .None }
 /// A map also knows who is looking, even when the country setting is still "Recorded".
 /// A battle on a page has its own fixed side.
 priv fn OnScreen.accepts(now: OnScreen, viewer: u32) -> bool { now.viewer is .None || now.viewer == .Some(viewer) }
@@ -114,6 +115,8 @@ pub struct CombatWindow {
     pending: Vec<WindowHour>
     /// What was answered last, and the contents that were filled last. One or none each. A battle at sea may keep contents of an earlier hour.
     answer: Vec<Answer>
+    /// Of which history that is (`OnScreen.branch`).
+    branch: Option<u64> = .None
     filled: Vec<Filled>
     /// Why it closed by itself.
     closed: Option<str>
@@ -520,6 +523,7 @@ pub fn CombatWindow.show(mut own: CombatWindow, on_screen: Option<OnScreen>) -> 
     let .Some(at) = chosen else {
         if move (try late.pop()) is .Ok(made) {
             own.is_loading = false
+            own.branch = now.branch
             return if own.keep(made) { .Fresh } else { .Closed }
         }
         own.is_loading = !can_keep
@@ -528,14 +532,17 @@ pub fn CombatWindow.show(mut own: CombatWindow, on_screen: Option<OnScreen>) -> 
     }
     let made = own.pending.remove(at) catch { std.NotFound {} => return .Loading }
     own.is_loading = false
+    own.branch = now.branch
     if own.keep(made) { .Fresh } else { .Closed }
 }
 /// A pause or a jump leaves the last whole map window in place until its replacement is ready.
 /// A new history, country or selection cannot borrow it. Pages have their own fixed hour.
+/// A history goes through several sessions, and a hand that drags over the border of two would see the window go. A state or a region is the same place in both; the number of a battle may be another battle's.
 priv fn CombatWindow.can_keep(own: CombatWindow, now: OnScreen) -> bool {
     if own.answer.is_empty() || own.asked.is_empty() { return false }
     let last: view Answer = own.answer[0]
-    last.is_shown && now.viewer == .Some(last.viewer) && last.at.run == now.at.run && last.ask.same_choices(own.asked[0])
+    let goes_on = last.at.run == now.at.run || now.branch is .Some(_) && own.branch == now.branch && last.ask.selection is .State(_) | .AirRegion(_) | .NavalRegion(_)
+    last.is_shown && now.viewer == .Some(last.viewer) && goes_on && last.ask.same_choices(own.asked[0])
 }
 /// Whether the hour was read, and names pictures that were not there then.
 pub fn CombatWindow.lacks_what_it_names(own: CombatWindow, now: OnScreen) -> bool { own.pending.any({ made => own.is_asked(made.ask) && now.accepts(made.viewer) && made.seek == now.seek && made.at == now.at && made.is_lacking }) }
