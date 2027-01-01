@@ -385,6 +385,16 @@ class Repository(unittest.TestCase):
         self.assertTrue(here)
         self.assertEqual([job.name for job in here if ci.compiles(job) or re.search(r"(^|-)tests?($|-)", job.name)], [])
 
+    def test_what_only_tells_before_a_push_takes_no_machine(self):
+        ctx, values, _, base = ci.plan("check", "HEAD", everything=True)
+        ctx.changed = {"pkg/map/a.blood"}
+        decisions = [ci.decide(job, ctx, "check") for job in ctx.pipeline.jobs]
+        self.assertEqual([(decision.job.name, decision.arguments) for decision in decisions if decision.job.here_only and decision.state == "run"], [("lint-touched", ["pkg/map"])])
+        args = argparse.Namespace(tier="check", base="HEAD", exact_base=False, everything=True, draft=False, tested=False, github_output=None)
+        with patch.object(ci, "plan", return_value=(ctx, values, decisions, base)), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(ci.changes(args), 0)
+        self.assertNotIn("lint-touched", said.getvalue())
+
     def test_what_is_built_goes_to_the_windows_machine_with_all_that_it_needs(self):
         jobs = workflow("ci-machine")["jobs"]
         self.assertEqual([(jobs[name]["runs-on"], jobs[name].get("needs"), jobs[name]["if"]) for name in ("windows", "early")],

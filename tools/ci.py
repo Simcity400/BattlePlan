@@ -30,6 +30,8 @@ A job in tools/ci.toml, for whoever adds one. Put it in its sorted place and tou
                        builds them first, as they are released, and {programs} is the folder they lie in
     shards = 4         on so many runners; {shard} is AT/COUNT. Tests of packages take fewer when a change reaches few of them
     ci-only = true     left out of `check`
+    here-only = true   in `check` alone: it tells before a push what a job of GitHub's would refuse, and looks at what changed even when
+                       that job looks at everything
     after-draft = true held back while a pull request is a draft, whose `check` fails until it ran
 """
 import argparse
@@ -63,7 +65,7 @@ ORDER = ("fail", "not run", "pass", "skipped", "later", "ci only")
 SAID = re.compile(r"(?m)^\d+ tests in \d+ files for .*$|^\d+ s of tests in [\s\S]*")
 EXIT = {"success": 0, "failure": 1, "error": 2}
 UNCHANGED = "no input changed since the base"
-FIELDS = {"name", "group", "tier", "toolchain", "kind", "reach", "inputs", "shared", "command", "whole", "base", "package", "programs", "shards", "ci-only", "after-draft"}
+FIELDS = {"name", "group", "tier", "toolchain", "kind", "reach", "inputs", "shared", "command", "whole", "base", "package", "programs", "shards", "ci-only", "here-only", "after-draft"}
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,7 @@ class Job:
     programs: tuple
     shards: int
     ci_only: bool
+    here_only: bool
     after_draft: bool
     definition: str
 
@@ -134,7 +137,7 @@ def load_pipeline(text):
         names.add(name)
         listed = {key: tuple(table.get(key, ())) for key in ("command", "inputs", "shared", "whole", "programs")}
         jobs.append(Job(name=name, group=table["group"], tier=table["tier"], toolchain=table["toolchain"], kind=table.get("kind", "command"), reach=table.get("reach", ""),
-                        base=table.get("base", False), package=table.get("package", ""), shards=table.get("shards", 1), ci_only=table.get("ci-only", False),
+                        base=table.get("base", False), package=table.get("package", ""), shards=table.get("shards", 1), ci_only=table.get("ci-only", False), here_only=table.get("here-only", False),
                         after_draft=table.get("after-draft", False), **listed,
                         definition=json.dumps([table, data["toolchain"][table["toolchain"]], groups[table["group"]]], sort_keys=True)))
     frame = json.dumps({key: value for key, value in data.items() if key != "job"}, sort_keys=True)
@@ -212,7 +215,7 @@ def decide(job, ctx, tier):
 
 
 def decide_inputs(job, ctx):
-    wide, inputs = ctx.everything or widened(ctx, job), matcher(job.inputs)
+    wide, inputs = not job.here_only and (ctx.everything or widened(ctx, job)), matcher(job.inputs)
     if job.kind == "files":
         files = sorted(path for path in (ctx.tree if wide else ctx.changed & ctx.tree) if inputs(path))
         return Decision(job, "run", f"{len(files)} files", files, wide) if files else Decision(job, "skipped", UNCHANGED)
@@ -499,6 +502,7 @@ def start_early(legs):
 def changes(args):
     """The workflow's `changes` job: each job's gate, and the runners."""
     ctx, values, decisions, base = plan(args.tier, args.base, exact=args.exact_base, everything=args.everything)
+    decisions = [decision for decision in decisions if not decision.job.here_only]
     for decision in decisions:
         print(f"  {decision.state:8} {decision.job.name:22} {decision.job.group:14} {decision.detail}")
     if args.tested:

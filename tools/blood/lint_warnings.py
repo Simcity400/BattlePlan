@@ -33,34 +33,49 @@ def compare(found, listed, prior):
     return int(any(differences for _, differences in changes))
 
 
-def check(command, base):
-    done = subprocess.run([*command, "--json"], stdout=subprocess.PIPE, encoding="utf-8")
-    if done.returncode not in (0, 1):
-        print(done.stdout, end="")
-        return done.returncode
+def complete(code, text):
+    """The linter's report, or None, with what it printed, when it did not see everything that was asked."""
+    if code not in (0, 1):
+        print(text, end="")
+        return None
     try:
-        report = json.loads(done.stdout)
+        report = json.loads(text)
     except json.JSONDecodeError:
-        print(done.stdout, end="")
+        print(text, end="")
         raise SystemExit("The linter did not return a complete report")
     if report["refused"] or report["unseen"]:
-        print(done.stdout, end="")
-        return 1
-    found = Counter()
+        print(text, end="")
+        return None
+    if code != int(bool(warnings(report))):
+        raise SystemExit("The linter's exit status disagrees with its report")
+    return report
+
+
+def warnings(report):
+    return Counter((item["file"], item["rule"]) for item in report["findings"] if item["severity"] == "warning")
+
+
+def line(item):
+    return f"{item['file']}:{item['line']}:{item['column']}: warning {item['rule']}: {item['message']}" + (f"\n    {item['suggestion']}" if item["suggestion"] else "")
+
+
+def listed_at(base, listed):
+    """The list as the commit `base` has it, or `listed` when this change brings it."""
+    if subprocess.check_output(["git", "ls-tree", "--name-only", base, "--", LIST]):
+        return counts(subprocess.check_output(["git", "show", f"{base}:./{LIST.as_posix()}"], encoding="utf-8"))
+    print(f"{LIST} is introduced in this change")
+    return listed
+
+
+def check(command, base):
+    done = subprocess.run([*command, "--json"], stdout=subprocess.PIPE, encoding="utf-8")
+    report = complete(done.returncode, done.stdout)
+    if report is None:
+        return done.returncode or 1
     for item in report["findings"]:
         if item["severity"] == "warning":
-            found[item["file"], item["rule"]] += 1
-            print(f"{item['file']}:{item['line']}:{item['column']}: warning {item['rule']}: {item['message']}")
-            if item["suggestion"]:
-                print(f"    {item['suggestion']}")
-    if done.returncode != int(bool(found)):
-        raise SystemExit("The linter's exit status disagrees with its report")
+            print(line(item))
     listed = counts(LIST.read_text(encoding="utf-8"))
-    present = subprocess.check_output(["git", "ls-tree", "--name-only", base, "--", LIST])
-    if present:
-        prior = counts(subprocess.check_output(["git", "show", f"{base}:./{LIST.as_posix()}"], encoding="utf-8"))
-    else:
-        print(f"{LIST} is introduced in this change")
-        prior = listed
+    prior = listed_at(base, listed)
     sys.stdout.flush()
-    return compare(found, listed, prior)
+    return compare(warnings(report), listed, prior)
