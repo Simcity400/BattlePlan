@@ -59,6 +59,8 @@ pub struct WindowHour {
     /// What the still map lacks of the windows of the files that it is laid out with (`Bindings.lacks_parts`): one or none.
     pub parts: Vec<map.gui.sprites.Wanted> = []
 }
+/// Whether an open window would be written anew for what has come since.
+pub fn WindowHour.is_outdated(made: WindowHour, now: StillStamp) -> bool { made.still.is_outdated(now, made.is_full) }
 /// What the still map lacks for it, for whoever reads that: none where it is nothing. What it has looked for in vain is noted there already (`Sprites.is_asked`).
 pub fn WindowHour.lacked(made: WindowHour) -> Option<map.gui.sprites.Wanted> {
     if made.parts.is_empty() && !made.is_lacking { return .None }
