@@ -281,11 +281,8 @@ pub struct FirstHour {
 
 /// Lays what was read for it into the state of that hour, for the clicks on it and the play that begins there.
 pub fn FirstHour.lay_in(mut first: FirstHour, on: record.file.Recording, shelf: record.hour.StateShelf) { shelf.lay(on, first.at, std.mem.replace(mut first.planes, [])) }
-/// What this hour shows of the game's pictures. `held`: of the same reading.
-pub fn FirstHour.shown(first: FirstHour, held: Held) -> map.world.FirstShown {
-    let hour = first.columns.look(held.history)
-    map.world.FirstShown { flags: map.layers.counters.flags_of(hour), kinds: map.counters.land.kinds_of(hour) }
-}
+/// By country the names of the flags that this hour shows. `held`: of the same reading.
+pub fn FirstHour.flags(first: FirstHour, held: Held) -> Vec<Vec<str>> { map.layers.counters.flags_of(first.columns.look(held.history)) }
 
 /// Higher than anything that the map draws only near the ground.
 priv const ABOVE_ALL: map.layers.run.Heights = map.layers.run.Heights { height: std.f32.MAX, target: .None }

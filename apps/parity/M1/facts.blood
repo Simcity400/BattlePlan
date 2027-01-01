@@ -220,8 +220,7 @@ priv fn recorded_texts(basis: map.world.Basis, english: content.texts.localisati
 
 priv fn sheet(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
     let sprites = content.graphics.gfx.read(basis.layers()) catch { failure => fail failed(failure) }
-    let read = map.base.TypeAtlas.read(basis.layers(), sprites, basis.decode) catch { failure => fail failed(failure) }
-    let _ = read.atlas.lay(map.base.TypeFilesRead.of(read.atlas.take_asked(true), basis.layers(), basis.decode), mut read.warnings)
+    let read = map.base.TypeAtlas.read(basis.layers(), sprites, basis.decode)
     let atlas: view map.base.TypeAtlas = read.atlas
     let lines: Vec<str> = ["${atlas.size[0]} ${atlas.size[1]} ${atlas.len()}"]
     for name in sprites.names() {
@@ -247,7 +246,7 @@ priv fn sheet(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken
     for name in ["GFX_div_templ_12_small", "GFX_div_templ_012_small", "GFX_div_templ__small", "GFX_div_templ_32768_small", "GFX_div_templ_32767_small", "GFX_unit_x_icon_medium_white", "x"] { lines.push("$name ${map.base.is_counter_picture(name)} ${atlas.declares(name)}") }
     for warning in read.warnings { lines.push(warning.clone()) }
     out.lines("counter pictures", lines)
-    out.put("counter picture sheet", atlas.picture.pixels)
+    out.put("counter picture sheet", read.picture.pixels)
 }
 
 priv fn sites(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {

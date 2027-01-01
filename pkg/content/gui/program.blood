@@ -127,7 +127,8 @@ priv fn Sources.file(mut sources: Sources, layers: content.layers.Layers, path: 
             return Result<Option<(Vec<u8>, Program, Vec<Vec<u8>>)>, content.Refused>.Ok(own)
         }
         let errors = sources.errors.len()
-        let read = try sources.read_file(layers, path, is_plain)
+        // Without help from other threads: whoever waits for it could be given one of those who wait here.
+        let read = provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } { try sources.read_file(layers, path, is_plain) }
         // One that could not be read may be there the next time.
         if read is .Ok(own) && sources.errors.len() == errors { held.insert(key, own.clone()) }
         read

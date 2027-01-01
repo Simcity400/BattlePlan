@@ -216,9 +216,5 @@ fn Portraits.shown_name(portraits: Portraits, own: map.reads.counters.Portrait) 
 }
 
 /// Pictures that have to be read, for any thread.
-pub struct PortraitsAsked { shelf: map.gui.sprites.Shelf, kinds: Vec<(u32, str)> }
-pub fn PortraitsAsked.is_empty(asked: PortraitsAsked) -> bool { !asked.shelf.is_waiting() && asked.kinds.is_empty() }
-/// What was read of them, until `LandCounters.arrive`.
-pub struct PortraitsRead { shelf: map.gui.sprites.ShelfDelivery, kinds: map.base.TypeFilesRead }
-/// Nobody wants it any more.
-pub fn PortraitsRead.discard(own: PortraitsRead) needs { wgpu.Gpu } { own.shelf.discard() }
+pub struct PortraitsAsked { shelf: map.gui.sprites.Shelf }
+pub fn PortraitsAsked.is_empty(asked: PortraitsAsked) -> bool { !asked.shelf.is_waiting() }

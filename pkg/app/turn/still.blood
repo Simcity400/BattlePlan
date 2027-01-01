@@ -69,8 +69,8 @@ fn StillBase.close(move base: StillBase, shaders: shade.Store) {
 /// What a load finds of the map before.
 @derive(Copy)
 struct StillHad { base: view StillBase, editing: bool = false, stage: Option<view Stage> = .None }
-/// What the parts of a changed map are made with while the one before is still drawn: the new one takes its place only when it is whole. `refused`: the parts that the one before lacks too. `first`: what it shows.
-struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, first: map.world.FirstShown, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow>, door: PictureDoor }
+/// What the parts of a changed map are made with while the one before is still drawn: the new one takes its place only when it is whole. `refused`: the parts that the one before lacks too. `flags`: those that it shows.
+struct Stage { hand: view wgpu.Card, passes: view shade.Passes, format: wgpu.TextureFormat, refused: Vec<map.world.Step>, flags: Vec<Vec<str>>, inbox: view Inbox, view_: Option<LiveAsk>, windows: Vec<map.input.OpenWindow>, door: PictureDoor }
 /// The new map as it takes the place of the one before: its parts, and one live map that has been laid out and drawn where nobody saw it. None: the live map is opened behind the exchange, as at a first load.
 linear struct Finished { parts: map.world.Parts, live: Vec<LiveThere> }
 fn Finished.discard(move own: Finished) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
@@ -133,7 +133,7 @@ priv fn Stage.read(stage: Stage, before: map.world.Basis, basis: map.world.Basis
     let shown = map.world.needed(basis, load.opening.options, map.layers.run.Heights { height, target: .None }, true)
     let first = map.world.before_picture(shown)
     let order: Vec<Vec<map.world.Step>> = [first.clone(), [step for step in shown if !first.contains(step)]]
-    let ahead = map.world.ViewAhead { passes: stage.passes, quality: quality_of(ask.shown.graphics), format: stage.format, first: stage.first.clone() }
+    let ahead = map.world.ViewAhead { passes: stage.passes, quality: quality_of(ask.shown.graphics), format: stage.format, flags: stage.flags.clone() }
     let by_card = std.sync.Channel.unbounded<str>()
     let given = map.world.LoadGiven { basis, card: stage.hand, shaders, ask: load, stop: .Some(stop), ahead: .Some(ahead), marks: .Some(stage.inbox.marks), refused_by_card: .Some(by_card) }
     let (raw, sent) = (std.sync.Channel.unbounded<map.world.Arrival>(), std.sync.Channel.unbounded<map.world.Arrival>())
@@ -176,9 +176,9 @@ priv fn staged(move from_: std.sync.Channel<map.world.Arrival>) -> Vec<map.world
 }
 priv fn discard_parts(move parts: Vec<map.world.Arrival>) needs { wgpu.Gpu } { for one in move parts { one.discard() } }
 /// The hours of one recording for the map. `hand`: a file of its own, so nothing that reads here is waited for by the app, and its state is that of `held` also while the app has gone on to another
-/// one. `first`: the hour that was read first, until a map has taken it; one or none. `shown`: what it shows of pictures that are read one by one.
+/// one. `first`: the hour that was read first, until a map has taken it; one or none. `flags`: by country the names of those that it shows.
 /// Keep the opening place through resizes. The first read and the first passes use the fitted height.
-linear struct StillHours { hand: campaign.open.Hand, line: record.hour.Line, held: map.view.Held, next: Vec<map.view.Held> = [], first: Vec<map.view.FirstHour>, shown: map.world.FirstShown, capture: record.file.CaptureMode, partial: Option<str>, place: settings.map.Place, heights: map.layers.run.Heights }
+linear struct StillHours { hand: campaign.open.Hand, line: record.hour.Line, held: map.view.Held, next: Vec<map.view.Held> = [], first: Vec<map.view.FirstHour>, flags: Vec<Vec<str>>, capture: record.file.CaptureMode, partial: Option<str>, place: settings.map.Place, heights: map.layers.run.Heights }
 fn StillHours.close(move hours: StillHours) needs { std.sys.Fs } {
     let StillHours { hand, .. } = move hours
     hand.close()
@@ -797,8 +797,8 @@ fn first_hours(ask: StillAsk, move hand: campaign.open.Hand, basis: map.world.Ba
     let heights = map.layers.run.Heights { height, target: .None }
     // Live recordings keep all hours so follow/can_follow completes; finished campaigns hold far columns whole-campaign and near-only columns around the hand.
     if !ask.line.live { held.hold_near() }
-    let shown = first.shown(held)
-    StillHours { hand: move hand, line: ask.line.clone(), held, first: [first], shown, capture: ask.capture, partial: ask.partial.clone(), place, heights }
+    let flags = first.flags(held)
+    StillHours { hand: move hand, line: ask.line.clone(), held, first: [first], flags, capture: ask.capture, partial: ask.partial.clone(), place, heights }
 }
 /// A history that is open has an hour at least.
 fn moment_near(line: record.hour.Line, hour: i32) -> map.hour.Moment {

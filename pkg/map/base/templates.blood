@@ -48,12 +48,10 @@ struct TypeCells {
     size: [f32; 2]
     /// From a frame to the next one.
     step: [f32; 2]
-    /// Its place among the sheet's files.
-    file: u32 = 0
 }
 
-/// Where every frame lies in the sheet, and the sheet itself, a picture of four bytes a pixel, as far as it is read. Where each picture lies is known from their sizes alone. Hundreds of files hold them, and the counters
-/// of an hour show some twenty: so a file is read once somebody needs it, and the others when nobody waits.
+/// Where every frame lies in the sheet. The sheet itself is a picture of four bytes a pixel.
+@derive(Eq)
 pub struct TypeAtlas {
     pub size: [u32; 2]
     /// By their first numbers, and how many numbers there are.
@@ -64,10 +62,6 @@ pub struct TypeAtlas {
     declared: std.BTreeSet<str>
     /// Whether the recording cannot rule out chosen pictures that it does not name.
     uncertain: bool
-    pub picture: content.image.Rgba = content.image.Rgba { width: 0, height: 0, pixels: [] }
-    files: Vec<TypeFile> = []
-    /// How many of them may still come.
-    left: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -78,80 +72,12 @@ pub struct TypeSheet {
     pub grid: [i32; 2]
 }
 
-/// The sheet, and what could not be drawn.
-pub struct TypeAtlasRead { pub atlas: TypeAtlas, pub warnings: Vec<str> }
-
-/// `is_tried`: somebody has read it. One that is neither here nor refused then was kept from us by the system, which says nothing about the file: whoever shows it next asks once more. `is_refused`: it has no picture for
-/// the sheet, so a counter shows none.
-struct TypeFile { path: str, size: [u32; 2], corners: Vec<[u32; 2]>, is_here: bool = false, is_tried: bool = false, is_refused: bool = false, is_asked: std.sync.Atomic<u32> }
-/// Files by their places among the sheet's, with what was read of them.
-pub struct TypeFilesRead { files: Vec<(u32, str)>, found: Vec<SheetFile> }
-pub fn TypeFilesRead.is_empty(own: TypeFilesRead) -> bool { own.files.is_empty() }
-
-pub fn TypeAtlas.is_whole(atlas: TypeAtlas) -> bool { atlas.left == 0 }
-/// Whether a file was read, or there is none to read.
-pub fn TypeAtlas.has_any(atlas: TypeAtlas) -> bool { atlas.left == 0 || atlas.left < atlas.files.len() }
-/// Whether the picture of a cell lies in the sheet. One that may still come is asked for, from any thread.
-pub fn TypeAtlas.shows(atlas: TypeAtlas, cell: u32) -> bool {
-    let file: view TypeFile = atlas.files[atlas.cells_of(cell).file.to_u64()]
-    if !file.is_here && !file.is_refused { file.is_asked.store(1u32, .Relaxed) }
-    file.is_here
-}
-/// Whether somebody looked for one in vain. A look at each file until all are here.
-pub fn TypeAtlas.is_waiting(atlas: TypeAtlas) -> bool {
-    if atlas.left == 0 { return false }
-    for at in 0..atlas.files.len() { if atlas.files[at].is_asked.load(.Relaxed) != 0 { return true } }
-    false
-}
-/// Those files, or with `and_rest` all that nobody has tried to read yet.
-pub fn TypeAtlas.take_asked(mut atlas: TypeAtlas, and_rest: bool) -> Vec<(u32, str)> {
-    let files: Vec<(u32, str)> = []
-    for at in 0..atlas.files.len() {
-        let is_asked = atlas.files[at].is_asked.swap(0u32, .Relaxed) != 0
-        if atlas.files[at].is_here || atlas.files[at].is_refused { continue }
-        if is_asked || and_rest && !atlas.files[at].is_tried { files.push((at.to_u32(), atlas.files[at].path.clone())) }
-    }
-    files
-}
-/// Reads them side by side. On a thread that doesn't draw.
-pub fn TypeFilesRead.of(files: Vec<(u32, str)>, layers: content.layers.Layers, decode: content.image.Decode) -> TypeFilesRead needs { content.Reading } {
-    let recorded = layers.without_overlays()
-    TypeFilesRead { files: files.clone(), found: std.tasks.par_map(files) { file => read_sheet(layers, recorded, file.1, decode) } }
-}
-/// Lays them into their cells. Whether the sheet is another one now; `warnings` says once of each file why it is not in it.
-pub fn TypeAtlas.lay(mut atlas: TypeAtlas, read: TypeFilesRead, mut warnings: Vec<str>) -> bool {
-    let is_news = false
-    for at in 0..read.found.len() {
-        let file = read.files[at].0.to_u64()
-        if atlas.files[file].is_here || atlas.files[file].is_refused { continue }
-        let refused: Option<(str, bool)> = match read.found[at] {
-            .Read(image) => if [image.width, image.height] == atlas.files[file].size { .None } else { .Some(("it is ${image.width} x ${image.height} now and was ${atlas.files[file].size[0]} x ${atlas.files[file].size[1]}", false)) }
-            .Sized(_) => .Some(("it was not read", false))
-            .Refused { kind, why } => .Some(("$kind: $why", kind == READ_FAILED))
-        }
-        let is_first = !atlas.files[file].is_tried
-        atlas.files[file].is_tried = true
-        if refused is .Some((why, is_for_now)) {
-            if is_first { warnings.push("Counter unit-type picture ${read.files[at].1} is not drawn: $why") }
-            if !is_for_now {
-                atlas.files[file].is_refused = true
-                atlas.left -= 1
-            }
-            continue
-        }
-        let .Read(image) = read.found[at] else { continue }
-        let (span, row) = (image.width.to_u64() * 4, atlas.picture.width.to_u64() * 4)
-        for corner in atlas.files[file].corners {
-            for line in 0..image.height.to_u64() {
-                let to = (corner[1].to_u64() + line) * row + corner[0].to_u64() * 4
-                sys.bytes.copy(mut atlas.picture.pixels[to..to + span], image.pixels[line * span..(line + 1) * span])
-            }
-        }
-        atlas.files[file].is_here = true
-        atlas.left -= 1
-        is_news = true
-    }
-    is_news
+/// The sheet, its picture, and what could not be drawn.
+@derive(Eq)
+pub struct TypeAtlasRead {
+    pub atlas: TypeAtlas
+    pub picture: content.image.Rgba
+    pub warnings: Vec<str>
 }
 
 /// Whether a name is that of a small picture on counters.
@@ -198,7 +124,6 @@ pub fn TypeAtlas.len(atlas: TypeAtlas) -> u64 { atlas.count }
 /// A picture's file, or why the sheet does not have it: the kind of fault, and its words.
 enum SheetFile {
     Read(content.image.Rgba)
-    Sized([u32; 2])
     Refused { kind: str, why: str }
 }
 
@@ -212,8 +137,8 @@ struct Wanted {
     kind: str
 }
 
-/// Lays the small pictures side by side, all in cells of the same size. Their sizes are kept from an earlier opening, and then none of their files is opened here.
-pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.gfx.SpriteSet, decode: content.image.Decode) -> TypeAtlasRead needs { content.Reading } fails { content.Failure } {
+/// Reads every small picture beside the others and lays them side by side, all in cells of the same size.
+pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.gfx.SpriteSet, decode: content.image.Decode) -> TypeAtlasRead needs { content.Reading } {
     let wanted: Vec<Wanted> = []
     let paths: Vec<str> = []
     let declared: std.BTreeSet<str> = std.BTreeSet.new()
@@ -227,7 +152,8 @@ pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.g
         let plain: Option<content.gui.native.sprites.Plain> = if sprite.facts.kind is .Plain(_) && sprite.facts.kind.plain() is .Some(own) { .Some(own.to_owned()) } else { .None }
         wanted.push(Wanted { name: sprite.name.clone(), path: sprite.texture.clone(), frames: sprite.frames, plain, kind })
     }
-    let (files, images) = sized_files(layers, paths, decode)?
+    let recorded = layers.without_overlays()
+    let files = std.tasks.par_map(paths) { path => read_sheet(layers, recorded, path, decode) }
     let rejected: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
     let shown: Vec<(u64, u64)> = []
     for at in 0..wanted.len() {
@@ -252,7 +178,7 @@ pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.g
         shown.push((at, place))
     }
     let sizes: Vec<[u32; 2]> = []
-    for (_, file) in shown { sizes.push(if files[file] is .Sized(size) { size } else { [0, 0] }) }
+    for (_, file) in shown { sizes.push(if files[file] is .Read(image) { [image.width, image.height] } else { [0, 0] }) }
     let fitting: Vec<(u64, u64)> = []
     let held = fitting_sheet(sizes, WIDEST_SHEET)
     let frames: u64 = 0
@@ -265,43 +191,7 @@ pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.g
             if held[at] { frames -= sprite.frames.to_u64() }
         }
     }
-    let out = lay_out(wanted, paths, files, fitting, rejected, move declared, sprites)
-    // Whoever had to find out the sizes has the pictures as well.
-    if !images.is_empty() {
-        let all = TypeFilesRead { files: [], found: [] }
-        for at in 0..out.atlas.files.len() {
-            let path = out.atlas.files[at].path.clone()
-            all.found.push(images[paths.find_index({ own => own == path }) ?? 0].clone())
-            all.files.push((at.to_u32(), path))
-        }
-        let _ = out.atlas.lay(all, mut out.warnings)
-    }
-    out
-}
-/// The kind of a file that the system did not let us read.
-priv const READ_FAILED: str = "texture read failed"
-/// How large the picture in each file is, or why the sheet does not have it; and the pictures themselves, where they had to be read for that.
-fn sized_files(layers: content.layers.Layers, paths: Vec<str>, decode: content.image.Decode) -> (Vec<SheetFile>, Vec<SheetFile>) needs { content.Reading } fails { content.Failure } {
-    let recorded = layers.without_overlays()
-    let read: Vec<SheetFile> = []
-    let named = std.crypto.sha256(std.bytes.of_str(std.text.join(paths, "\n")))
-    // With visual mods a file may have two answers, and what is shown hangs on both.
-    let sizes: Vec<[u32; 2]> = if layers.shows_visual_mods() {
-        read = std.tasks.par_map(paths) { path => read_sheet(layers, recorded, path, decode) }
-        sizes_of(read)
-    } else {
-        layers.kept("counter-sizes", "1 ${decode.force_pow2_textures} ${content.kept.tag(named)}", { stack =>
-            read = std.tasks.par_map(paths) { path => read_sheet(stack, .None, path, decode) }
-            .Ok(sizes_of(read))
-        })?
-    }
-    if sizes.len() != paths.len() { fail content.Failure.invalid("the sizes of the counters' pictures are ${sizes.len()} for ${paths.len()} files") }
-    let files: Vec<SheetFile> = []
-    for at in 0..paths.len() {
-        let own: SheetFile = if read.len() == paths.len() { read[at].clone() } else if sizes[at] == [0, 0] { read_sheet(layers, recorded, paths[at], decode) } else { .Sized(sizes[at]) }
-        files.push(if own is .Read(image) { .Sized([image.width, image.height]) } else { own })
-    }
-    (files, read)
+    lay_out(wanted, files, fitting, rejected, move declared, sprites)
 }
 /// More texels in a direction than a graphics card of the game's level takes.
 priv const WIDEST_SHEET: u32 = 16_384
@@ -334,8 +224,6 @@ fn fitting_sheet(sizes: [[u32; 2]], most: u32) -> Vec<bool> {
     held
 }
 
-priv fn sizes_of(files: Vec<SheetFile>) -> Vec<[u32; 2]> { [if file is .Read(image) { [image.width, image.height] } else { [0, 0] } for file in files] }
-
 /// Counts a picture among those that are left out for the same reason.
 priv fn refuse(mut rejected: std.BTreeMap<str, Vec<str>>, why: str, name: str) {
     let names = rejected.remove(why) ?? []
@@ -344,32 +232,31 @@ priv fn refuse(mut rejected: std.BTreeMap<str, Vec<str>>, why: str, name: str) {
 }
 
 /// Puts the pictures that were read into rows of cells.
-priv fn lay_out(wanted: Vec<Wanted>, paths: Vec<str>, files: Vec<SheetFile>, shown: Vec<(u64, u64)>, rejected: std.BTreeMap<str, Vec<str>>, move declared: std.BTreeSet<str>, sprites: content.graphics.gfx.SpriteSet) -> TypeAtlasRead {
+priv fn lay_out(wanted: Vec<Wanted>, files: Vec<SheetFile>, shown: Vec<(u64, u64)>, rejected: std.BTreeMap<str, Vec<str>>, move declared: std.BTreeSet<str>, sprites: content.graphics.gfx.SpriteSet) -> TypeAtlasRead {
     let across = cells_across(shown.len().to_u32())
     let (columns, rows) = (across[0], across[1])
     let cell: [u32; 2] = [1, 1]
-    for (_, file) in shown { if files[file] is .Sized(own) { cell = [std.num.max(cell[0], own[0]), std.num.max(cell[1], own[1])] } }
+    for (_, file) in shown { if files[file] is .Read(image) { cell = [std.num.max(cell[0], image.width), std.num.max(cell[1], image.height)] } }
     let size = [columns * cell[0], rows * cell[1]]
-    let (cells, own_files): (Vec<TypeCells>, Vec<TypeFile>) = ([], [])
-    let place_of: Map<u64, u32> = Map.new()
+    let pixels = Vec.filled(size[0].to_u64() * size[1].to_u64() * 4, 0u8)
+    let cells: Vec<TypeCells> = []
     let count: u64 = 0
     let icons: std.BTreeMap<str, TypeSheet> = std.BTreeMap.new()
     for place in 0..shown.len() {
         let (at, file) = shown[place]
         let sprite: view Wanted = wanted[at]
-        let .Sized(extent) = files[file] else { continue }
+        let .Read(image) = files[file] else { continue }
         let .Some(plain) = sprite.plain else { continue }
         let corner = [place.to_u32() % columns * cell[0], place.to_u32() / columns * cell[1]]
-        let known = place_of.get_cloned(file) ?? own_files.len().to_u32()
-        if known.to_u64() == own_files.len() {
-            own_files.push(TypeFile { path: paths[file].clone(), size: extent, corners: [], is_asked: std.sync.Atomic.new(0u32) })
-            place_of.insert(file, known)
+        let span = image.width.to_u64() * 4
+        for row in 0..image.height.to_u64() {
+            let to = ((corner[1].to_u64() + row) * size[0].to_u64() + corner[0].to_u64()) * 4
+            sys.bytes.copy(mut pixels[to..to + span], image.pixels[row * span..(row + 1) * span])
         }
-        own_files[known.to_u64()].corners.push(corner)
-        icons.insert(sprite.name.clone(), TypeSheet { first: count.to_u32(), frames: sprite.frames, texture: extent, grid: plain.grid() })
-        let own = content.gui.native.resources.frame_geometry(plain, extent)
+        icons.insert(sprite.name.clone(), TypeSheet { first: count.to_u32(), frames: sprite.frames, texture: [image.width, image.height], grid: plain.grid() })
+        let own = content.gui.native.resources.frame_geometry(plain, [image.width, image.height])
         let step: [f32; 2] = match plain.frame_direction { 0 | 2 => [own[0], 0.0], 1 => [0.0, own[1]], _ => [0.0, 0.0] }
-        cells.push(TypeCells { first: count.to_u32(), corner: [corner[0].to_f32(), corner[1].to_f32()], size: own, step, file: known })
+        cells.push(TypeCells { first: count.to_u32(), corner: [corner[0].to_f32(), corner[1].to_f32()], size: own, step })
         count += sprite.frames.to_u64()
     }
     let warnings: Vec<str> = []
@@ -383,12 +270,12 @@ priv fn lay_out(wanted: Vec<Wanted>, paths: Vec<str>, files: Vec<SheetFile>, sho
     }
     let uncertain = sprites.misses() is .Some(_)
     if sprites.misses() is .Some(why) { warnings.push("Counter unit-type custom counter icons the recording does not declare are not recorded: $why; $hidden") }
-    TypeAtlasRead { atlas: TypeAtlas { size, cells, count, icons, declared, uncertain, picture: content.image.Rgba { width: size[0], height: size[1], pixels: Vec.filled(size[0].to_u64() * size[1].to_u64() * 4, 0u8) }, left: own_files.len(), files: own_files }, warnings }
+    TypeAtlasRead { atlas: TypeAtlas { size, cells, count, icons, declared, uncertain }, picture: content.image.Rgba { width: size[0], height: size[1], pixels }, warnings }
 }
 
 /// Reads one picture as plain pixels.
 priv fn read_sheet(layers: content.layers.Layers, recorded: Option<content.layers.Layers>, path: str, decode: content.image.Decode) -> SheetFile needs { content.Reading } {
-    let found = content.gui.native.resources.stack_texture_or_recorded(layers, recorded, path, decode) catch { content.Failure { why, .. } => return .Refused { kind: READ_FAILED.clone(), why } }
+    let found = content.gui.native.resources.stack_texture_or_recorded(layers, recorded, path, decode) catch { content.Failure { why, .. } => return .Refused { kind: "texture read failed", why } }
     match found {
         .Ok(texture) => {
             let flat: Option<str> = match texture.image.format { .Bc1 | .Bc2 | .Bc3 | .Rgba8 => .None, .B5G6R5 | .B5G5R5A1 => .Some("16-bit format has no counter-icon CPU expansion"), _ => .Some("BC7 has no counter-icon CPU expansion") }

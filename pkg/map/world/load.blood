@@ -45,11 +45,8 @@ pub fn LoadGiven.begin_mark(given: LoadGiven) -> Option<sys.marks.From> needs { 
 pub fn LoadGiven.end_mark(given: LoadGiven, from: Option<sys.marks.From>, what: str) needs { sys.process.Native } { if given.marks is .Some(marks) && from is .Some(begun) { marks.end(begun, { => what.clone() }) } }
 
 /// For which view pipelines are made while the parts are read. `relief`: the one that is there already, one or none; whatever stands on the ground is drawn with its pictures.
-/// `first`: what the first hour shows of pictures that are read one by one.
-pub struct ViewAhead { pub passes: view shade.Passes, pub quality: map.ground.Quality, pub format: wgpu.TextureFormat, pub relief: Vec<Relief> = [], pub first: FirstShown = FirstShown.default() }
-/// By country the names of its flag, and the kinds of divisions and guns (`map.view.FirstHour.shown`).
-@derive(Default)
-pub struct FirstShown { pub flags: Vec<Vec<str>> = [], pub kinds: Vec<map.counters.land.KindAsked> = [] }
+/// `flags`: by country the names of those that the first hour shows (`map.view.FirstHour.flags`).
+pub struct ViewAhead { pub passes: view shade.Passes, pub quality: map.ground.Quality, pub format: wgpu.TextureFormat, pub relief: Vec<Relief> = [], pub flags: Vec<Vec<str>> = [] }
 /// The shader files of a part's models as they were read for the view that opens first, and for which quality.
 struct KnownShaders { quality: map.ground.Quality, effects: Vec<map.models.KnownEffects> }
 
@@ -484,10 +481,10 @@ pub fn read_in_order(given: LoadGiven, order: [Vec<Step>], arrivals: std.sync.Ch
     let others = std.sync.Mutex.new(OtherEffects { read: Map.new() })
     let drafts = Drafts.new()
     let lent = LoadGiven { others: .Some(others), drafts: .Some(drafts), ..given }
-    if given.ahead is .Some(view_) && !view_.first.flags.is_empty() && order.any({ steps => steps.contains(.Sprites) }) {
+    if given.ahead is .Some(view_) && !view_.flags.is_empty() && order.any({ steps => steps.contains(.Sprites) }) {
         let _ = beside({ =>
             let from = given.begin_mark()
-            map.gui.sprites.read_flags_ahead(lent, view_.first.flags, drafts.flags)
+            map.gui.sprites.read_flags_ahead(lent, view_.flags, drafts.flags)
             given.end_mark(from, "flags of the first hour read")
             true
         }, { => std.tasks.parallel_for(width) { _ => work_at(level, lent, running, tickets, unopened, arrivals) } })

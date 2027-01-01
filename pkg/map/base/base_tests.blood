@@ -421,62 +421,6 @@ test "a picture says which file it was made of behind a broken one that stands a
     }
 }
 
-priv fn cell_file(path: str, left: u32) -> TypeFile { TypeFile { path: path.clone(), size: [2, 2], corners: [[left, 0u32]], is_asked: std.sync.Atomic.new(0u32) } }
-test "a counter's picture that the system keeps from us is asked for again by who shows it next, and a broken one is told once and never asked for" {
-    let atlas = TypeAtlas {
-        size: [4, 2], count: 2, icons: std.BTreeMap.new(), declared: std.BTreeSet.new(), uncertain: false
-        cells: [TypeCells { first: 0, corner: [0.0, 0.0], size: [2.0, 2.0], step: [0.0, 0.0] }, TypeCells { first: 1, corner: [2.0, 0.0], size: [2.0, 2.0], step: [0.0, 0.0], file: 1 }]
-        picture: content.image.Rgba { width: 4, height: 2, pixels: Vec.filled(32, 0u8) }, files: [cell_file("one", 0), cell_file("other", 2)], left: 2
-    }
-    let warnings: Vec<str> = []
-    assert !atlas.shows(0) && !atlas.shows(1) && atlas.is_waiting() && atlas.take_asked(false).len() == 2 && !atlas.is_waiting()
-    let files: Vec<(u32, str)> = [(0u32, "one"), (1u32, "other")]
-    let kept = TypeFilesRead { files: files.clone(), found: [.Refused { kind: "texture read failed", why: "in use" }, .Refused { kind: "texture is undecodable", why: "cut short" }] }
-    assert !atlas.lay(kept, mut warnings) && !atlas.lay(kept, mut warnings) && warnings.len() == 2 && warnings[0].contains("one is not drawn") && warnings[1].contains("cut short")
-    // Nobody asks for it by himself, and the broken one is through.
-    assert atlas.take_asked(true).is_empty() && !atlas.shows(1) && !atlas.is_waiting() && !atlas.is_whole()
-    assert !atlas.shows(0) && atlas.take_asked(false) == [(0u32, "one")]
-    let image = content.image.Rgba { width: 2, height: 2, pixels: Vec.filled(16, 7u8) }
-    assert atlas.lay(TypeFilesRead { files, found: [.Read(image)] }, mut warnings) && atlas.shows(0) && atlas.is_whole() && atlas.picture.pixels[0] == 7 && atlas.picture.pixels[8] == 0 && warnings.len() == 2
-}
-test "a later opening lays the counters' pictures out by their sizes and reads the one that is shown, and another picture is noticed" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
-        let folder = std.r#test.TempDir.with_prefix("battleplan-kinds")?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let root = folder.path().replace("\\", "/")
-        two_players(root)?
-        let (one, other, decode) = ("gfx/texticons/one.tga", "gfx/texticons/other.tga", content.image.Decode { force_pow2_textures: false })
-        let paths = [one.clone(), "gfx/texticons/gone.tga", other.clone()].to_vec()
-        lay_file("$root/mods/north/$one", small_tga(40))?
-        lay_file("$root/mods/north/$other", small_tga(200))?
-        let (told, made): (Vec<str>, Vec<u64>) = ([], [])
-        for turn in 0u32..3 {
-            if turn == 2 { lay_file("$root/mods/north/$one", small_tga(90))? }
-            let mount = mount_of(root, "north")?
-            errdefer { let _ = mount.close() }
-            mount.keep_in("$root/cache", "test")
-            let (files, images) = sized_files(mount.layers(), paths, decode)?
-            told.push(std.text.join([match file { .Sized(size) => "${size[0]} x ${size[1]}", .Refused { kind, .. } => kind.clone(), .Read(_) => "read".clone() } for file in files], ", "))
-            made.push(images.len())
-            if turn == 1 {
-                // Nobody has opened a file for that, and then the one that is asked for alone.
-                let before = (mount.times_read(one), mount.times_read(other))
-                let read = TypeFilesRead.of([(0u32, one.clone())].to_vec(), mount.layers(), decode)
-                let cells = TypeAtlas { size: [4, 2], cells: [], count: 0, icons: std.BTreeMap.new(), declared: std.BTreeSet.new(), uncertain: false, picture: content.image.Rgba { width: 4, height: 2, pixels: Vec.filled(32, 0u8) }, files: [cell_file(one, 0), cell_file(other, 2)], left: 2 }
-                let warnings: Vec<str> = []
-                let is_news = cells.lay(read, mut warnings)
-                let after = (mount.times_read(one), mount.times_read(other))
-                let row: [u8] = cells.picture.pixels[..16]
-                assert before == (0, 0) && after == (1, 0) && is_news && warnings.is_empty() && cells.left == 1 && !cells.is_waiting()
-                assert row == [40u8, 40, 40, 40, 40, 40, 40, 40, 0, 0, 0, 0, 0, 0, 0, 0] && cells.take_asked(true).len() == 1
-            }
-            assert mount.keep_made().is_empty()
-            let _ = mount.close()
-        }
-        assert told == ["2 x 2, texture is missing, 2 x 2", "2 x 2, texture is missing, 2 x 2", "2 x 2, texture is missing, 2 x 2"] && made == [3, 0, 3]
-    }
-}
-
 test "of a name with several endings the file counts that is read, not the one that was asked for" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-endings")?

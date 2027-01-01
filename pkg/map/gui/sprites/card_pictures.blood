@@ -269,12 +269,6 @@ pub fn Art.add_picture(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uplo
     art.version += 1
     own
 }
-/// Fills such a picture once more, with another of the same size and kind.
-pub fn Art.fill_again(art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, own: map.gui.files.PictureId, picture: content.image.Texture) needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let .Some(place) = art.pictures.place(own) else { return }
-    let .Some(stack) = art.pictures.stack(place) else { return }
-    uploads.fill(card, stack.texture, place.layer, picture, stack.format)?
-}
 /// The texture that holds a picture, if it is here.
 fn Art.stack_of(art: Art, picture: map.gui.files.PictureId) -> Option<Stack> { if art.pictures.place(picture) is .Some(place) { art.pictures.stack(place) } else { .None } }
 /// Gives a picture that was put on the card elsewhere its number. No new version: no window waits for it.

@@ -61,7 +61,6 @@ pub fn Shelf.next_frame(mut shelf: Shelf) { shelf.frame += 1 }
 
 /// What was read for a shelf, each picture on the card with its size.
 pub struct ShelfDelivery { paths: Vec<str>, read: Vec<Result<(Stack, [u32; 2]), Unreadable>> = [] }
-pub fn ShelfDelivery.is_empty(own: ShelfDelivery) -> bool { own.paths.is_empty() }
 /// Nobody wants it any more.
 pub fn ShelfDelivery.discard(own: ShelfDelivery) needs { wgpu.Gpu } { for one in own.read { if one is .Ok(held) { held.0.release() } } }
 
