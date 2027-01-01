@@ -252,8 +252,8 @@ priv fn Bench.planned(bench: Bench, destination: str, told: (FilmNews) -> ()) ->
     let schedule = Schedule.of(bench.line, ScheduleAsk.of(config, bench.recipe.by)) catch { NoSchedule { why } => fail bench.failed(why) }
     let length = schedule.length(config)
     let .Some(fits) = app.dialogs.estimate(config, length.seconds, length.frames, need) else { fail bench.failed(PROBE_EMPTY) }
-    // A size that the app chooses itself is one that has room in memory.
-    let size = if config.auto_size { fitting(bench.recipe.memory().at(fits.size)) } else { fits.size }
+    // A size that the app chooses itself is one that the computer carries without the page file. Whoever has named a size gets it as long as the system gives the memory (`Recipe.check_room`).
+    let size = if config.auto_size { fitting(bench.recipe.memory().at(fits.size)) { bytes => sys.process.memory_carries(bytes) } } else { fits.size }
     if size != fits.size {
         let fixed = settings.export.ExportConfig { auto_size: false, width: size[0], height: size[1], ..config }
         let .Some(again) = app.dialogs.estimate(fixed, length.seconds, length.frames, need) else { fail bench.failed(PROBE_EMPTY) }
@@ -277,14 +277,14 @@ priv fn Bench.publish(bench: Bench, move stage: dash.files.Stage, verify: str ->
 }
 /// A way of the film has begun: how many pictures it has, and which encoders have room beside it.
 priv struct Way { frames: u64, admitted: Admitted }
-priv fn Bench.begin(bench: Bench, move pass: Pass, told: (FilmNews) -> ()) -> Way needs { record.file.Reading, std.tasks.Tasks } fails { Ended } {
+priv fn Bench.begin(bench: Bench, move pass: Pass, told: (FilmNews) -> ()) -> Way needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Ended } {
     bench.say(.Draw(pass), told)
     loop {
         let word = bench.hear(told)?
         // The end of the way before may still lie there.
         let .Began { memory, frames } = move word else { continue }
         told(progress(0, frames, bench.recipe.job.config.first_hour(), .Preparing))
-        let admitted = admit(memory) catch { why => fail Ended { why: .Some(why) } }
+        let admitted = admit(memory, true, { bytes => sys.process.memory_fits(bytes) }) catch { why => fail Ended { why: .Some(why) } }
         return Way { frames, admitted }
     }
 }
@@ -549,7 +549,7 @@ priv struct LoopJob { path: str, laid: str, size: [u32; 2], kind: app.film.encod
 priv fn Bench.pack(bench: Bench, job: LoopJob, mut notes: Vec<str>, told: (FilmNews) -> ()) -> u64 needs { app.film.encoder.Encoding, record.file.Reading } fails { Ended } {
     let (gifs, gifs_done) = (std.sync.Channel.unbounded<app.film.encoder.GifJob>(), std.sync.Channel.unbounded<app.film.encoder.GifJob>())
     let (webps, webps_done) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>())
-    let threads = loop_threads(bench.recipe.memory().at(job.drawn_size), [job.kind], job.size, std.num.min(std.tasks.Tasks.width(), job.loops.total.to_u64()))
+    let threads = loop_threads(bench.recipe.memory().at(job.drawn_size), [job.kind], job.size, std.num.min(std.tasks.Tasks.width(), job.loops.total.to_u64())) { bytes => sys.process.memory_carries(bytes) }
     let crew = app.film.encoder.LoopCrew { threads, gifs, gifs_done, webp: codec.webp.Crew { threads, jobs: webps, done: webps_done, stop: bench.halt.encoder.flag() }, stop: bench.halt.encoder.flag() }
     let kind = job.kind
     let made = scope {
@@ -701,7 +701,7 @@ priv fn Bench.sample_bytes(bench: Bench, pass: Pass, length: u64, mut last: Vec<
     let (webp, gif): (app.film.encoder.LoopKind, app.film.encoder.LoopKind) = (.WebP { quality: webp_quality(quality), frame_bytes: .None }, .Gif { colours: palette_of(quality) })
     let (gifs, gifs_done) = (std.sync.Channel.unbounded<app.film.encoder.GifJob>(), std.sync.Channel.unbounded<app.film.encoder.GifJob>())
     let (webps, webps_done) = (std.sync.Channel.unbounded<codec.webp.Job>(), std.sync.Channel.unbounded<codec.webp.Job>())
-    let threads = loop_threads(bench.recipe.memory().at(pass.size), [webp, gif], pass.size, std.num.min(std.tasks.Tasks.width(), length))
+    let threads = loop_threads(bench.recipe.memory().at(pass.size), [webp, gif], pass.size, std.num.min(std.tasks.Tasks.width(), length)) { bytes => sys.process.memory_carries(bytes) }
     let crew = app.film.encoder.LoopCrew { threads, gifs, gifs_done, webp: codec.webp.Crew { threads, jobs: webps, done: webps_done, stop: bench.halt.encoder.flag() }, stop: bench.halt.encoder.flag() }
     let made = scope {
         let first = fork { crew.help_on(webp, threads - 1) }
