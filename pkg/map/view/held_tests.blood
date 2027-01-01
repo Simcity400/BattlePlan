@@ -2846,10 +2846,16 @@ test "only the session in which somebody is lies in the memory at first, another
         assert held.history.follow_bytes(on, .Some(3)) < held.history.follow_bytes(on)
         // Filled by itself, only as far as a play comes in some seconds.
         let next = held.for_session(on, there)
-        assert next.next() is .Some(.Runs) && !next.follows(3)
+        assert next.wants_keys(3) && !next.wants_keys(1) && !next.follows(3)
+        // Two failures on the other side of the border must not keep taking the shown session's turn.
+        for _ in 0..2 {
+            let refused = provide { SilentDrive } { next.read_if(on, .Runs) { _ => true } }
+            assert next.take(refused) is .Some(_) && next.why_unread().is_some()
+            assert !next.wants_keys(3) && next.next() == .Some(.Runs)
+        }
         next.waits_at(there, 1_060)
         fill_all(mut next, on)
-        assert next.follows(3) && !next.follows(1) && next.history.lacks(held.all).is_empty() && next.next() is .None
+        assert next.follows(3) && !next.wants_keys(3) && !next.follows(1) && next.history.lacks(held.all).is_empty() && next.next() is .None
         // The hand comes over the border.
         held.tell(there, here, held.heights_now(), true, false)
         assert held.is_left_behind()

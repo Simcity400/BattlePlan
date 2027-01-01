@@ -1695,6 +1695,13 @@ test "live recording: the hours of an open map go on to a save, and until then i
                 .Err(_) => { own.close(); assert false }
                 .Ok(hours) => {
                     let still = move hours
+                    // Play leaves an unfinished memory of all sessions alone. At rest its first step is still due.
+                    let hand = still.held.hand_hour()
+                    let whole = still.held.for_all(still.hand.recording, hand)
+                    whole.waits_at(hand, still.line.through())
+                    still.next.push(move whole)
+                    let at_rest_only = step_beside(source_of(still), false) is .None && step_beside(source_of(still), true) == .Some(.Runs)
+                    still.next.clear()
                     let rests = own.newer_ask(still) is .None && !own.goes_on_from(still.hand.recording.container.revision())
                     let load = own.own.maps.load
                     let last = still.line.through()
@@ -1724,6 +1731,7 @@ test "live recording: the hours of an open map go on to a save, and until then i
                     let _ = signs.begun.send(map.hour.StepBegun.nothing())
                     own.go_over(mut still, signs)
                     let goes_along = signs.begun.len() == 0 && signs.next_begun.len() == 1 && still.next.len() == 1
+                    let leaves_previous = step_beside(source_of(still), true) is .None
                     own.go_over(mut still, signs)
                     goes_along = goes_along && signs.begun.len() == 1 && signs.next_begun.len() == 0
                     let _ = signs.next_begun.send(map.hour.StepBegun.nothing())
@@ -1741,7 +1749,7 @@ test "live recording: the hours of an open map go on to a save, and until then i
                     signs.close()
                     still.close()
                     own.close()
-                    assert is_lent && goes_along && is_dropped
+                    assert is_lent && goes_along && is_dropped && at_rest_only && leaves_previous
                     assert rests && has_come && now > last && is_ahead
                     assert waits && stays && was_ready && went && is_there && is_same_load
                 }
