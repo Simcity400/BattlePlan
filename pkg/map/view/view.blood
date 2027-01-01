@@ -53,7 +53,7 @@ pub linear struct View {
     next: NextLane
     /// Whether its owner has the next hour of a play worked out beside the pictures: `asks_next` behind each, and `next.receive`. And whether time has played and the hour on which it stopped is still to come.
     pub is_served_ahead: bool = false
-    /// How fast time would go (`ViewTurn.sets`), with the picture before.
+    /// How fast time would go (`ViewTurn.sets`), as it was asked for last.
     sets: Option<f64> = .None
     /// Whether somebody works beside these pictures or soon will: then none of them works out what passed hours write (`View.pass_texts`).
     pub has_lane: bool = false
@@ -299,6 +299,8 @@ pub enum Gone {
 pub fn View.go(mut view_: View, given: MapGiven, source: Source, asked: ViewTurn, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Gone needs { ViewWork } fails { map.hour.NoHour, wgpu.CardFault } {
     if view_.targets.is_empty() || given.world.parts.relief.is_empty() { return .Same }
     view_.hand = asked.hand
+    // Also where the picture stays: a camera that has come to rest makes none, and only then the hours of a play are made ahead.
+    view_.sets = asked.sets
     view_.is_held = view_.before is .Some((clocks, _)) && asked.clocks.ambient == clocks.ambient && asked.clocks.gliding > clocks.gliding
     let wish = AskedHour { line: source.line.id, seek: asked.seek, hour: asked.hour, pace: asked.pace }
     if view_.stands_for(given, source, asked) {
@@ -399,7 +401,6 @@ fn View.note_turned(mut view_: View, turn: ViewTurn, line: u64, hand: i32) {
     view_.catches_up = view_.is_served_ahead && view_.slot.is_behind && (turn.pace is .Runs(_) | .Jumps || turn.pace is .Stands && view_.catches_up)
     view_.sought.comes_to(view_.shown, line, hand, view_.slot.is_behind)
     view_.before = .Some((turn.clocks, turn.pace))
-    view_.sets = turn.sets
 }
 
 priv const WITHIN_AN_HOUR: f64 = 0.999

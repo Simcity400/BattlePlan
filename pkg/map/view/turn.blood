@@ -169,7 +169,7 @@ pub struct ViewTurn {
     pub seek: u64 = 0
     /// Whether time plays and stands for this picture alone, for an agent who looks at it: it is the hour of the playhead with every layer.
     pub is_held: bool = false
-    /// While time stands: how many hours a second it goes when somebody presses Play. None where nobody can.
+    /// While time and the camera stand: how many hours a second it goes when somebody presses Play. None where nobody can.
     pub sets: Option<f64> = .None
     pub clocks: Clocks
     pub camera: map.base.Camera

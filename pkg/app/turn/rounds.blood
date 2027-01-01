@@ -1482,6 +1482,8 @@ fn App.next_in_round(a: App, still: MapStill, asked: Option<f64>) -> Option<f64>
     // Once a hand rests, what its hour lacks is worked out.
     let next = if a.is_time_dragged() && still.source is .Some(own) && own.held.is_passing() { sooner(asked, .Some(LOOK_AT_REST)) } else { asked }
     if a.own.maps.waits_for_whole(a.clock.now) is .Some(left) { next = sooner(next, .Some(left)) }
+    // The hours of a play are asked for once the camera stands, and a still map has no turn for that by itself.
+    if a.own.maps.camera_left(a.clock.now) > 0.0 { next = sooner(next, .Some(a.own.maps.camera_left(a.clock.now) + app.base.AFTER)) }
     if a.own.maps.waits_for_page(a.clock.now) is .Some(left) { next = sooner(next, .Some(left)) }
     // A newer state could not be read, and is tried once more.
     if a.own.maps.newer_from > a.clock.now { sooner(next, .Some(a.own.maps.newer_from - a.clock.now)) } else { next }
