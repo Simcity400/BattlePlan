@@ -194,11 +194,11 @@ priv fn Site.preset_modules(site: Site, item: game.presets.Design, kind: u64, un
 /// Resolve references through the same hour and galleries as a manual choice. Foreign templates may
 /// name artwork and companies that this country cannot use.
 priv fn Site.preset_look<S: DesignSource>(site: Site, source: S, item: game.presets.Design, design: Design, mut edit: Edit) {
-    let owner = site.hour.design.creator_link
+    let (owner, unit) = (site.hour.design.creator_link, site.carrier_key(design))
     edit.model = .Some("")
     edit.picture = .Some(.Automatic)
-    if !item.model.is_empty() && source.models(owner, owner, item.equipment, .None) is .Ok(models) && models.any({ own => own.entity == item.model }) { edit.model = .Some(item.model.clone()) }
-    if !item.icon.is_empty() && source.pictures(owner, item.equipment) is .Ok(icons) {
+    if !item.model.is_empty() && source.models(owner, owner, item.equipment, unit) is .Ok(models) && models.any({ own => own.entity == item.model }) { edit.model = .Some(item.model.clone()) }
+    if !item.icon.is_empty() && source.pictures(owner, item.equipment, unit) is .Ok(icons) {
         for icon in icons {
             let name = match icon { .Sprite(own) => own.clone(), .File(own) => own.clone() }
             if name == item.icon { edit.picture = .Some(.Artwork(icon.clone())) }

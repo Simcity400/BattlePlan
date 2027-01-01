@@ -2,7 +2,7 @@
 /// country, by weight. The map and the division designer make the same names with the same weights (`map.units.numbered_models`).
 namespace map.windows.equipment
 
-/// From what a model came. The pools' ones are called after their kind of equipment.
+/// From what a model came. The pools' ones are called after the kind that the design belongs to.
 @derive(Eq)
 enum ModelOrigin { Pool, Named(map.units.NameSource) }
 struct ModelChoice { entity: str, origin: ModelOrigin }
@@ -51,6 +51,8 @@ priv fn Site.carrier(site: Site, design: Design) -> Option<view script.texts.sub
     let .Some(unit) = sheets.subunit(key) else { fail refused("Unknown sub-unit $key") }
     .Some(unit)
 }
+/// What the graphics files call that unit. None also where it can't be told, which the list of models says.
+fn Site.carrier_key(site: Site, design: Design) -> Option<str> { if (try site.carrier(design)) is .Ok(.Some(own)) { .Some(own.key.clone()) } else { .None } }
 priv fn Site.named_models(site: Site, design: Design, unit: script.texts.sub_units.SubUnit, roster: content.map.mesh.descriptors.Roster, mut candidates: Vec<content.graphics.equipment_graphics.Candidate>) -> Vec<(str, map.units.NameSource)> fails { content.Refused } {
     let own = site.equipment_model(design.key)?
     let selected = map.units.ModelLevel.of(site.hour.design.id, unit.category, own.visual_level, own.model_priority)

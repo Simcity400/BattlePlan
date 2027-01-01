@@ -1334,11 +1334,12 @@ priv fn Site.gallery<S: DesignSource>(site: Site, form: map.windows.host.Form, s
     if site.given.content.roster is .Ok(roster) {
         out.explicit = std.text.from_utf8_lossy(site.hour.design.explicit_entity)
         out.models = site.models_of(source, design, roster, mut late)
-        if !out.explicit.is_empty() && roster.has_entity(out.explicit) && !out.models.any({ own => own.entity == out.explicit }) { out.models.push(ModelChoice { entity: out.explicit.clone(), origin: .Pool }) }
     }
     if design.edit.menu == .Some(.Pictures) {
-        match source.picture(site.without_picture(), design.key) { .Ok(icon) => { out.matched = icon.clone() }, .Err(why) => late.push("Equipment match: $why") }
-        match source.pictures(owner, design.key) { .Ok(icons) => { out.pictures = icons.clone() }, .Err(why) => late.push("Equipment pictures: $why") }
+        match source.pictures(owner, design.key, site.carrier_key(design)) { .Ok(icons) => { out.pictures = icons.clone() }, .Err(why) => late.push("Equipment pictures: $why") }
+        if out.pictures.is_empty() {
+            match source.picture(site.without_picture(), design.key) { .Ok(icon) => { out.matched = icon.clone() }, .Err(why) => late.push("Equipment match: $why") }
+        } else { out.matched = .Some(out.pictures[0].clone()) }
     }
     out.niches = Niches.of(form, site.given.given, "niche_button", design.niche)
     out
@@ -1376,7 +1377,7 @@ priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: 
             let choices: Vec<Choice> = []
             let counts: Map<str, u32> = Map.new()
             for model in gallery.models {
-                let title: str = match model.origin { .Pool => site.model_title(design, model.entity), .Named(origin) => site.named_title(design, origin) }
+                let title: str = match model.origin { .Pool => text_or_key(texts, design.archetype), .Named(origin) => site.named_title(design, origin) }
                 let name = numbered_model(mut counts, title)
                 let picked = Edit { model: .Some(model.entity.clone()), ..edit.clone() }
                 choices.push(Choice {
@@ -1397,21 +1398,25 @@ priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: 
             let has_match = gallery.matched is .Some(_)
             let (automatic, name) = (text_or_key(texts, "USE_DEFAULT_MODEL"), site.display_name(design))
             let choices: Vec<Choice> = []
+            let chosen: Vec<bool> = []
             for at in 0..icons.len() {
                 let is_match = at == 0 && has_match
                 let picture: ChosenPicture = if is_match { .Automatic } else { .Artwork(icons[at].clone()) }
-                choices.push(Choice { name: if is_match { automatic.clone() } else { "$name ${at + 1 - (if has_match { 1u64 } else { 0u64 })}" }, does: .Press(.Show(Edit { picture: .Some(picture), menu: .None, ..edit.clone() }.text())) })
+                let is_chosen = if edit.picture is .Some(own) { own == picture } else { picture.is_of(site.hour.design) }
+                chosen.push(is_chosen)
+                choices.push(Choice { name: if is_match { chosen_name(automatic, is_chosen) } else { "$name ${at + 1 - (if has_match { 1u64 } else { 0u64 })}" }, does: .Press(.Show(Edit { picture: .Some(picture), menu: .None, ..edit.clone() }.text())) })
             }
             show_choices(mut form, given, "$PICTURES/grid_container/buttons_grid", "equipment_designer_sprite_entry", choices, mut portraits) { at, mut entry =>
                 entry.hide("priority")
                 if at > 0 || !has_match { entry.hide("name") }
+                entry.frame("Background", if chosen[at] { 2 } else { 1 })
                 entry.icon(given, "icon", .Some(icons[at].clone()))
                 centre_icon(mut entry, given, icons[at])
             }
         }
     }
 }
-/// Puts a picture of any size into the middle of its entry.
+/// Puts a picture of any size midway between the sides of its entry. Its height there is that of the files.
 @overflow(wrap)
 priv fn centre_icon(mut entry: map.windows.host.Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, icon: map.windows.host.Icon) {
     let size: Option<[i32; 2]> = match icon {
@@ -1419,11 +1424,10 @@ priv fn centre_icon(mut entry: map.windows.host.Form, given: map.gui.files.Given
         .File(path) => if given.pictures.art.texture_file(path) is .Some(.Loaded(texture)) { .Some(texture.size) } else { .None }
     }
     let .Some(own) = size else { return }
-    let around: Option<[i32; 2]> = if entry.element("") is .Some(root) && root.container() is .Some(container) { .Some([container.size.size[0].value, container.size.size[1].value]) } else { .None }
+    let room: Option<i32> = if entry.element("") is .Some(root) && root.container() is .Some(container) { .Some(container.size.size[0].value) } else { .None }
     let at: Option<[f32; 2]> = if entry.element("icon") is .Some(element) && element.icon() is .Some(held) { .Some(held.position) } else { .None }
-    if around is .Some(room) && at is .Some(place) {
-        let shift = [(room[0] - own[0]) / 2 - place[0].to_i32(), (room[1] - own[1]) / 2 - place[1].to_i32()]
-        entry.change("icon") { mut control => control.offset = .Some(shift) }
+    if room is .Some(width) && at is .Some(place) {
+        entry.change("icon") { mut control => control.offset = .Some([(width - own[0]) / 2 - place[0].to_i32(), 0]) }
     }
 }
 /// A repeated name is followed by its Roman ordinal, starting with the second.
@@ -1433,18 +1437,6 @@ fn numbered_model(mut counts: Map<str, u32>, name: str) -> str {
     if number == 1 { name.clone() } else { "$name ${content.texts.division_names.roman(number)}" }
 }
 
-/// A model is called after the equipment that its name begins with, else like the design.
-priv fn Site.model_title(site: Site, design: Design, model: str) -> str {
-    let name = if model.ends_with("_entity") { model[..model.len() - "_entity".len()].clone() } else { model.clone() }
-    let tag = "${site.hour.tag}_"
-    if name.starts_with(tag) { name = name[tag.len()..].clone() }
-    let bytes: [u8] = name
-    let end = bytes.len()
-    while end > 0 && bytes[end - 1] >= '0' && bytes[end - 1] <= '9' { end -= 1 }
-    while end > 0 && bytes[end - 1] == '_' { end -= 1 }
-    let base = site.speaker().equipment_name(name[..end].clone())
-    if base.contains("_") { site.display_name(design) } else { base }
-}
 @derive(Copy)
 priv struct ModelViews { preview: map.models.PortraitView, full: map.models.PortraitView, list: map.models.PortraitView }
 priv fn Kind.model_views(kind: Kind) -> ModelViews {

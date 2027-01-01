@@ -13,10 +13,10 @@ pub fn models(at: facts.shared.DesignHour, own: campaign.content.Content, countr
     let (ideology, culture) = at.look_of(maker)
     own.design_models(equipment, unit, at.place(country), ideology, culture, exists)?
 }
-/// The pictures that it may choose, each once.
-pub fn pictures(at: facts.shared.DesignHour, own: campaign.content.Content, creator: u32, equipment: str) -> Vec<facts.kit.Picture> fails { content.Refused } {
+/// The pictures that it may choose, each once. `unit`: the one that takes the equipment, for which some are made alone.
+pub fn pictures(at: facts.shared.DesignHour, own: campaign.content.Content, creator: u32, equipment: str, unit: Option<str>) -> Vec<facts.kit.Picture> fails { content.Refused } {
     let (ideology, culture) = at.look_of(creator)
-    own.design_choices(equipment, at.place(creator), ideology, culture)?
+    own.design_choices(equipment, unit, at.place(creator), ideology, culture)?
 }
 /// What a person should hear about designs whose picture is not certain.
 pub fn design_warnings(own: campaign.content.Content) -> Vec<str> { own.picture_warnings() }

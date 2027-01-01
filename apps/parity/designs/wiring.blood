@@ -155,9 +155,9 @@ impl map.windows.equipment.DesignSource for Answers {
         match (try campaign.art.picture(at, own.own, design, equipment)) { .Ok(.Some(found)) => .Ok(.Some(icon_of(found))), .Ok(.None) => .Ok(.None), .Err(refused) => .Err(refused.why.clone()) }
     }
     fn find(mut own: Answers, icon: map.windows.host.Icon) -> map.windows.equipment.Finding { own.notes.find(icon) }
-    fn pictures(own: Answers, country: u32, equipment: str) -> Result<Vec<map.windows.host.Icon>, str> {
+    fn pictures(own: Answers, country: u32, equipment: str, unit: Option<str>) -> Result<Vec<map.windows.host.Icon>, str> {
         let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }
-        match (try campaign.art.pictures(at, own.own, country, equipment)) { .Ok(all) => .Ok([icon_of(found) for found in all]), .Err(refused) => .Err(refused.why.clone()) }
+        match (try campaign.art.pictures(at, own.own, country, equipment, unit)) { .Ok(all) => .Ok([icon_of(found) for found in all]), .Err(refused) => .Err(refused.why.clone()) }
     }
     fn models(own: Answers, country: u32, maker: u32, equipment: str, unit: Option<str>) -> Result<Vec<content.graphics.equipment_graphics.Candidate>, str> {
         let .Ok(at) = own.at else { return .Err(NO_ICON_HOUR.clone()) }

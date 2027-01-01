@@ -292,15 +292,16 @@ fn Edit.keep_changes(mut edit: Edit, row: record.tables.domains.economy.VariantD
     if edit.niche == niche { edit.niche = .None }
     if edit.is_automatic == automatic { edit.is_automatic = .None }
     if edit.model is .Some(key) && key == std.text.from_utf8_lossy(row.explicit_entity) { edit.model = .None }
-    if edit.picture is .Some(choice) {
-        let key = std.text.from_utf8_lossy(row.icon)
-        let is_match = row.icon_active == 0 || row.icon_kind == 1 && key == "."
-        let same = match choice {
-            .Automatic => is_match
-            .Artwork(.Sprite(name)) => !is_match && row.icon_kind == 0 && name == key
-            .Artwork(.File(path)) => !is_match && row.icon_kind == 1 && path == key
-        }
-        if same { edit.picture = .None }
+    if edit.picture is .Some(choice) && choice.is_of(row) { edit.picture = .None }
+}
+/// Whether the recorded design has this picture.
+fn ChosenPicture.is_of(choice: ChosenPicture, row: record.tables.domains.economy.VariantDefinitionRow) -> bool {
+    let key = std.text.from_utf8_lossy(row.icon)
+    let is_match = row.icon_active == 0 || row.icon_kind == 1 && key == "."
+    match choice {
+        .Automatic => is_match
+        .Artwork(.Sprite(name)) => !is_match && row.icon_kind == 0 && name == key
+        .Artwork(.File(path)) => !is_match && row.icon_kind == 1 && path == key
     }
 }
 /// Whether the design itself is another one.

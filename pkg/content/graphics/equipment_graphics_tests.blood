@@ -52,10 +52,11 @@ test "the heavier pool first, then the equipment before its family, country befo
 }
 
 test "a pool has weights of its own for models and for pictures, and admits units, ideologies and cultures" {
-    let own = pools(["default = { gun = { pool = { weight = 3 models_weight = 1 icons = { i } models = { m } } pool = { weight = 2 icons = { j } models = { n } } pool = { weight = x models = { plain } } pool = { sub_units = { Tank } models = { crew } } pool = { ideologies = { left right } models = { idea } } pool = { cultures = { made_gfx } models = { style } } } }"])?
+    let own = pools(["default = { gun = { pool = { weight = 3 models_weight = 1 icons = { i } models = { m } } pool = { weight = 2 icons = { j } models = { n } } pool = { weight = x models = { plain } } pool = { sub_units = { Tank } icons = { k } models = { crew } } pool = { ideologies = { left right } models = { idea } } pool = { cultures = { made_gfx } models = { style } } } }"])?
     let context = asked()
     assert models(own, context) == "n 200, plain 100, m 100" && icons(own, context) == "i j"
     context.subunit = .Some("tank")
+    assert icons(own, context) == "i j k"
     context.ideology = .Some("Right")
     context.culture = .Some("made_gfx")
     assert models(own, context) == "n 200, style 100, idea 100, crew 100, plain 100, m 100"
