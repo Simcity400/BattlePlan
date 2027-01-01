@@ -120,8 +120,14 @@ fn recorded_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading } fails
     let _ = mount.close()
     (identity, written?)
 }
-/// The same, and what the recorder keeps of the names once it has answered.
+/// An older recording with only the index of names, after the saved copies were cleared.
 fn remembered_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let recorded = copied_in(root)?
+    forget_copies(root)
+    recorded
+}
+/// What the recorder keeps of both the names and their files.
+fn copied_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading, lua.Native } fails { content.Failure } {
     let (mount, _) = gather(options_of(root))?
     mount.remember_names("english", Stop.new())
     let _ = mount.close()

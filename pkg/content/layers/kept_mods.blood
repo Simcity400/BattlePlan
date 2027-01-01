@@ -35,6 +35,18 @@ priv fn seal_of(path: str, hash: [u8; 32]) -> Option<[u8; 32]> needs { std.sys.F
 }
 /// A copy that is whole, and the stamp of the file that was looked at.
 struct SoundCopy { path: str, stamp: FileStamp }
+/// A deferred comparison with no name index can still need a fresh mount. Check for a candidate
+/// here and let the next mount verify it once, together with all the other map suppliers.
+fn has_saved_state(name_caches: [str], hash: [u8; 32]) -> bool needs { std.sys.Fs } {
+    let prefix = "${digest_name(hash)}-"
+    for folder in name_caches {
+        if folder.is_empty() { continue }
+        if is_file(kept_mod_path(folder, hash)) { return true }
+        let .Ok(entries) = try std.sys.Fs.list(joined(folder, "kept-mods")) else { continue }
+        if entries.any({ entry => entry.name.starts_with(prefix) && entry.name.ends_with(".bpfiles") }) { return true }
+    }
+    false
+}
 /// The copy of a mod in the state that a recording names. It is read as a whole before anybody reads from it, for the map doesn't wait until the files are compared. One that isn't what was
 /// packed is as none. Nothing is thrown away here: a drive may be silent for a moment, and without the mod nobody can pack it again. Fails if there is one and it can't be read just now.
 fn kept_mod_of(name_caches: [str], hash: [u8; 32], language: str) -> Option<SoundCopy> needs { std.sys.Fs } fails { content.Refused } {
@@ -192,7 +204,7 @@ priv fn ModFiles.says(files: ModFiles, path: str, is_table: bool) -> Option<[u8;
     .Some(sum.finish())
 }
 /// A mod that is another one than the recording's, by its place among the layers, and what was kept of it.
-priv struct OtherState { at: u64, place: str, contents: Contents }
+priv struct OtherState { at: u64, place: str, stamp: FileStamp, contents: Contents }
 /// The files of a layer, `then` or as they are installed. One that is the recording's own is the same in both.
 priv fn files_of(layers: Layers, others: [OtherState], at: u64, then: bool) -> ModFiles from { layers, others } {
     if then && others.find_index({ one => one.at == at }) is .Some(own) { return .Kept(others[own].place, others[own].contents) }
@@ -240,7 +252,7 @@ priv fn who_moved(layers: Layers, others: [OtherState], unkept: Option<u64>) -> 
     if unkept is .Some(game) {
         let its: Vec<str> = []
         for map in [before.seen.view_of(), today.seen.view_of()] { for (path, at) in map { if at == game { its.push(path.clone()) } } }
-        if !its.is_empty() && layers.mount.layers[game].may_have_moved(its) { return out }
+        if !its.is_empty() && layers.mount.layers[game].may_have_moved(its) { fail content.Failure.content("the game may also have moved the provinces") }
     }
     for one in others {
         let (own, now) = (files_of(layers, others, one.at, true), files_of(layers, others, one.at, false))
@@ -266,10 +278,8 @@ priv fn Layer.may_have_moved(layer: Layer, named: [str]) -> bool {
     }
     false
 }
-/// The mods, or the game, that are there in another state than the recording's and that put the provinces elsewhere now, if the recorded state of them was kept. Over provinces that lie elsewhere nothing of the campaign can be
-/// drawn, so what was kept counts for more than the mod of today, also without its pictures. Any other update changes nothing here. If one of which nothing was kept may have moved them as well, none is taken: half a
-/// map of then is no map of then.
-fn Mount.to_take_from_copies(mount: Mount) -> Vec<str> needs { content.Reading } {
+/// A proved copy replaces the whole contribution of a changed mod, including paths it lacked.
+fn Mount.to_take_from_copies(mount: Mount) -> Vec<OtherState> needs { content.Reading } {
     if !mount.is_compared() { return [] }
     let (others, unkept, game): (Vec<OtherState>, Vec<u64>, Option<u64>) = ([], [], .None)
     for at in mount.recorded.at {
@@ -283,20 +293,127 @@ fn Mount.to_take_from_copies(mount: Mount) -> Vec<str> needs { content.Reading }
                 continue
             }
             if game_map_files(layer).1 == sum { continue }
-            if (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) } else { game = .Some(at) }
+            if (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), stamp: copy.stamp, contents }) } else { game = .Some(at) }
             continue
         }
-        if (try kept_mod_of(mount.name_caches, own.hash, mount.layers().recorded_language() ?? "")) is .Ok(.Some(copy)) && (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), contents }) } else { unkept.push(at) }
+        if (try kept_mod_of(mount.name_caches, own.hash, mount.layers().recorded_language() ?? "")) is .Ok(.Some(copy)) && (try copy.contents()) is .Ok(contents) { others.push(OtherState { at, place: copy.path.clone(), stamp: copy.stamp, contents }) } else { unkept.push(at) }
     }
     if others.is_empty() { return [] }
+    if game is .None && unkept.is_empty() && others.all({ one => mount.layers[one.at].role == .Mod }) { return others }
     let layers = mount.layers().recorded_only()
+    let safe = true
     if !unkept.is_empty() {
-        let (.Ok(before), .Ok(today)) = (try names_of(layers, others, true), try names_of(layers, others, false)) else { return [] }
-        let named = ["map/default.map", before.table, before.picture, today.table, today.picture]
-        if unkept.any({ at => mount.layers[at].may_have_moved(named) }) { return [] }
+        if (try names_of(layers, others, true)) is .Ok(before) && (try names_of(layers, others, false)) is .Ok(today) {
+            let named = ["map/default.map", before.table, before.picture, today.table, today.picture]
+            safe = !unkept.any({ at => mount.layers[at].may_have_moved(named) })
+        } else { safe = false }
     }
-    let .Ok(moved) = try who_moved(layers, others, game) else { return [] }
-    [mount.layers[at].id.clone() for at in moved]
+    // A patch of the game can also have moved the provinces. Never restore half a map.
+    if safe && (try who_moved(layers, others, game)) is .Ok(moved) {
+        others.retain { one => mount.layers[one.at].role == .Mod || moved.contains(one.at) }
+    } else {
+        others.retain { one =>
+            let layer: view Layer = mount.layers[one.at]
+            let start = layer.inventory.first_from("map/")
+            let has_map = start < layer.inventory.count() && below(layer.inventory.lower(layer.inventory.place(start)), "map")
+            layer.role == .Mod && !has_map && !one.contents.records.any({ record => below(content.parser.lower(record.name), "map") })
+        }
+    }
+    others
+}
+/// A legacy archive carried all languages. A list carries just the one named by its tag.
+fn another_language(path: str, hash: [u8; 32], language: str) -> bool {
+    path.ends_with(".bpfiles") && last_name(path) != last_name(list_path("", hash, language))
+}
+fn Layer.language_gap(layer: Layer, language: str) -> str { "The saved copy of ${layer.name()} lacks the recording's $language texts." }
+/// Early lists omitted ship plans. An empty contribution is certain only if the recording
+/// also says this mod had no such folder. The older whole archives included every script.
+fn Layer.lacks_plans(layer: Layer, path: str, pack: Option<view Pack>) -> bool {
+    if !path.ends_with(".bpfiles") { return false }
+    let folder = b"common/ai_equipment"
+    let start = layer.inventory.first_from(b"common/ai_equipment/")
+    if start < layer.inventory.count() && below(layer.inventory.lower(layer.inventory.place(start)), folder) { return false }
+    if pack is .Some(own) && layer.pack_at is .Some(at) && own.layers[at].folder_digests is .Some(folders) {
+        return folders.any({ item => below(content.parser.lower(item.0), folder) })
+    }
+    true
+}
+
+/// Read the digests straight from the sealed list. Only old archives need to be unpacked here.
+priv fn OtherState.facts(own: OtherState, stop: Option<view Stop>) -> Vec<Carried> needs { content.Reading } fails { content.Failure } {
+    let files: Vec<Carried> = []
+    if own.place.ends_with(".bpfiles") {
+        let .Some(bytes) = listed_files(own.place) else { fail changed(own.place) }
+        let read = try visit_files(bytes) { path, size, _, digest, _ =>
+            files.push(Carried { path: path.to_vec(), length: size, digest, file: 0, beaten: false })
+            true
+        }
+        if read != .Ok(true) { fail changed(own.place) }
+    } else {
+        let opened = open_archive(own.place)?
+        defer close_archive(move opened)
+        for record in own.contents.records {
+            going_on(stop)?
+            if record.directory || !is_fact(record.name) { continue }
+            let digest = archive_digest(mut opened, record)?
+            files.push(Carried { path: record.name.clone(), length: record.size, digest, file: 0, beaten: false })
+        }
+    }
+    files.sort_by { a, b => std.slice.cmp(a.path, b.path) }
+    files
+}
+
+/// Prepare all suppliers before changing a single layer. The original mount already watches the installed
+/// files and descriptors and has saved their inventories. Its shelf must never receive the joined inventory.
+fn Mount.use_copies(mut mount: Mount, move choices: Vec<OtherState>, stop: Option<view Stop>) needs { content.Reading } fails { content.Failure } {
+    let game: Option<(u64, Layer)> = .None
+    let saved: Vec<(u64, Inventory, str, FileStamp, Contents)> = []
+    let seen = mount.standing.begin()
+    for own in move choices {
+        going_on(stop)?
+        let layer: view Layer = mount.layers[own.at]
+        let .Some(recorded) = layer.recorded else { return }
+        if layer.role == .Vanilla {
+            let .Ok(map) = try game_map_layer(mount.name_caches, recorded.hash, stop) else { going_on(stop)?; return }
+            game = .Some((own.at, map))
+        } else {
+            let .Ok(files) = try own.facts(stop) else { going_on(stop)?; return }
+            let inventory = with_carried(layer.inventory, files, true)
+            saved.push((own.at, inventory, own.place.clone(), own.stamp, own.contents))
+        }
+        if (try stamp_of(own.place)) != .Ok(own.stamp) { return }
+        let _ = seen.note(own.place, .File(.Some(own.stamp)))
+    }
+    let _ = mount.standing.take(seen)
+    let language = mount.layers().recorded_language() ?? ""
+    let names: Vec<str> = []
+    for (at, inventory, place, stamp, contents) in move saved {
+        let .Some(recorded) = mount.layers[at].recorded else { continue }
+        let hash = recorded.hash
+        mount.layers[at].inventory = inventory
+        mount.layers[at].is_kept = true
+        mount.layers[at].hashed = true
+        mount.layers[at].installed_hash = .Some(hash)
+        mount.layers[at].prior = .None
+        mount.layers[at].texts_missing = another_language(place, hash, language)
+        let gap = mount.layers[at].lacks_plans(place, if mount.packs.is_empty() { .None } else { .Some(mount.packs[0]) })
+        mount.layers[at].plans_missing = gap
+        mount.layers[at].saved = .Some((place, stamp, contents))
+        names.push(mount.layers[at].name())
+    }
+    if !names.is_empty() {
+        mount.lines.push("Updated since recording: ${std.text.join(names, ", ")}. Definitions, names and the map come from the saved copies. Pictures, models and sounds come from the installed versions.")
+        mount.changed.retain { change => !mount.layers.any({ layer => layer.saved is .Some(_) && change.is_of(layer) }) }
+        let (withheld, today) = unmatched_names(mut mount.layers, mount.changed, mount.name_caches, language)
+        mount.names_withheld = withheld
+        mount.names_of_today = today
+    }
+    if move game is .Some((at, map)) {
+        let _ = try mount.layers.insert(at + 1, map)
+        mount.lines.push("The game's own map has changed since the recording. Provinces, states and regions come from the copy of it that was kept before the update.")
+    }
+    mount.has_copies = !mount.packs.is_empty()
+    mount.recorded = stacked(mount.layers, all_of(mount.layers), .Look)?
 }
 /// Why provinces may lie elsewhere today than in the campaign, for the list of limitations. By the picture of the provinces, of which the index of each mod has the digest. That another file says something else of a province than then doesn't tell whether it is its colour or its terrain.
 /// None also while nobody has compared: whoever has drawn by then begins anew. Of what a mod said then that nobody noted down `Mount.unknown_provinces` tells.
@@ -346,11 +463,6 @@ priv fn Layer.touches(layer: Layer, named: [Vec<u8>]) -> bool {
         let .Some(before) = layer.prior else { return is_there }
         if before.scripts.find_index({ file => content.parser.lower(file.path) == lower }) is .Some(at) { before.scripts[at].changed is .Some(_) } else { is_there }
     })
-}
-/// What was seen of the installed mods that gave way goes on being watched, or nobody would notice that one of them is the recording's again.
-fn Mount.watch_instead(mut mount: Mount, gave_way: Vec<(str, LayerSource, Option<str>)>, seen: Vec<(str, Witness)>) {
-    for (id, source, descriptor) in gave_way { for layer in mut mount.layers { if layer.id == id && layer.is_kept { layer.gave_way = .Some((source.clone(), descriptor.clone())) } } }
-    mount.standing.held.with { mut held => for (path, witness) in seen { let _ = held.seen.note(path, witness.clone()) } }
 }
 fn Mount.names_of_places(mount: Mount) -> Vec<Vec<u8>> needs { content.Reading } {
     let .Ok(own) = try names_of(mount.layers().recorded_only(), [], false) else { return [] }

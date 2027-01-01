@@ -454,7 +454,7 @@ priv fn Mount.folders_for(mount: Mount, mods: bool) -> Vec<(str, bool)> {
             if mods && !(layer.role is .Mod | .Visual) { continue }
             if layer.art_unmounted is .Some(_) { continue }
             let places: Vec<(LayerSource, Option<str>)> = [(layer.source.clone(), layer.descriptor.clone())]
-            if layer.gave_way is .Some(own) { places.push(own.clone()) }
+            if layer.saved is .Some((path, _, _)) { add_place(mut all, folder_above(path), false) }
             for (source, descriptor) in places {
                 match source {
                     .Folder(root) => add_place(mut all, root, true)

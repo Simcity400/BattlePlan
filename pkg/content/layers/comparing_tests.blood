@@ -389,12 +389,15 @@ test "after an update of a mod the first opening compares before anything is tol
         }
         // The names of then are kept, but not the digests: once these are known what was read is over, for a name of today may have been told.
         put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 1 }")?
-        let _ = remembered_in(root)?
+        let _ = copied_in(root)?
         std.sys.Fs.remove("$root/cache/$BOOK")?
         put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 12 }")?
         assert (try begun_later(root, "$root/late", "$root/cache", identity, bytes)) is .Err(failure) && failure.why == FOUND_OTHERWISE
         let known = begun_later(root, "$root/late", "$root/cache", identity, bytes)?
-        assert known.0 && known.2 is .Some(why) && why == "Changed or missing definitions and texts are withheld: Mod 111 $CHANGED_LAYER"
+        assert known.0 && known.2 is .None
+        forget_copies(root)
+        let indexed = begun_later(root, "$root/late", "$root/cache", identity, bytes)?
+        assert indexed.0 && indexed.2 is .Some(why) && why == "Changed or missing definitions and texts are withheld: Mod 111 $CHANGED_LAYER"
     }
 }
 test "what an update brought is saved behind the opening, with all that was known before" {
