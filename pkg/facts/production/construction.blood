@@ -22,15 +22,18 @@ priv const BUILT_UNPLACED: str = "Some construction output could not be placed o
 
 /// What was spent on one kind of work at one place: `high` and `low` are the key of the recorder's row, slot, country, whether it is a
 /// repair or a railway, the state, and the building or the last state of the railway. `unknown`: something is missing in it.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct BuiltLine { high: u64, low: u64, total: Option<i64>, unknown: bool }
 priv fn BuiltLine.key(line: BuiltLine) -> (u64, u64) { (line.high, line.low) }
 priv fn BuiltLine.then(before: BuiltLine, now: BuiltLine) -> BuiltLine { BuiltLine { total: sum_known(before.total, now.total), unknown: before.unknown || now.unknown, ..now } }
 priv fn BuiltLine.is_nothing(line: BuiltLine) -> bool { line.total == .Some(0) && !line.unknown }
 
 /// What the runs before this one spent on construction, by the keys of the recorder's rows.
+@derive(record.rows.Value)
 pub struct ConstructionTotals { lines: Vec<BuiltLine>, uncounted: facts.kit.Uncounted, missed: bool }
 pub fn ConstructionTotals.nothing() -> ConstructionTotals { ConstructionTotals { lines: [], uncounted: facts.kit.Uncounted.nothing(), missed: false } }
+/// Whether everything that it names is there.
+pub fn ConstructionTotals.is_sound(own: ConstructionTotals) -> bool { facts.kit.each_once(own.lines.len(), { a, b => own.lines[a].key() < own.lines[b].key() }) }
 pub fn ConstructionTotals.handed_on(before: ConstructionTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ConstructionTotals {
     let lines = before.lines_between(tables, 0, std.u64.MAX)
     let uncounted = before.uncounted.clone()

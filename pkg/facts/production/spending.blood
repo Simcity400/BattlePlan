@@ -73,7 +73,7 @@ fn spending_unknown(code: u8) -> str {
 }
 
 /// What a country spent on a design for one purpose.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct SpentLine { country: u32, variant: u64, purpose: u8, spent: Option<i64>, code: u8, unproven: bool, archetype: u32 }
 priv fn SpentLine.key(line: SpentLine) -> (u32, u64, u8) { (line.country, line.variant, line.purpose) }
 /// What the runs before had counted, and this one.
@@ -81,10 +81,11 @@ priv fn SpentLine.then(before: SpentLine, now: SpentLine) -> SpentLine {
     SpentLine { spent: sum_known(before.spent, now.spent), code: if now.spent is .None { now.code } else { before.code }, unproven: before.unproven || now.unproven, archetype: std.num.max(before.archetype, now.archetype), ..now }
 }
 /// What a country spent in all, and without refits and conversions.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct SpentWhole { country: u32, all: Option<i64>, without: Option<i64> }
 
 /// What the runs before this one spent. It is the same for every scope.
+@derive(record.rows.Value)
 pub struct SpendingTotals {
     /// By country, design and purpose.
     lines: Vec<SpentLine>
@@ -94,6 +95,10 @@ pub struct SpendingTotals {
     missed: bool
 }
 pub fn SpendingTotals.nothing() -> SpendingTotals { SpendingTotals { lines: [], wholes: [], uncounted: facts.kit.Uncounted.nothing(), missed: false } }
+/// Whether everything that it names is there.
+pub fn SpendingTotals.is_sound(own: SpendingTotals) -> bool {
+    facts.kit.each_once(own.lines.len(), { a, b => own.lines[a].key() < own.lines[b].key() }) && facts.kit.each_once(own.wholes.len(), { a, b => own.wholes[a].country < own.wholes[b].country })
+}
 /// What the next run goes on from. Once for each run of a line, when it is made ready.
 pub fn SpendingTotals.handed_on(before: SpendingTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> SpendingTotals {
     let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)

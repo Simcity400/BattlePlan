@@ -385,6 +385,7 @@ pkg/campaign/open/together.blood parts_among: no answer for a file that could no
 pkg/campaign/open/over_save.blood counted_before opened_before Campaign.told_by_save: fails with Refusing, which has the refusal; told_before waits for a silent drive as everybody does, and else the total says that it lacks these years. A line leaves these hours open (lines_before) and asks again
 pkg/campaign/open/over_save.blood Seam.refusal Earlier.fits: the answer is why it can't be read, and time stays in the shown file
 pkg/campaign/open/together.blood Campaign.beside: a file beside it that can't be read just then isn't named; the recording that was asked for is read all the same
+pkg/campaign/open/joins.blood Ground.told_state: a state that can't be read is worked out; a silent drive is asked for behind it by join_runs, which then refuses the whole job
 pkg/map/view/turn.blood MapGiven.look: the state of the hour says which tables it has; whoever asks for another reads the file
 pkg/record/hour/state.blood Kept.go_to Kept.go_to_seeded Kept.of_hour StateShelf.look StateShelf.look_seeded StateShelf.unpack made_from_seeded: a table that wasn't read has no values there (Planes.standing), and whoever asks for it reads the file
 pkg/record/hour/hours_shelf.blood HoursShelf.look: delegates to StateShelf.look; an unread table has no values there and callers check Container.answered behind it
@@ -400,6 +401,7 @@ pkg/facts/all/leaves.blood part_from_leaves run_from_leaves: find_part falls bac
 pkg/map/view/told.blood told_of_run work_out_run told_piece countries_at: if_answered asks Container.answered behind all of it, and the run gets no section
 pkg/map/view/told.blood told_bytes told_raids told_straits: none, and the hours are worked out one by one, as in a recording without the section
 pkg/map/view/told.blood lacks_told: true, and whoever works it out then meets the same drive
+pkg/past/brought.blood tell_brought: a dataset for which something could not be read is told nothing and stays lacking for the next pass
 pkg/past/past.blood tell tell_alone: Told.Refused, and the recording stays as it was
 pkg/past/past.blood opened_for_past tell_all Writing.put: NotTold with the words of the refusal
 pkg/past/charts.blood tell_charts tell_runs Writing.put_logs Writing.put_some: NotTold with the words of the refusal, before anything is written of the run

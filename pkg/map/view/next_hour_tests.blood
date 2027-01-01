@@ -751,6 +751,20 @@ test "a step takes its exact hour already made for Play if it still serves the p
     }
 }
 
+test "when Play would still be on the first hour a step never discards a second one" {
+    for speed in [1.0f64, 24.0] {
+        let lane = NextLane.new()
+        for hour in [1_000i32, 1_001, 1_002] {
+            lane.rest(at_hour(hour), 1)
+            assert start_from(mut lane, hour, speed, 0, 9_000) == hour + 1
+            comes(mut lane, hour + 1)
+            assert start_from(mut lane, hour, speed, 0, 9_000) == 0
+            lane.keep_sought(AskedHour { line: 1, seek: 2, hour: hour + 1, pace: .Stands }, { _ => true })
+            assert lane.goal(.Some(at_hour(hour)), 1, 7, at_hour(hour + 1), pulled_to((hour + 1).to_f64())) == .Come(at_hour(hour + 1))
+        }
+    }
+}
+
 test "while time stands the hours of the first two pictures of a play are made once, and the first picture behind Play has another hour" {
     let lane = NextLane.new()
     // On a screen that nobody has seen yet they lie near, so that none comes too late.

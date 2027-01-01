@@ -2,13 +2,14 @@
 /// The hour at which we first saw an entry decides when it becomes visible on this branch.
 namespace facts.naval
 
-@derive(Copy)
+@derive(Copy, record.rows.Value)
 struct Sinking { seen: i32, sunk: i32, token: u32, in_month: i64 }
 
 /// The two countries can become known at different hours, even in different runs.
-@derive(Copy)
+@derive(Copy, record.rows.Value)
 struct Attribution { hour: i32, nth: u32, part: u32 }
 
+@derive(record.rows.Value)
 struct ShipHistory {
     seen: Map<Vec<u8>, Vec<Attribution>>
     by_holder: Map<LossKey, Vec<Sinking>>
@@ -17,6 +18,13 @@ struct ShipHistory {
     whose: Vec<(i32, u32)>
 }
 fn ShipHistory.new() -> ShipHistory { ShipHistory { seen: Map.new(), by_holder: Map.new(), changes: [], whose: [] } }
+/// Whether every list has something in it and is in its order.
+fn ShipHistory.is_sound(history: ShipHistory) -> bool {
+    let is_sound = facts.kit.each_once(history.whose.len(), { a, b => history.whose[a].0 <= history.whose[b].0 }) && facts.kit.each_once(history.changes.len(), { a, b => history.changes[a] <= history.changes[b] })
+    history.seen.for_each { _, times => if times.is_empty() || !facts.kit.each_once(times.len(), { a, b => times[a].hour <= times[b].hour }) { is_sound = false } }
+    history.by_holder.for_each { _, entries => if entries.is_empty() || !facts.kit.each_once(entries.len(), { a, b => entries[a].seen <= entries[b].seen }) { is_sound = false } }
+    is_sound
+}
 /// The slots of a list by hour that stand there with this one.
 fn slots_in(whose: [(i32, u32)], hour: i32) -> Vec<u32> {
     let slots: Vec<u32> = []

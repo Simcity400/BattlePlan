@@ -1253,8 +1253,7 @@ pub fn Dataset.entry_of(dataset: Dataset) -> Dataset {
         .EquipmentLost { .. } => .EquipmentLost { source: .Destruction }
         .SpendingMonths { .. } => .SpendingMonths { scope: .Land }
         .CasualtyPairs => .CasualtyTotals
-        .Naval(.Losses { .. }) => .Naval(.Losses { period: .Running })
-        .Naval(.SunkClasses { side, .. }) => .Naval(.SunkClasses { side, period: .Running })
+        .Naval(.Losses { .. } | .SunkClasses { .. }) => .Naval(.Losses { period: .Running })
         other => other
     }
 }

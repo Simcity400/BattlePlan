@@ -57,7 +57,8 @@ pub struct ConstructionCompletion {
     pub cancelled: bool
 }
 
-@derive(Eq, Copy)
+@derive(Eq, Copy, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "a domain of equipment differs")
 pub enum EquipmentDomain {
     Land
     Air

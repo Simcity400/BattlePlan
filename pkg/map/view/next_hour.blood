@@ -127,6 +127,8 @@ pub struct NextLane {
     away: u64 = 0
     /// How many of those that are under way somebody has gone to. One at most.
     sought: u64
+    /// Whether an hour to which somebody has gone has come since the last picture: the next one shows it, or nobody does.
+    is_to_show: bool = false
     /// The session that was opened last under a hand that pulls (`NextHour.opens`).
     opened: Option<u32> = .None
     /// The hour on which a hand stands that pulls the time line, and since when, in nanoseconds.
@@ -534,6 +536,8 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     if next.is_sought { lane.wait.asked = next.asked_ns }
     .Some(next)
 }
+/// Whether the hour to which somebody has gone is on its way to the screen: somebody makes it, or the next picture shows it. It always ends: a job that can't make it comes back as well, and a picture that doesn't take it ends it too.
+fn NextLane.expects_sought(lane: NextLane) -> bool { lane.sought != 0 || lane.is_to_show }
 /// Which memory this is, and in which state.
 @derive(Copy, Eq)
 struct HeldNow { recording: u64, taken: u64 }
@@ -549,8 +553,8 @@ fn NextLane.ground_to_make(lane: NextLane, slot: HourSlot, ask: HourAsk) -> map.
 }
 /// How many hours wait for their time. The first ones of a play that nobody has begun hold up nothing.
 fn NextLane.waiting(lane: NextLane) -> u64 { if lane.starts_for is .Some(_) { 0 } else { lane.come.len() } }
-/// Which of the first hours of a play is to be made ahead, while time stands. The first is that of its first picture: whoever presses Play sees another hour in the very next one. The second is that of the moment at which the time of making one
-/// hour is over: both at once would be two quick steps and then a stand, and by then the third is on its way. Once for each rest; another speed, other choices or another part of the map make them anew.
+/// While time stands, ask for the first hour of Play and the hour the hand will reach in the time it takes to make one. At low speeds those are the same hour.
+/// Another speed, other choices or another part of the map make them anew.
 fn NextLane.wants_start(mut lane: NextLane, near: NearFor, filled: map.hour.Filled, speed: f64, away: u64, moment_of: i32 -> Option<map.hour.Moment>) -> Option<map.hour.Moment> {
     if speed <= 0.0 || away != 0 || lane.sought != 0 || !lane.near.is_empty() { return .None }
     lane.starts_at(StartsFor { near, filled, speed: thousandths(speed) })
@@ -559,7 +563,7 @@ fn NextLane.wants_start(mut lane: NextLane, near: NearFor, filled: map.hour.Fill
     let hour = lane.start_hour(near.at.at.hour, speed)
     let .Some(moment) = moment_of(hour) else { return .None }
     // At the end of the line there is no hour behind the last one.
-    if moment.at.hour <= near.at.at.hour || std.slice.any(lane.come, { own => own.at == moment }) { return .None }
+    if moment.at.hour <= near.at.at.hour || lane.asked == .Some(moment) { return .None }
     lane.asked = .Some(moment)
     .Some(moment)
 }
@@ -577,8 +581,8 @@ priv fn NextLane.starts_at(mut lane: NextLane, now: StartsFor) {
 priv fn NextLane.start_hour(lane: NextLane, from: i32, speed: f64) -> i32 {
     let beat = if lane.beat > 0.0 { lane.beat } else { SHORTEST_BEAT }
     let pictures = if lane.starts < 2 { 1.0f64 } else { (lane.pace / beat).ceil().max(2.0) }
-    let passed = (speed * beat * pictures).floor().clamp(0.0, 1.0e6).to_i64().to_i32()
-    from.saturating_add(std.num.max(passed, lane.starts.to_i64().to_i32()))
+    let passed = (speed * beat * pictures).floor().clamp(1.0, 1.0e6).to_i64().to_i32()
+    from.saturating_add(passed)
 }
 /// How long a picture stands on a quick screen, before anybody has seen how long it is.
 priv const SHORTEST_BEAT: f64 = 1.0 / 240.0
@@ -723,6 +727,7 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
     if !next.is_given_up { lane.lacks = !next.is_made || next.is_read }
     if next.is_sought {
         lane.sought = 0
+        lane.is_to_show = next.is_made
         if next.is_made { lane.wait.comes(next.made_ns.saturating_sub(next.asked_ns)) }
     }
     if next.is_made { lane.come.push(move next) } else { lane.idle.push(move next) }

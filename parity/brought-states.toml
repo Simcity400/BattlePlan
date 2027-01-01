@@ -1,0 +1,34 @@
+how = """
+What a run takes over from those before it lies in the recording (1 January 2027). facts/all/brought.blood says what such a state is, for which datasets there is one and what raises its version; past/brought.blood tells it behind a play or from the
+button, all in one revision; campaign/open/joins.blood takes it instead of working it out, and wave.blood looks at no load for a dataset whose runs were all told. Recordings without it are worked out as ever, older releases pass it over.
+
+  parity_told_file COPY GAME USER CACHE               the helper's whole pass on a copy, and once more, when nothing may be lacking
+  parity_brought_states PLAIN TOLD [fault]            every dataset, every run, every byte of what TOLD holds against what PLAIN works out, and each state read and written once more. `fault`: one of the third run is one off and has to be found
+  python tools/blood/same_findings.py --states EARLIER NOW      a rule of one of these sums that changed without BROUGHT_VERSION
+"""
+folders = ["pkg/facts/all", "pkg/campaign/open", "pkg/past", "pkg/record/rows", "apps/parity/brought-states"]
+
+[[case]]
+name = "every-state"
+kind = "digests"
+what = "a campaign of 22 years in eight runs: 21 tables of 19 datasets for each of the seven runs behind a load, 147 states, 0 otherwise; and with one number put one off in the third run each of the 20 that hold a number is found. uk8 is one run and lacks nothing"
+
+[[case]]
+name = "every-row"
+kind = "digests"
+what = "parity_wave_cost over the 19 datasets for two countries at four hours, the same recording with and without: every digest the same. Processor time until all are ready 4,250 ms worked out, 340 ms told (a Linux machine under load). The helper's pass for one evening behind seven: 0.7 s of a processor, 201 MB, 1.3 MB more in a file of 2,120"
+
+[[case]]
+name = "two-loads"
+kind = "test"
+what = "campaign/open/brought_tests: a save that is loaded twice and a load behind the first of these; a state that is cut off, longer, of another run, empty or of another version is worked out; one with another sum is believed; a run that is still recorded is told nothing"
+
+[[case]]
+name = "another-rule"
+kind = "test"
+what = "tools/blood/same_findings_test.py: the rule by which each of the 17 kinds of state is handed on, changed in the source under the same version, is named; so are a shared sum, how runs follow each other, and what a finding says that a state is made of"
+
+[[case]]
+name = "one-country"
+kind = "test"
+what = "campaign/open/brought_tests: the focuses of one country made ready alone over a load, two countries with different dates, the recording with and without the states of all: the same answers. Red when the state of all is taken for the part"

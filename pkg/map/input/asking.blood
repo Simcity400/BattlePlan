@@ -269,6 +269,8 @@ pub fn LiveMap.is_at_first_hour(own: LiveMap) -> bool { own.has_hours_lane() && 
 pub fn LiveMap.has_ground_alone(own: LiveMap) -> bool { own.view_[0].has_ground_alone() && !own.is_refused(.NextHour) }
 /// Whether an hour to which somebody has gone is being worked out.
 pub fn LiveMap.awaits_sought(own: LiveMap) -> bool { own.view_[0].awaits_sought() && own.hours_under_way() != 0 }
+/// `map.view.View.expects_sought`. A job that nobody is at any more is none.
+pub fn LiveMap.expects_sought(own: LiveMap) -> bool { own.view_[0].expects_sought() && (!own.view_[0].awaits_sought() || own.hours_under_way() != 0) }
 /// `map.view.View.pays_to_wait`, `sought_room`, `goes_on` and `hands_over`: whether the picture waits for that hour and how long it may, and what pictures take behind the wait.
 pub fn LiveMap.pays_to_wait(own: LiveMap, begun: u64, now: MapNow, is_begun: bool) -> bool { own.awaits_sought() && own.view_[0].pays_to_wait(begun, now.sample.hour(), is_begun) }
 pub fn LiveMap.sought_room(own: LiveMap, begun: u64, beat: u64, pays: bool) -> u64 { if own.awaits_sought() { own.view_[0].sought_room(begun, beat, pays) } else { 0 } }

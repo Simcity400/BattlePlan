@@ -1,0 +1,116 @@
+/// What a run takes over from those before it, as the recording holds it.
+///
+/// A total goes on from run to run. Without this whoever asks for one goes to the last shared hour of every load before the run that is shown, reads whole tables there and carries the sum forward, so a page costs more with
+/// each evening of play. A run that ended has the state itself: a table `finding.brought-..` for each dataset that hands something on, with one row of bytes. It is what `campaign.open` works out, told once, so both say the
+/// same; where it is lacking, damaged or of another version it is worked out as ever.
+///
+/// It names the whole way that led into the run: each run before it with its hours, and how one went on from the other. It counts only for a line that came that way, so a save that was loaded twice, or one from before the
+/// last load, has a state for each of its branches. What an earlier recording of the campaign adds is not in it: with one before it the totals that go over a save are worked out.
+///
+/// Nobody tells it of a run that is still recorded. A state that hangs on the game's files is never told (`campaign.open` knows which).
+namespace facts.all
+
+/// Goes up whenever a state would say something else or its bytes another way, for all of them: one stands on those of the runs before, so a single newer one would be a sum of two rules.
+pub const BROUGHT_VERSION: u32 = 1
+priv const BROUGHT: str = "brought-"
+
+/// The name and version of the table for a dataset, without what the names of all findings begin with. None for one whose state is not told.
+///
+/// A state stands on the findings of the runs before it and names places in them, so their versions are part of its own: whoever raises one of theirs raises this.
+pub fn Dataset.brought_called(dataset: Dataset) -> Option<(str, u32)> { if dataset.has_told_state() { .Some(("$BROUGHT${asked_as(dataset, [], .None)}", brought_version())) } else { .None } }
+fn brought_version() -> u32 {
+    let mixed: u32 = 2166136261
+    for finding in FINDINGS { for byte in std.bytes.of_str("${finding.called().0} ${finding.called().1} ") { mixed = (mixed ^ byte.to_u32()).wrapping_mul(16777619) } }
+    (mixed ^ BROUGHT_VERSION).wrapping_mul(16777619)
+}
+/// Those that are made of the recording alone. What the game's files have a part in may be another tomorrow: the names of wars and what lend-lease weighs in them, and for how long a battle is kept in the log of losses.
+pub fn Dataset.has_told_state(dataset: Dataset) -> bool {
+    match dataset {
+        .ProductionLines | .ProductionSpending { .. } | .ConstructionSpending | .EquipmentConversions | .ProducedTypes { .. } | .ProducedModels | .EquipmentLost { .. } | .SpendingMonths { .. } | .SpendingMonthTotals { .. }
+            | .LeaderChoices | .LeaderCareer | .DivisionChoices | .Politics(.Focus) | .AirBombingTotals | .AirLosses | .Naval(.Losses { .. } | .RefitHistory | .SunkClasses { .. }) | .Scoreboard => true
+        _ => false
+    }
+}
+/// Whether a state asks when the campaign began. An older recording doesn't say it, and then the game's files do (`facts.kit.campaign_start`): in such a one these are not told.
+pub fn Dataset.state_asks_start(dataset: Dataset) -> bool { dataset is .EquipmentLost { .. } | .SpendingMonthTotals { .. } }
+/// Whether a state names places in the finding of its run and that finding is made for a few countries alone as well: in such a one the same places are other rows, so whoever has only these works the state out from them.
+pub fn Dataset.state_names_rows(dataset: Dataset) -> bool { dataset is .Politics(.Focus) }
+/// The bytes of a state. `way`: how the line came into the run. None for what isn't told.
+pub fn Entry.told(entry: Entry, way: Vec<i64>) -> Option<Vec<u8>> {
+    if entry.years != .Nothing { return .None }
+    let out = std.bytes.Bytes.new()
+    let is_written = try {
+        record.rows.Value.put(way, mut out)?
+        record.rows.Value.put(entry.lost, mut out)?
+        match entry.brought {
+            .Lines(own) => record.rows.Value.put(own.view(), mut out)?
+            .ProductionSpent(own) => record.rows.Value.put(own.view(), mut out)?
+            .ConstructionSpent(own) => record.rows.Value.put(own.view(), mut out)?
+            .Converted(own) => record.rows.Value.put(own.view(), mut out)?
+            .TypesProduced(own) => record.rows.Value.put(own.view(), mut out)?
+            .ModelsProduced(own) => record.rows.Value.put(own.view(), mut out)?
+            .EquipmentLost(own) => record.rows.Value.put(own.view(), mut out)?
+            .MonthSpent(own) => record.rows.Value.put(own.view(), mut out)?
+            .MonthsShown(own) => record.rows.Value.put(own.view(), mut out)?
+            .Commanders(own) => record.rows.Value.put(own.view(), mut out)?
+            .Divisions(own) => record.rows.Value.put(own.view(), mut out)?
+            .Politics(own) => match own.view() {
+                .Focus(focus) => record.rows.Value.put(focus.view(), mut out)?
+                _ => fail record.Invalid { why: "a state that is not told" }
+            }
+            .BombingTotals(own) => record.rows.Value.put(own.view(), mut out)?
+            .AirLosses(own) => record.rows.Value.put(own.view(), mut out)?
+            .NavalLosses(own) => record.rows.Value.put(own.view(), mut out)?
+            .NavalRefits(own) => record.rows.Value.put(own.view(), mut out)?
+            .Scoreboard(own) => record.rows.Value.put(own.view(), mut out)?
+            _ => fail record.Invalid { why: "a state that is not told" }
+        }
+    }
+    if is_written is .Ok(_) { .Some(out.into_vec()) } else { .None }
+}
+/// A state from its bytes, if they are of this way and all in it can be there.
+pub fn Dataset.state_of(dataset: Dataset, bytes: [u8], way: [i64]) -> Option<Entry> from {} {
+    let at: u64 = 0
+    let read: Result<Entry, record.Invalid> = try {
+        let told: Vec<i64> = record.rows.Value.take(bytes, mut at)?
+        if told.view_of() != way { fail record.Invalid { why: "a state of another way" } }
+        let lost: bool = record.rows.Value.take(bytes, mut at)?
+        let brought: Brought = match dataset {
+            .ProductionLines => .Lines(Box.new(record.rows.Value.take(bytes, mut at)?))
+            .ProductionSpending { .. } => .ProductionSpent(Box.new(sound_state(bytes, mut at, { own => facts.production.SpendingTotals.is_sound(own) })?))
+            .ConstructionSpending => .ConstructionSpent(Box.new(sound_state(bytes, mut at, { own => facts.production.ConstructionTotals.is_sound(own) })?))
+            .EquipmentConversions => .Converted(Box.new(sound_state(bytes, mut at, { own => facts.production.ConversionTotals.is_sound(own) })?))
+            .ProducedTypes { .. } => .TypesProduced(Box.new(sound_state(bytes, mut at, { own => facts.production.ProducedTypeTotals.is_sound(own) })?))
+            .ProducedModels => .ModelsProduced(Box.new(sound_state(bytes, mut at, { own => facts.production.ModelTotals.is_sound(own) })?))
+            .EquipmentLost { .. } => .EquipmentLost(Box.new(sound_state(bytes, mut at, { own => facts.production.LostTotals.is_sound(own) })?))
+            .SpendingMonths { .. } => .MonthSpent(Box.new(sound_state(bytes, mut at, { own => facts.production.MonthEntry.is_sound(own) })?))
+            .SpendingMonthTotals { .. } => .MonthsShown(Box.new(sound_state(bytes, mut at, { own => facts.production.MonthsShown.is_sound(own) })?))
+            .LeaderChoices | .LeaderCareer => .Commanders(Box.new(sound_state(bytes, mut at, { own => facts.land.CommanderEntry.is_sound(own) })?))
+            .DivisionChoices => .Divisions(Box.new(sound_state(bytes, mut at, { own => facts.land.DivisionEntry.is_sound(own) })?))
+            .Politics(.Focus) => .Politics(Box.new(facts.politics.PoliticsEntry.Focus(Box.new(record.rows.Value.take(bytes, mut at)?))))
+            .AirBombingTotals => .BombingTotals(Box.new(sound_state(bytes, mut at, { own => facts.air.BombingTotalsEntry.is_sound(own) })?))
+            .AirLosses => .AirLosses(Box.new(sound_state(bytes, mut at, { own => facts.air.AirLossEntry.is_sound(own) })?))
+            .Naval(.Losses { .. } | .SunkClasses { .. }) => .NavalLosses(Box.new(sound_state(bytes, mut at, { own => facts.naval.LossesEntry.is_sound(own) })?))
+            .Naval(.RefitHistory) => .NavalRefits(Box.new(sound_state(bytes, mut at, { own => facts.naval.RefitsEntry.is_sound(own) })?))
+            .Scoreboard => .Scoreboard(Box.new(sound_state(bytes, mut at, { own => facts.kit.Banked.is_sound<u32>(own, 2) })?))
+            _ => fail record.Invalid { why: "a state that is not told" }
+        }
+        if at != bytes.len() { fail record.Invalid { why: "a state with more behind it" } }
+        Entry { brought, lost }
+    }
+    match move read { .Ok(own) => .Some(move own), .Err(_) => .None }
+}
+priv fn sound_state<T: record.rows.Value>(bytes: [u8], mut at: u64, is_sound: (T) -> bool) -> T from {} fails { record.Invalid } {
+    let own: T = record.rows.Value.take(bytes, mut at)?
+    if !is_sound(own) { fail record.Invalid { why: "a state that names what is not there" } }
+    own
+}
+/// What one state costs whoever works it out: the whole tables of the hour of a load, over 23 datasets of eight evenings of 22 years.
+priv const NANOSECONDS_A_LOAD: u64 = 17_000_000
+/// The table for `record.write.Writer.add_found`.
+pub fn Dataset.brought_table(dataset: Dataset, run: u32, bytes: [u8]) -> Option<record.write.FoundTable> {
+    let (name, version) = dataset.brought_called()?
+    let cell = record.file.Plane.with_capacity(.Bytes, 1)
+    if (try cell.put_bytes(0, bytes)) is .Err(_) { return .None }
+    .Some(record.write.FoundTable { run, name: "${record.write.FINDING}$name", version, keys: [record.file.Key { high: 0, low: 0 }], columns: [move cell], born: .None, worth: NANOSECONDS_A_LOAD / std.num.max(bytes.len(), 1) })
+}

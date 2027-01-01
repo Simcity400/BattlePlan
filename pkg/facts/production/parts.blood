@@ -283,7 +283,8 @@ fn Whys.say(mut whys: Whys, mut answer: facts.kit.Answer, why: u16, remark: fact
     whys.places[place]
 }
 
-@derive(Copy, Eq, std.arena.Ordinal)
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "whether a month is known differs")
 enum Told { Known, Missing }
 /// A figure of a part on its way into sums, with the number of the reason if it is not simply known.
 @derive(Copy, Eq)

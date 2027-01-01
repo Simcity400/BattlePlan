@@ -51,13 +51,14 @@ priv const UNPRICED_LOST: str = "Lost equipment with no recorded production cost
 priv const NO_COST: str = "Neither production nor a build cost of this design is recorded, so it has no production cost."
 
 /// What a country lost of a design by one source before a run. `design`: one more than its number, or 0. `lacks`: a run could not tell.
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct LostBefore { slot: u32, country: u32, source: u8, design: u64, units: i64, lacks: bool }
-@derive(Copy, Eq)
+@derive(Copy, Eq, record.rows.Value)
 struct SunkBefore { slot: u32, country: u32, design: u64, count: i64 }
 priv const EVER: i32 = std.i32.MIN
 /// What the runs before this one lost, and what all countries had spent on each design by then, from which its price follows. It is the same
 /// for both sources.
+@derive(record.rows.Value)
 pub struct LostTotals {
     convoys: facts.naval.ConvoyHistory
     /// By slot, country, source and design.
@@ -81,6 +82,10 @@ pub struct LostTotals {
     log: Vec<(record.file.Key, u32, i64)> = []
 }
 pub fn LostTotals.nothing() -> LostTotals { LostTotals.first(EVER) }
+/// Whether everything that it names is there.
+pub fn LostTotals.is_sound(own: LostTotals) -> bool {
+    own.made.is_sound(4) && [own.lost.view_of(), own.before_log.view_of()].all({ lost => facts.kit.each_once(lost.len(), { a, b => (lost[a].slot, lost[a].country, lost[a].source, lost[a].design) < (lost[b].slot, lost[b].country, lost[b].source, lost[b].design) }) })
+}
 pub fn LostTotals.first(from: i32) -> LostTotals { LostTotals { from, convoys: facts.naval.ConvoyHistory.new(), lost: [], sunk: [], made: facts.kit.Banked.nothing(4), costs: Map.new(), uncounted: facts.kit.Uncounted.nothing(), missed: false, seam: .None } }
 pub fn LostTotals.with_convoys(move totals: LostTotals, found: Option<view facts.naval.NavalCounts>) -> LostTotals {
     totals.convoys.read(found)

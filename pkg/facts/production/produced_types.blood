@@ -35,9 +35,12 @@ const UNIT_SCALE: i64 = 100_000
 
 /// What the runs before had counted, by country and type: units, in how many runs they were not known, the same without refits and
 /// conversions, and IC. And the words of types that this run may not know any more.
+@derive(record.rows.Value)
 pub struct ProducedTypeTotals { made: facts.kit.Banked<(u32, u32)>, words: Map<u32, str> }
 priv const TYPE_COUNTS: u64 = 5
 pub fn ProducedTypeTotals.nothing() -> ProducedTypeTotals { ProducedTypeTotals { made: facts.kit.Banked.nothing(TYPE_COUNTS), words: Map.new() } }
+/// Whether everything that it names is there.
+pub fn ProducedTypeTotals.is_sound(own: ProducedTypeTotals) -> bool { own.made.is_sound(TYPE_COUNTS) }
 pub fn ProducedTypeTotals.handed_on(before: ProducedTypeTotals, tables: facts.kit.Tables, over: facts.kit.Handover, found: Option<view TypeNamesFound>) -> ProducedTypeTotals {
     let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
     let (keys, counts): (Vec<(u32, u32)>, Vec<i64>) = ([], [])
