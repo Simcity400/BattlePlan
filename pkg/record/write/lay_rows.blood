@@ -36,12 +36,11 @@ struct RowsPlace {
     is_finding: bool
 }
 
-/// Adds a block of keys that is taken over as it is.
-priv fn Laying.take_keys(mut laying: Laying, mut table: record.file.TableDirectory, place: RowsPlace, block: record.file.KeyBlock, role: Role, mut waiting: RowsToPack) {
-    let raw = block.section.extent.raw.to_u64()
+/// Adds a block of keys that is taken over as it is. `raw`: its own length (`Laying.raw_length`), also where it lies in a pack.
+priv fn Laying.take_keys(mut laying: Laying, mut table: record.file.TableDirectory, place: RowsPlace, block: record.file.KeyBlock, raw: u64, role: Role, mut waiting: RowsToPack) {
     let section = block.section
-    if place.ended && role == .Final && (section.slot is .Some(_) || raw <= KEY_ITEM_BYTES) {
-        waiting.keys.push(RowsItem { table: place.table, block: table.key_blocks.len(), order: block.count, raw: if section.slot is .Some(_) { 0 } else { raw }, item: .Stored(section) })
+    if place.ended && role == .Final && raw <= KEY_ITEM_BYTES {
+        waiting.keys.push(RowsItem { table: place.table, block: table.key_blocks.len(), order: block.count, raw, item: .Stored(section) })
         table.key_blocks.push(block)
     } else {
         table.key_blocks.push(record.file.KeyBlock { first: block.first, count: block.count, section: record.file.SectionRef { extent: laying.take_out(role, section), slot: .None } })
@@ -104,14 +103,16 @@ priv fn Laying.lay_key_run(
         let is_whole = block.count == whole && block.first % whole == 0
         let is_sealed = (at + 1 < blocks.len() || is_followed) && block.first.saturating_add(block.count) % whole == 0
         if !is_whole && !is_sealed { break }
-        laying.take_keys(mut table, place, block, lasting, mut waiting)
+        let raw = laying.raw_length(container, block.section, mut unpacker)?
+        laying.take_keys(mut table, place, block, raw, lasting, mut waiting)
         at += 1
     }
     let left = blocks[at..]
     if left.is_empty() { return }
     if left.len() == 1 && left[0].count <= whole {
         let is_long = is_followed || left[0].section.extent.raw.to_u64() >= LASTING_BYTES
-        laying.take_keys(mut table, place, left[0], if place.recovers { .Tail } else if is_long { .Final } else { last }, mut waiting)
+        let raw = laying.raw_length(container, left[0].section, mut unpacker)?
+        laying.take_keys(mut table, place, left[0], raw, if place.recovers { .Tail } else if is_long { .Final } else { last }, mut waiting)
         return
     }
     let base = left[0].first
@@ -132,10 +133,10 @@ priv fn Laying.lay_key_run(
     if !keys.is_empty() { laying.write_keys(mut table, place, base, keys, last, mut waiting) }
 }
 
-priv fn Laying.take_log(mut laying: Laying, mut table: record.file.TableDirectory, place: RowsPlace, block: record.file.LogBlock, role: Role, mut waiting: RowsToPack) {
-    let raw = block.section.extent.raw.to_u64()
-    if !place.keeps_blocks && place.ended && role == .Final && (block.section.slot is .Some(_) || raw <= LOG_ITEM_BYTES) {
-        waiting.logs.push(RowsItem { table: place.table, block: table.log_blocks.len(), order: 0, raw: if block.section.slot is .Some(_) { 0 } else { raw }, item: .Stored(block.section) })
+/// As `take_keys`.
+priv fn Laying.take_log(mut laying: Laying, mut table: record.file.TableDirectory, place: RowsPlace, block: record.file.LogBlock, raw: u64, role: Role, mut waiting: RowsToPack) {
+    if !place.keeps_blocks && place.ended && role == .Final && raw <= LOG_ITEM_BYTES {
+        waiting.logs.push(RowsItem { table: place.table, block: table.log_blocks.len(), order: 0, raw, item: .Stored(block.section) })
         table.log_blocks.push(block)
     } else {
         table.log_blocks.push(record.file.LogBlock { section: record.file.SectionRef { extent: laying.take_out(role, block.section), slot: .None }, ..block })
@@ -170,11 +171,13 @@ fn Laying.lay_log(mut laying: Laying, container: record.file.Container, mut tabl
     }
     if place.is_finding && !place.keeps_blocks { return laying.lay_parts(container, mut table, place, blocks.view_of()[at..], mut waiting, mut unpacker)? }
     while !laying.is_early && at < blocks.len() && (place.keeps_blocks || blocks[at].rows.to_u64() == LOG_ROWS) {
-        laying.take_log(mut table, place, blocks[at], place.roles.closed, mut waiting)
+        let raw = laying.raw_length(container, blocks[at].section, mut unpacker)?
+        laying.take_log(mut table, place, blocks[at], raw, place.roles.closed, mut waiting)
         at += 1
     }
     if !laying.is_early && blocks.len() - at == 1 && blocks[at].rows.to_u64() <= LOG_ROWS {
-        laying.take_log(mut table, place, blocks[at], place.roles.short, mut waiting)
+        let raw = laying.raw_length(container, blocks[at].section, mut unpacker)?
+        laying.take_log(mut table, place, blocks[at], raw, place.roles.short, mut waiting)
     } else if at < blocks.len() {
         let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
         let joined = new_log_rows(blocks[at].first_row, kinds)
@@ -206,7 +209,7 @@ priv fn Laying.lay_parts(mut laying: Laying, container: record.file.Container, m
             to += 1
         }
         let role = if bytes >= PARTS_BYTES { place.roles.closed } else { place.roles.short }
-        if to - at == 1 { laying.take_log(mut table, place, blocks[at], role, mut waiting) } else {
+        if to - at == 1 { laying.take_log(mut table, place, blocks[at], bytes, role, mut waiting) } else {
             let joined = new_log_rows(blocks[at].first_row, [.Bytes])
             for block in blocks[at..to] {
                 let rows = container.log_rows(table, block, mut unpacker)?
