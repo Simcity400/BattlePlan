@@ -164,7 +164,7 @@ priv fn Read.made(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary
     let terrain = content.map.terrain.read_definitions(layers)?
     // The map has these two pieces as well, under the same names.
     let defines = try layers.followed("rules", { stack => try content.defines.read(stack) })
-    let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = recorded.kept_after("names", "5", ["rules"], { stack => try content.names.key_name_products.KeyNameProducts.read(stack, defines) })?
+    let content.names.key_name_products.KeyNameProducts { names, equipment, .. } = content.names.key_name_products.KeyNameProducts.kept(recorded, defines)?
     let .Some(listed) = listed_in(names) else { fail content.Failure.content("the units of these files were not read") }
     // One after the other, so that of several faults always the same one is told; each reads its files side by side.
     let units = Units.read(layers, listed)?

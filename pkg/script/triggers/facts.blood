@@ -303,7 +303,7 @@ priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -
         .States => .States(part_of(try geography_of(layers, known)))
         .Neighbours => .Neighbours(part_of(try neighbours_of(layers, known)))
         .Coasts => .Coasts(part_of(try content.map.movement.coasts(layers)))
-        .Scripted => .Scripted(part_of(try layers.kept_after("scripted-triggers", "1", ["names"], { stack => try content.names.scripted_triggers.read(stack, known.names) })))
+        .Scripted => .Scripted(part_of(try layers.kept_after("scripted-triggers", "1", [content.names.key_name_products.KEY_NAMES], { stack => try content.names.scripted_triggers.read(stack, known.names) })))
         .Ideas => match move (try ideas_of(layers, known)) {
             .Ok(both) => {
                 let (ideas, characters) = move both
@@ -312,7 +312,7 @@ priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -
             .Err(failure) => .Ideas { ideas: Part.refused(failure.why.clone()), characters: Part.refused(failure.why.clone()) }
         }
         .Organisations => {
-            let read = try layers.kept_in_place_after("organisations", "5", ["names"], { stack => try content.military.mio_traits.read(stack, known.names) })
+            let read = try layers.kept_in_place_after("organisations", "5", [content.names.key_name_products.KEY_NAMES], { stack => try content.military.mio_traits.read(stack, known.names) })
             match move read {
                 .Ok(own) => {
                     own.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))
@@ -322,7 +322,7 @@ priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -
             }
         }
         .Projects => {
-            let read = try layers.kept_after("special-projects", "3", ["names"], { stack => try content.military.special_projects.Catalog.read(stack, known.names) })
+            let read = try layers.kept_after("special-projects", "3", [content.names.key_name_products.KEY_NAMES], { stack => try content.military.special_projects.Catalog.read(stack, known.names) })
             match move read {
                 .Ok(own) => {
                     own.vouch(layers)
@@ -332,7 +332,7 @@ priv fn read_second(layers: content.layers.Layers, piece: Piece, known: Known) -
             }
         }
         .Traits => {
-            let read = try layers.kept_in_place_after("leader-traits", "3", ["names"], { stack => try traits_of(stack, known.names) })
+            let read = try layers.kept_in_place_after("leader-traits", "3", [content.names.key_name_products.KEY_NAMES], { stack => try traits_of(stack, known.names) })
             match move read {
                 .Ok(own) => {
                     own.leaders.doubt(layers.name_doubts().catalogue(["common/country_leader"]))

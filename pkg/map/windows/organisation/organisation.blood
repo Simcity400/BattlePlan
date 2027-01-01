@@ -79,7 +79,7 @@ pub fn Organisations.of(move traits: Result<view content.military.mio_traits.Cat
 }
 /// The traits, where no script has asked for them so far.
 pub fn read_traits(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Result<content.military.mio_traits.Catalog, str> needs { content.Reading } {
-    let read = try layers.kept_in_place_after("organisations", "5", ["names"], { stack => try content.military.mio_traits.read(stack, names) })
+    let read = try layers.kept_in_place_after("organisations", "5", [content.names.key_name_products.KEY_NAMES], { stack => try content.military.mio_traits.read(stack, names) })
     match move read {
         .Ok(own) => {
             own.doubt(layers.name_doubts().catalogue(["common/military_industrial_organization"]))

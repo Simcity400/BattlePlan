@@ -51,9 +51,9 @@ priv fn site_key(file: [u8], line: u32) -> Vec<u8> {
     for part in 0u32..4 { key.push((line >> (part * 8)).to_u8()) }
     key
 }
-/// `advisors`: what the ideas say of them, kept as `ideas`. `names`: kept as `names`.
+/// `advisors`: what the ideas say of them, kept with the ideas. `names`: those of `KeyNameProducts.kept`.
 pub fn Cast.held(layers: content.layers.Layers, names: content.script.key_names.KeyNames, advisors: Characters) -> Cast needs { content.Reading } fails { content.Failure } {
-    layers.kept_in_place_after("cast", "1", ["names", "ideas"], { stack => match (try read(stack, names, advisors.clone())) { .Ok(found) => .Ok(found.0.cast()), .Err(failure) => .Err(failure) } })?
+    layers.kept_in_place_after("cast", "1", [content.names.key_name_products.KEY_NAMES, content.politics.ideas.ADVISORS], { stack => match (try read(stack, names, advisors.clone())) { .Ok(found) => .Ok(found.0.cast()), .Err(failure) => .Err(failure) } })?
 }
 
 /// The advisor's role. None for one that the files don't define, or define in several ways.

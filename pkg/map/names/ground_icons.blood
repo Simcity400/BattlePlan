@@ -414,7 +414,7 @@ const ICON_MARK: str = "\u{13}"
 const COLOR_MARK: str = "\u{11}"
 
 priv fn occupation_sprites(basis: map.world.Basis) -> Vec<Vec<u8>> needs { content.Reading } {
-    basis.layers().kept_after("occupation-sprites", "1", ["names"], { stack =>
+    basis.layers().kept_after("occupation-sprites", "1", [content.names.key_name_products.KEY_NAMES], { stack =>
         let out: Vec<Vec<u8>> = []
         if (try content.politics.occupation_modifiers.read(stack, basis.names.names)) is .Ok(modifiers) {
             modifiers.definitions.for_each { _, own => out.push(std.bytes.of_str(own.sprite)) }

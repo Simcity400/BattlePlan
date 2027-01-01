@@ -1,0 +1,59 @@
+/// What a piece says of single words, for pieces that look some of them up in it.
+///
+/// ```
+/// let marks = WordMarker.new()
+/// names.for_each { name => marks.word(0, name, []) }
+/// marks.all(gap)
+/// layers.tells("names of things", "things", marks.finish())
+/// ```
+///
+/// A piece that is made of these looks up what stands in its own files, and of those the trail knows the words (`Layers.saw`). So it hangs on the marks of these words alone, and on
+/// what counts for everybody. Nothing can be read out of a mark but whether it is still the same.
+namespace content.layers
+
+/// `rows`: a word by its hash in four bytes, rising, and what it means by a digest in eight; one that means several things as often. `rest`: a digest of all that counts for everybody.
+@derive(Eq, Default, content.kept.Keep)
+pub struct WordMarks { priv rows: Vec<u8>, priv rest: Vec<u8> }
+priv const MARK_ROW: u64 = 12
+pub struct WordMarker { priv found: Vec<(u32, u64)>, priv others: Vec<(u32, u64)>, priv rest: std.hash.Blake3 }
+
+pub fn WordMarker.new() -> WordMarker { WordMarker { found: [], others: [], rest: std.hash.Blake3.new() } }
+/// `kind`: one list of words from another. `means`: all that somebody can learn who looks the word up there. A word with a sign that parts words in a file counts for everybody.
+pub fn WordMarker.word(mut marks: WordMarker, kind: u8, word: [u8], means: [u8]) {
+    let all = std.bytes.Bytes.with_capacity(word.len() + means.len() + 16)
+    all.push_u64_le(kind.to_u64())
+    all.push_u64_le(word.len())
+    all.push_bytes(word)
+    all.push_bytes(means)
+    let own = (word_hash(word) ?? 0, std.hash.xxh64(all, 0))
+    if word_hash(word) is .Some(_) { marks.found.push(own) } else { marks.others.push(own) }
+}
+/// Counts for everybody: why something is not known, or what is asked for without a word.
+pub fn WordMarker.all(mut marks: WordMarker, bytes: [u8]) { push_field(mut marks.rest, bytes) }
+pub fn WordMarker.finish(move marks: WordMarker) -> WordMarks {
+    let WordMarker { found, others, rest } = move marks
+    found.sort()
+    others.sort()
+    for (_, means) in others { rest.update("$means ") }
+    let rows = std.bytes.Bytes.with_capacity(found.len() * MARK_ROW)
+    for (word, means) in found {
+        rows.push_u32_le(word)
+        rows.push_u64_le(means)
+    }
+    WordMarks { rows: rows.into_vec(), rest: rest.finish().to_vec() }
+}
+/// For what nobody looks a word up in.
+pub fn WordMarks.of_all(digest: [u8; 32]) -> WordMarks { WordMarks { rows: [], rest: digest.to_vec() } }
+fn WordMarks.has_words(marks: WordMarks) -> bool { !marks.rows.is_empty() }
+/// All of it that somebody can learn whose files have these words, by their hashes, rising.
+fn WordMarks.said_to(marks: WordMarks, words: [u32]) -> [u8; 32] {
+    let all = std.bytes.Bytes.from_vec(marks.rest.clone())
+    let (row, at): (u64, u64) = (0, 0)
+    while row < marks.rows.len() && at < words.len() {
+        let word = std.bytes.load_u32_le(marks.rows, row)
+        if words[at] < word { at += 1; continue }
+        if words[at] == word { all.push_bytes(marks.rows[row + 4..row + MARK_ROW]) }
+        row += MARK_ROW
+    }
+    std.hash.blake3(all)
+}

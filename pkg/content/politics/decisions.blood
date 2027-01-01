@@ -318,7 +318,7 @@ priv fn triggered_icon(value: content.parser.Value) -> TriggeredIcon fails { con
 
 /// Without the scripts, for who wants the names and marks only.
 /// The same from the app's cache folder where it can be (`content.layers.Layers.kept`). `names`: those that were kept as `names`.
-pub fn kept_stripped(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { layers.kept_after("decisions", "1", ["names"], { stack => try read_stripped(stack, names) })? }
+pub fn kept_stripped(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { layers.kept_after("decisions", "1", [content.names.key_name_products.KEY_NAMES], { stack => try read_stripped(stack, names) })? }
 pub fn read_stripped(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
     let database = read(layers, names)?
     database.categories.clear()

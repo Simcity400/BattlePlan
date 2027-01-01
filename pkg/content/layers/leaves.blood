@@ -38,7 +38,11 @@ pub fn Layers.shelf(layers: Layers, name: str, form: str, after: [str]) -> PartS
 /// The same for parts that are kept from the first opening on and for every campaign of the same mods, each made of one copy of a file (`Layers.read_of`).
 pub fn Layers.lasting_shelf(layers: Layers, name: str, form: str) -> PartShelf needs { content.Reading } { layers.shelf_for(name, form, [], true) }
 priv fn Layers.shelf_for(layers: Layers, name: str, form: str, after: [str], is_lasting: bool) -> PartShelf needs { content.Reading } {
-    let place = if layers.reads is .Some(_) { Option<(str, [u8; 32])>.None } else { layers.place_for("$name-files", form, !is_lasting) }
+    let place: Option<(str, [u8; 32])> = .None
+    if layers.reads is .None && layers.may_keep() {
+        let shape: Vec<u8> = if is_lasting { [] } else { shape_of(layers).to_vec() }
+        place = .Some(layers.place_for("$name-files", form, shape))
+    }
     if layers.mount.is_deferred() {
         // An installation has its whole pieces, and gets parts at a later opening.
         let later: Option<(str, [u8; 32], Vec<str>)> = if place is .Some((path, key)) && (is_lasting || layers.mount.carries_files()) { .Some((path.clone(), key, [own.clone() for own in after])) } else { .None }

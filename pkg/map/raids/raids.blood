@@ -304,7 +304,7 @@ pub fn raid_signs_of(basis: map.world.Basis, layers: content.layers.Layers) -> V
     signs_in(content.raids.read(layers, basis.names.names, basis.names.equipment, buildings_of(basis, nothing))?)
 }
 /// The signs of operations and of their phases, those that `raid_signs` is for raids. One that can't be read is left out: its part tells why.
-pub fn operation_signs(basis: map.world.Basis, layers: content.layers.Layers) -> Vec<str> needs { content.Reading } { layers.kept_after("operation-signs", "1", ["names"], { stack => .Ok(operation_signs_of(basis, stack)) }) ?? [] }
+pub fn operation_signs(basis: map.world.Basis, layers: content.layers.Layers) -> Vec<str> needs { content.Reading } { layers.kept_after("operation-signs", "1", [content.names.key_name_products.KEY_NAMES], { stack => .Ok(operation_signs_of(basis, stack)) }) ?? [] }
 /// The same for the icons of operatives and their operations, whose files are others.
 pub fn want_operations(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } {
     let registry: view content.gui.native.resources.Registry = basis.interface.registry

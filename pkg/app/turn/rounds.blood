@@ -1091,10 +1091,10 @@ fn keeps_at_rest(source: map.view.Source, looks: [PastDue], given: map.view.MapG
 }
 /// Whether time plays and the map hasn't taken its first step: somebody makes the hour for it. Whatever is read for other hours, or found out of those before, waits until then, or the user has pressed Play and sees nothing happen for twice as long.
 fn App.is_play_beginning(a: App) -> bool { a.is_playing() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_) && !a.own.maps.live.is_empty() && a.own.maps.live[0].is_at_first_hour() }
-/// The same within a round, so that none has to end for it: what an hour lacks that somebody looks at, or a step without which the hour itself is missing. What lies further ahead comes when the hand is near it, and none of it while
-/// somebody waits for what he has clicked or for the first whole picture (`Maps.follow_first`). Behind a jump the view has opened its one hour itself, so nobody waits for those around it.
 /// Whether the picture on the screen looks in vain for a flag, a sprite, an icon or a portrait that nobody is reading yet. It comes into the still map between two rounds.
 fn App.lacks_on_screen(a: App, world: map.world.World) -> bool { map.input.lacks_pictures(world) || a.own.maps.portraits is .None && map.input.still_waits(world) }
+/// The same within a round, so that none has to end for it: what an hour lacks that somebody looks at, or a step without which the hour itself is missing. What lies further ahead comes when the hand is near it, and none of it while
+/// somebody waits for what he has clicked or for the first whole picture (`Maps.follow_first`). Behind a jump the view has opened its one hour itself, so nobody waits for those around it.
 fn App.begin_hours_step(mut a: App, still: MapStill) {
     a.follow_click(still)
     let (.Some(signs), .Some(steps), .Some(lent), .Some(source)) = (still.signs, still.steps, still.lent, still.source) else { return }

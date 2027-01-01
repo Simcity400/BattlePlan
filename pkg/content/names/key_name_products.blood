@@ -58,6 +58,40 @@ priv fn columns_of(defines: content.defines_values.Defines) -> [i32; 3] fails { 
     [defines.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH")?, defines.int32("NMilitary", "MAX_DIVISION_SUPPORT_WIDTH")?, defines.int32("NMilitary", "MAX_REGIMENTAL_SUPPORT_WIDTH")?]
 }
 
+/// The same from the app's cache folder where it can be (`content.layers.Layers.kept_after`), and told to whoever keeps what is made of them. `defines`: read as `rules`.
+pub fn KeyNameProducts.kept(layers: content.layers.Layers, defines: Result<content.defines_values.Defines, content.Failure>) -> KeyNameProducts needs { content.Reading } fails { content.Failure } {
+    let columns = template_columns(defines)
+    let is_campaigns = if defines is .Ok(own) && own.as_installed() is .Some(today) { template_columns(.Ok(today)) != columns } else { false }
+    layers.tells_value(COLUMNS, "rules", columns, is_campaigns)
+    let KeptNames { products, names, buildings, equipment } = layers.kept_after("names", "6", [COLUMNS], { stack => match (try KeyNameProducts.read(stack, defines)) { .Ok(own) => .Ok(KeptNames.of(own)), .Err(failure) => .Err(failure) } })?
+    layers.tells(KEY_NAMES, "names", names, is_campaigns)
+    layers.tells(BUILDINGS, "names", content.layers.WordMarks.of_all(buildings), false)
+    layers.tells(EQUIPMENT, "names", content.layers.WordMarks.of_all(equipment), false)
+    products
+}
+/// What a piece names in its `after` that is made of `names` by the words of its own files: nearly every reader of scripts. Whoever goes through all names of a kind, or wants a unit's number, hangs on `"names"` itself.
+pub const KEY_NAMES: str = "key names"
+/// The only rules that the names hang on.
+priv const COLUMNS: str = "columns of a template"
+/// All that the files say of the buildings, or of the equipment.
+pub const BUILDINGS: str = "buildings"
+pub const EQUIPMENT: str = "equipment"
+@derive(content.kept.Keep)
+pub struct KeptNames { products: KeyNameProducts, names: content.layers.WordMarks, buildings: [u8; 32], equipment: [u8; 32] }
+priv fn KeptNames.of(products: KeyNameProducts) -> KeptNames {
+    let marks = content.layers.WordMarker.new()
+    products.names.mark(mut marks)
+    for kind in products.equipment.equipment { marks.word(EQUIPMENT_KIND, content.parser.lower(content.parser.c_string(kind.name)), []) }
+    KeptNames { products: products.clone(), names: marks.finish(), buildings: digest_of(products.buildings), equipment: digest_of(products.equipment) }
+}
+/// Behind the numbers that `KeyNames.mark` gives its lists.
+priv const EQUIPMENT_KIND: u8 = 255
+priv fn digest_of<T: content.kept.Keep>(own: T) -> [u8; 32] {
+    let all = std.bytes.Bytes.new()
+    content.kept.Keep.put(own, mut all)
+    std.hash.blake3(all)
+}
+
 pub fn KeyNameProducts.read(layers: content.layers.Layers, defines: Result<content.defines_values.Defines, content.Failure>) -> KeyNameProducts needs { content.Reading } fails { content.Failure } {
     let (ideologies, _) = content.names.ideologies.read(layers)?
     let (resources, _) = content.names.resources.read(layers)?

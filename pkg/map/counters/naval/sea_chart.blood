@@ -25,7 +25,7 @@ pub fn SeaChart.nothing() -> SeaChart { SeaChart { seas: [], provinces: [], sea:
 
 /// What an earlier opening has kept of a map with these regions, or made now.
 pub fn SeaChart.held(basis: map.world.Basis) -> SeaChart needs { map.world.Loading } fails { content.Failure } {
-    basis.layers().kept_after("sea-chart", "1", ["ways", "strait-rules", "names", "regions", "provinces"], { _ => try SeaChart.of_basis(basis) })?
+    basis.layers().kept_after("sea-chart", "1", ["ways", map.world.STRAITS, "regions", "provinces"], { _ => try SeaChart.of_basis(basis) })?
 }
 pub fn SeaChart.of_basis(basis: map.world.Basis) -> SeaChart needs { std.tasks.Tasks } fails { content.Failure } {
     let (read, nothing) = (basis.paths()?, SeaChart.nothing())

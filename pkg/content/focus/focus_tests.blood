@@ -80,6 +80,7 @@ priv fn kept_icon(root: str, icon: str) -> (str, Vec<str>) needs { content.Readi
     mount.words.identity = [7u8; 32]
     mount.keep_in("$root/cache", "test")
     let _ = mount.layers().kept("names", "1", { _ => .Ok(1i32) })?
+    mount.layers().tells_value(content.names.key_name_products.KEY_NAMES, "names", 1u64, false)
     let all = kept_static(mount.layers(), .National, content.script.sample_names())?
     let .Some(own) = all.get("one")? else { fail content.Refused { why: "no focus" } }
     let shown = if own.icon is .Chosen(.Some(name)) { name.clone() } else { "" }
