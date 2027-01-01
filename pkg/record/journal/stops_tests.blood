@@ -52,14 +52,15 @@ priv layer Stopping(whole: Vec<str>): std.sim.CutSweepTarget needs { std.sys.Fs 
 }
 
 test "a power cut at any write leaves a journal that tells its beginning" {
-    provide { std.sim.SimDisk, std.sys.SimFs } {
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs } {
         write_synced(b"sections")?
         let whole = told(SESSION, 100)?
         assert whole.len() == 8
         provide { Stopping(whole) } {
-            let swept = std.sim.sim_fs_cut_sweep()?
-            assert swept.baseline() && swept.edges() > 12
-            assert swept.passed()
+            let (edges, wrong_at) = record.cuts.swept(fs, 0, 1, true)?
+            assert edges > 12 && wrong_at.is_none()
         }
     }
 }

@@ -153,14 +153,16 @@ priv layer PairCut(spool: Vec<u8>, hours: Vec<(u64, Vec<u8>, Vec<u8>)>): std.sim
 }
 
 test "a cut between the spool and journal leaves two prefixes of the same recording" {
-    provide { std.sim.SimDisk, std.sys.SimFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, codec.zstd.Library, std.sys.Clock.Fixed, sys.files.Native } {
         write_pair()?
         let spool = std.sys.Fs.read(std.path.join(std.path.join(ROOT, CAMPAIGN), record.spool.segment_name(0)))?
         let hours = readable_hours()
         assert hours.len() == 3 && record.spool.recover(spool).valid_bytes == spool.len()
         provide { PairCut(spool, hours) } {
-            let swept = std.sim.sim_fs_cut_sweep()?
-            assert swept.baseline() && swept.edges() > 15 && swept.passed()
+            let (edges, wrong_at) = record.cuts.swept(fs, 0, 1, true)?
+            assert edges > 15 && wrong_at.is_none()
         }
     }
 }

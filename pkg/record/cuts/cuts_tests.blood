@@ -1,0 +1,99 @@
+/// Every power cut of a piece of work, with no step done twice. `std.sim.sim_fs_cut_sweep` writes everything anew for each seed of a cut,
+/// though a seed only says what the cut leaves of the writes before it. Here the work runs once up to each cut, the disk is kept, and every
+/// seed breaks that disk: it is given to the disk behind the run, so no run can know it (`is_alike` holds that against runs of their own). What a cut leaves twice, to the last byte, name, number and time of its files, is judged once.
+namespace record.cuts
+
+/// As many as std draws (`CUT_CRASH_SEEDS`).
+priv const SEEDS: u64 = 16
+
+/// `std.sim.SimDisk` on a disk that its owner can also keep and put back.
+pub layer HeldDisk(fs: Shared<Mutex<std.sim.SimFs>>): std.sim.Disk {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        let got: Result<std.sim.SimOut, std.sys.IoError> = .Ok(.Done)
+        Shared.with_mutex(fs) { mut held => got = try std.sim.sim_fs_run(mut held, op) }
+        match move got { .Ok(out) => out, .Err(error) => fail error }
+    }
+    fn crash(seed: u64) { Shared.with_mutex(fs) { mut held => std.sim.sim_fs_crash(mut held, seed) } }
+    fn crash_from(mut t: std.Tape) { Shared.with_mutex(fs) { mut held => std.sim.sim_fs_crash_from(mut held, mut t) } }
+    fn faults(f: std.sim.SimFsFaults) { Shared.with_mutex(fs) { mut held => held.faults = f } }
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) { Shared.with_mutex(fs) { mut held => held.faults = std.sim.sim_fs_faults_from(mut t, max_eio_op, max_space) } }
+}
+pub fn held_disk() -> Shared<Mutex<std.sim.SimFs>> { Shared.new_mutex<std.sim.SimFs>(std.sim.sim_fs(std.sim.SimFsFaults { eio_at: 0, space: 0 })) }
+
+/// Everything that anybody can ask of a disk behind a crash, when no file is open and nothing waits to be brought to it.
+@derive(Eq)
+priv struct Left { files: Vec<(str, Vec<u8>)>, folders: Vec<str>, links: Vec<(str, str)>, numbers: Vec<(str, u64)>, times: Vec<(u64, i64)> }
+priv fn Left.of(fs: std.sim.SimFs) -> Left {
+    let left = Left { files: [], folders: [folder.clone() for folder in fs.live.dirs.items_view()], links: [], numbers: [], times: [] }
+    for name in fs.live.files.keys() { left.files.push((name.clone(), fs.live.files.get_cloned(name) ?? [])) }
+    for name in fs.live.links.keys() { left.links.push((name.clone(), fs.live.links.get_cloned(name) ?? "")) }
+    for name in fs.ino.keys() { left.numbers.push((name.clone(), fs.ino.get_cloned(name) ?? 0)) }
+    for number in fs.mtime_by_id.keys() { left.times.push((number, fs.mtime_by_id.get_cloned(number) ?? 0)) }
+    left.folders.sort()
+    left.files.sort_by({ a, b => a.0.cmp(b.0) })
+    left.links.sort_by({ a, b => a.0.cmp(b.0) })
+    left.numbers.sort_by({ a, b => a.0.cmp(b.0) })
+    left.times.sort_by({ a, b => a.0.cmp(b.0) })
+    left
+}
+
+/// Cuts the power before and behind every write from `part` on, in steps of `of`; number 0 is the end of the whole. How many writes there
+/// are, and the first one behind which something is wrong. Work that is cut has to say so, unless it `passes_over` a write that is refused.
+pub fn swept(fs: Shared<Mutex<std.sim.SimFs>>, part: u64 = 0, of: u64 = 1, passes_over: bool = false) -> (u64, Option<u64>) needs { std.sim.Disk, std.sim.CutSweepTarget } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sim.CutSweepTarget.setup()?
+    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+    std.sim.CutSweepTarget.run()?
+    let .Cut { edges, .. } = std.sim.Disk.run(.CutState)? else { return (0, .Some(0)) }
+    let at = part
+    while at <= edges {
+        for before in [true, false] {
+            // Where nothing is cut there is nothing to cut before.
+            if at == 0 && before { continue }
+            let _ = std.sim.Disk.run(.Reset)?
+            std.sim.CutSweepTarget.setup()?
+            let _ = std.sim.Disk.run(.Cut { at, before })?
+            let ended = try std.sim.CutSweepTarget.run()
+            let was_cut = std.sim.Disk.run(.CutState)? is .Cut { hit: true, .. }
+            if was_cut != (at > 0) || ended.is_ok() != (at == 0) && !(passes_over && was_cut) { return (edges, .Some(at)) }
+            let cut = Shared.with_mutex(fs) { held => held.clone() }
+            let judged: Vec<Left> = []
+            for seed in 0u64..SEEDS {
+                Shared.with_mutex(fs) { mut held => held = cut.clone() }
+                let _ = std.sim.Disk.run(.CutCrash { seed })?
+                let left = Shared.with_mutex(fs) { held => Left.of(held) }
+                if judged.any({ one => one == left }) { continue }
+                judged.push(left)
+                if !((try std.sim.CutSweepTarget.verify()).ok() ?? false) { return (edges, .Some(at)) }
+            }
+        }
+        at += of
+    }
+    (edges, .None)
+}
+
+/// Whether a run of its own leaves each seed of a cut the same disk as the kept one: at the first, the middle and the last write.
+pub fn is_alike(fs: Shared<Mutex<std.sim.SimFs>>) -> bool needs { std.sim.Disk, std.sim.CutSweepTarget } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Reset)?
+    std.sim.CutSweepTarget.setup()?
+    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+    std.sim.CutSweepTarget.run()?
+    let .Cut { edges, .. } = std.sim.Disk.run(.CutState)? else { return false }
+    for at in [1u64, edges / 2, edges] {
+        let kept: Option<std.sim.SimFs> = .None
+        for seed in 0u64..SEEDS {
+            let _ = std.sim.Disk.run(.Reset)?
+            std.sim.CutSweepTarget.setup()?
+            let _ = std.sim.Disk.run(.Cut { at, before: false })?
+            let _ = try std.sim.CutSweepTarget.run()
+            if kept.is_none() { kept = .Some(Shared.with_mutex(fs) { held => held.clone() }) }
+            let _ = std.sim.Disk.run(.CutCrash { seed })?
+            let own = Shared.with_mutex(fs) { held => Left.of(held) }
+            let .Some(cut) = kept else { return false }
+            let broken = cut.clone()
+            std.sim.sim_fs_crash(mut broken, seed)
+            if Left.of(broken) != own { return false }
+        }
+    }
+    edges > 2
+}

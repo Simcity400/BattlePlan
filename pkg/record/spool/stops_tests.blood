@@ -70,13 +70,14 @@ priv layer Stopping(whole: Vec<Vec<u8>>): std.sim.CutSweepTarget needs { std.sys
 }
 
 test "a power cut at any write leaves whole records, and every segment before the last one whole" {
-    provide { std.sim.SimDisk, std.sys.SimFs, codec.zstd.Library } {
+    let fs = record.cuts.held_disk()
+    defer Shared.release_mutex(move fs)
+    provide { record.cuts.HeldDisk(fs), std.sys.SimFs, codec.zstd.Library } {
         let _ = write_segments()?
         let whole = files()
         provide { Stopping(whole) } {
-            let swept = std.sim.sim_fs_cut_sweep()?
-            assert swept.baseline() && swept.edges() > 15
-            assert swept.passed()
+            let (edges, wrong_at) = record.cuts.swept(fs, 0, 1, true)?
+            assert edges > 15 && wrong_at.is_none()
         }
     }
 }
