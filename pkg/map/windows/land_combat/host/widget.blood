@@ -41,6 +41,8 @@ pub struct Widget {
     pub hover_owned: bool = false
     /// The pointer stops here even if there is no text. Nothing underneath supplies a hover.
     pub blocks_hover: bool = false
+    /// The first hover over a division count asks the reader for the totals of the forces.
+    pub is_division_count: bool = false
     pub sprite: Option<str> = .None
     /// Whether the sprite of before stays, whatever it was.
     pub retain_sprite: bool = false

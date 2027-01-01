@@ -76,6 +76,13 @@ priv const LEADER_READS: [record.derive.Reads; 4] = [
     record.derive.Reads { table: .Characters, columns: "" }
     record.derive.Reads { table: .CharacterRoleTraits, columns: "*" }
 ]
+/// Only a hover on a division count needs these.
+const FORCE_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .DivisionLandInputs, columns: "manpower" }
+    record.derive.Reads { table: .DivisionEquipment, columns: "variant_handle amount_raw" }
+    record.derive.Reads { table: .NewDivisionEquipment, columns: "variant_handle amount_raw" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "classifier_flags" }
+]
 priv const LAND_READS: [record.derive.Reads; 9] = [
     record.derive.Reads { table: .LandCombatDivisionModifiers, columns: "*" }
     record.derive.Reads { table: .DivisionTemplateIcons, columns: "*" }
@@ -94,6 +101,7 @@ pub fn reads() -> Vec<record.derive.Reads> {
     join(mut out, map.reads.combat.MEMBER_READS)
     join(mut out, LEADER_READS)
     join(mut out, LAND_READS)
+    join(mut out, record.derive.names.READS)
     out
 }
 priv const SEA_READS: [record.derive.Reads; 5] = [
@@ -188,7 +196,7 @@ priv fn bind_land(mut out: map.windows.land_combat.host.Bindings, desk: map.wind
     land.bind_details(mut out, battle)?
     land.bind_widths(mut out, battle)
     land.bind_presentation(mut out, battle)
-    land.bind_hovers(mut out, battle)
+    land.bind_hovers(mut out, mut speech.names, battle)
     land.bind_division_hovers(mut out, battle)
     land.bind_commander_hovers(mut out, battle)
     land.bind_ground_hover(mut out, battle)

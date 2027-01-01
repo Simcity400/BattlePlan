@@ -1,6 +1,50 @@
 /// The rules of the window of a battle on land on plain numbers and on rows made by hand. Every expected number is worked out by hand from the app's rules.
 namespace map.windows.land_combat
 
+test "division counts add fractional equipment before truncation and the two classes overlap" {
+    let forces = Forces { manpower: 0, vehicles: 0, artillery: 0 }
+    forces.add(0x04, 45_000)
+    forces.add(0x10, 40_000)
+    forces.add(0x1000_0010, 20_000)
+    forces.add(0x1000_0000, 199_999)
+    forces.add(0x08, 500_000)
+    assert forces.vehicles == 105_000 && forces.artillery == 219_999
+}
+
+test "the battle asks for the rows of its own divisions including reserves on either side" {
+    let frame = record.derive.Frame.empty(24)
+    let battle: record.tables.domains.land.LandCombatDetailsRow = record.rows.Row.blank(uint.U128.ZERO)
+    battle.sides[0].committed = [11]
+    battle.sides[0].reserves = [12]
+    battle.sides[1].committed = [13]
+    battle.sides[1].reserves = [14]
+    frame.put(record.derive.Held.of_rows([battle], .Complete, .Some(24))?)
+    let own = [one for one in record.derive.gathered(FORCE_READS) if std.slice.any(BY_DIVISION, { table => table == one.table })]
+    let asked = force_rows(frame, 0, own)
+    assert asked.len() == 3
+    for part in asked {
+        assert part.keys.len() == 4
+        for at in 0..4u64 {
+            let unit = at + 11
+            let shift: u64 = if part.wanted.table == .DivisionLandInputs { 0 } else { 32 }
+            assert part.keys[at].0.low == unit << shift && part.keys[at].1.low == ((unit + 1) << shift) - 1
+        }
+    }
+}
+
+test "a division count needs this hour's equipment, or a new division in the hourly supplement" {
+    let frame = record.derive.Frame.empty(24)
+    let unit = 0x1_0000_0003u64
+    let entry = record.tables.domains.economy.DivisionEquipmentRow { division: unit, ordinal: 1, template: 1, country: 1, variant_handle: 2, amount_raw: 15_000 }
+    frame.put(record.derive.Held.of_rows_in(.DivisionEquipment, [entry], .Complete, .Some(23))?)
+    frame.put(record.derive.Held.of_rows_in(.NewDivisionEquipment, [entry], .Complete, .Some(24))?)
+    assert equipment_of(frame, unit)? == [entry]
+    assert (try equipment_of(frame, 3)) is .Err(_)
+    frame.put(record.derive.Held.of_rows_in(.DivisionEquipment, [entry], .Complete, .Some(24))?)
+    assert equipment_of(frame, 3)?.is_empty()
+    assert equipment_of(frame, unit)? == [entry]
+}
+
 test "piercing over armour picks a step, and what the game's division does not take is told" {
     let steps: [i64; 3] = [100_000, 75_000, 50_000]
     // 10 against 10, 8 against 10, 1 against 10: below every step counts as the first one, as in the game.
