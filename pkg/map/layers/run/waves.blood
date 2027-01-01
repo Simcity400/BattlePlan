@@ -867,7 +867,7 @@ pub fn Layers.refusals(layers: Layers) -> Vec<(Layer, str)> {
 /// The layers that keep something from hour to hour and can be held against a build from nothing (`Layers.against_nothing`). One that begins to keep something comes in here with it.
 const CHECKED: [Layer; 4] = [.Political, .Names, .Labels, .BaseCounters]
 /// Those that leave out what lies clear of the ground in view: what does lie on it has to be just what a build for the whole world has there.
-const CHECKED_IN_VIEW: [Layer; 2] = [.Orders, .Installations]
+const CHECKED_IN_VIEW: [Layer; 4] = [.Orders, .Installations, .Ships, .NavalForces]
 /// Builds every layer of the scene's hour once more, from nothing, and names those of `CHECKED` that show something else here, or are refused only here or there. Empty: none does. For whoever checks a campaign: it costs a whole hour.
 ///
 /// Where the camera stands hardly ever has a thing just at its border, so those of `CHECKED_IN_VIEW` are also built for as many pieces of ground as `borders` says whose border runs through things of theirs, other ones each hour. `edges` counts them.
