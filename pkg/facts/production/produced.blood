@@ -146,7 +146,7 @@ pub fn ProducedTotals.over_save(before: ProducedTotals, numbers: facts.kit.Numbe
     add_builders(mut builders, names)
     // A type that is made only before the save is named nowhere behind it, and yet belongs to the sums of factories or dockyards.
     let only_before = TypeNamesFound.nothing()
-    for key in made.keys() { if numbers.spelled.get_cloned(key.1) is .Some(word) && !builders.contains(word) { only_before.names.push(FoundTypeName { hour: 0, token: key.1, word: std.bytes.of_str(word).to_vec() }) } }
+    for key in made.keys() { if numbers.spelled.get_cloned(key.1) is .Some(word) { only_before.names.push(FoundTypeName { hour: 0, token: key.1, word: std.bytes.of_str(word).to_vec() }) } }
     add_builders(mut builders, .Some(only_before))
     (ProducedTotals { made, builders }, left)
 }

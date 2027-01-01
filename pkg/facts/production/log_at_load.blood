@@ -32,7 +32,18 @@ priv fn log_at_load(tables: facts.kit.Tables) -> Map<record.file.Key, (u32, i64)
 /// Only the amount in the parent is shared. The next snapshot can already include more losses.
 /// Months and armies that disappeared before the load stay in the carried total.
 pub fn LostTotals.except_shared_log(mut totals: LostTotals, parent: facts.kit.Tables, opening: facts.kit.Tables, first: i32) {
-    let previous = log_at_load(parent)
+    totals.except_repeated(log_at_load(parent), opening, first)
+}
+/// What the log of the run that is left has, for a run in another recording, which takes it out of what comes over (`goes_on_with_log`).
+pub fn LostTotals.leaves_log(mut totals: LostTotals, parent: facts.kit.Tables) { log_at_load(parent).for_each { key, line => totals.log.push((key, line.0, line.1)) } }
+/// `opening`: the first hour of the recording that goes on from another one, `first`, or the one in which its log is whole.
+pub fn LostTotals.goes_on_with_log(mut totals: LostTotals, opening: facts.kit.Tables, first: i32) {
+    let previous: Map<record.file.Key, (u32, i64)> = Map.new()
+    for line in totals.log { previous.insert(line.0, (line.1, line.2)) }
+    totals.log = []
+    totals.except_repeated(previous, opening, first)
+}
+priv fn LostTotals.except_repeated(mut totals: LostTotals, previous: Map<record.file.Key, (u32, i64)>, opening: facts.kit.Tables, first: i32) {
     let now = log_at_load(opening)
     let shared: Map<(u32, u8, u64), game.number.Wide> = Map.new()
     for key in now.keys_view() {

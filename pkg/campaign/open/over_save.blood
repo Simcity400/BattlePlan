@@ -81,12 +81,14 @@ fn told_before(before: YearsBefore, known: [BeforeSave], later: record.file.Reco
         }
         .Err(why) => why
     }
-    match refused {
+    let nothing = match refused {
         .Stopped => fail Unmade.Stopped
         // One that is damaged or of another build stays so. A drive, the memory or another program may let it be read the next time.
-        .File(why) => .Some(BeforeSave.nothing(run, !why.is_damage() || why is .Unopened { .. }))
-        .Gone => .Some(BeforeSave.nothing(run, true))
+        .File(why) => BeforeSave.nothing(run, !why.is_damage() || why is .Unopened { .. })
+        .Gone => BeforeSave.nothing(run, true)
     }
+    // What it told before is known all the same.
+    .Some(if known.is_empty() { nothing } else { nothing.with(known[0]) })
 }
 /// `Gone`: it is another campaign's by now, or lacks the history or the run that the list named. The list is about to find that out.
 priv enum Refusing { Stopped, File(record.file.Refused), Gone }
