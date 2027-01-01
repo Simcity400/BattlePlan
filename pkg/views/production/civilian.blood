@@ -52,8 +52,10 @@ fn civilian_spending(options: views.shared.Options, on: views.shared.Ground, for
                 let .Some(name) = text_of_name(building.part.name) else { continue }
                 building.part.title = .Some(if is_repair { "$name Repairs" } else { "$name Construction" })
                 let key = widget.breakdown.child_key(above.text, building.part.key.text).text.clone()
+                // While the log isn't there nobody knows whether the building has any.
+                if !has_projects { continue }
                 if options.drill.kept.opened.contains(key) { details.push((key.clone(), projects_detail(projects, name, is_repair) ?? no_projects())) }
-                if has_projects { openable.push(key) }
+                openable.push(key)
             }
         }
     }
