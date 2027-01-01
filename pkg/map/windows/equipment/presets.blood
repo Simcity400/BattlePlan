@@ -215,8 +215,9 @@ priv fn Site.preset_look<S: DesignSource>(site: Site, source: S, item: game.pres
         if id != (site.company_id() ?? 0) { edit.team = .Some(id) }
     }
 }
-priv fn Site.preset_icon<S: DesignSource>(site: Site, mut row: map.windows.host.Form, mut source: S, edit: Edit, equipment: str) {
-    let choice: Option<map.windows.host.Icon> = if edit.picture is .Some(.Artwork(icon)) { .Some(icon.clone()) }
+/// The card shows the saved picture as it is, also where loading the design would not find it among those on offer.
+priv fn Site.preset_icon<S: DesignSource>(site: Site, mut row: map.windows.host.Form, mut source: S, saved: str, equipment: str) {
+    let choice: Option<map.windows.host.Icon> = if !saved.is_empty() { .Some(saved_icon(saved)) }
         else if source.picture(site.without_picture(), equipment) is .Ok(own) { own.clone() }
         else { .None }
     let .Some(icon) = choice else { return row.hide("icon") }
@@ -229,6 +230,8 @@ priv fn Site.preset_icon<S: DesignSource>(site: Site, mut row: map.windows.host.
         }
     }
 }
+/// A saved picture is a path or the name of a sprite, and no sprite has a slash in its name.
+fn saved_icon(saved: str) -> map.windows.host.Icon { if saved.contains("/") || saved.contains("\\") { .File(saved.clone()) } else { .Sprite(saved.clone()) } }
 
 priv fn Site.preset_card<S: DesignSource>(site: Site, mut row: map.windows.host.Form, mut source: S, key: game.presets.Item, item: game.presets.Design, design: Design, recorded: Design, selected: bool, unlocked_only: bool, unlocked: [str], mut kept_: Kept) needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts) = (site.given.given, site.given.given.texts)
@@ -259,7 +262,7 @@ priv fn Site.preset_card<S: DesignSource>(site: Site, mut row: map.windows.host.
         }
         _ => row.hide("role")
     }
-    site.preset_icon(mut row, mut source, edit, item.equipment)
+    site.preset_icon(mut row, mut source, item.icon, item.equipment)
     if can_load { row.hide("forbidden") }
     let tip = if can_load { said(texts, "HISTORICAL_TEMPLATE_ENABLED", [("ROLE", .Text(label.clone())), ("NAME", .Text(item.name.clone()))]) }
         else { said(texts, "HISTORICAL_TEMPLATE_DISABLED", [("ROLE", .Text(label.clone())), ("NAME", .Text(item.name.clone())), ("RESTRICTIONS", .Text(std.text.join(missing, "\n")))]) }

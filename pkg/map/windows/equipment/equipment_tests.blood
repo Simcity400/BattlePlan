@@ -468,3 +468,8 @@ test "a list of ship names shows its first names, those afloat in grey, and says
         assert refused.title.is_empty() && refused.missing.len() == 1
     }
 }
+
+test "a saved picture is a file where it has a path, else a sprite" {
+    assert saved_icon("GFX_USA_heavy_cruiser") == .Sprite("GFX_USA_heavy_cruiser")
+    assert saved_icon("gfx/interface/made.dds") == .File("gfx/interface/made.dds")
+}
