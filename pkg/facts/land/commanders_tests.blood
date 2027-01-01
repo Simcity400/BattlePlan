@@ -75,7 +75,10 @@ test "a finding is the same when it comes out of its bytes" {
 test "a line takes along who served, what is known last and how many battles were led" {
     let scenes = [ServiceScene { hour: 1000, newcomer: true, fought: 2 }, ServiceScene { hour: 1010, fought: 5 }]
     let found = commanders_in(scenes)
-    let chosen = CommanderEntry.first().handed_on(tables_when(scenes[1]), leaving(1010, true), found, false)
+    // Shown as when a line leaves a run: a column that isn't named stops the program.
+    let shown = tables_when(scenes[1])
+    shown.turn_to(facts.kit.wanted(choices_handed_on_reads()))
+    let chosen = CommanderEntry.first().handed_on(shown, leaving(1010, true), found, false)
     let .Some(gone) = chosen.last.get_cloned(NEWCOMER) else { assert false; return }
     assert gone.name == .Token(std.bytes.of_str("NEW_ONE")) && gone.tag == .Ok("GER") && gone.slot == .Some(5) && gone.character == 8
     let .Some(here) = chosen.last.get_cloned(OLD_HAND) else { assert false; return }
@@ -83,7 +86,8 @@ test "a line takes along who served, what is known last and how many battles wer
     assert chosen.battles.before(OLD_HAND, 0) == 5 && chosen.battles.before(OLD_HAND, 1) == 1
 
     let next = commanders_in([ServiceScene { hour: 1010 }, ServiceScene { hour: 1015, newcomer: true }])
-    let career = CommanderEntry.first().handed_on(tables_when(scenes[1]), leaving(1010, true), found, true)
+    shown.turn_to(facts.kit.wanted(career_handed_on_reads()))
+    let career = CommanderEntry.first().handed_on(shown, leaving(1010, true), found, true)
     assert career.start_of(next, OLD_HAND, 1020) == .Some(.Before { hour: 1000 }) && career.start_of(next, NEWCOMER, 1020) == .Some(.Since { hour: 1015 })
     assert career.count(next, OLD_HAND, 0, 4) is .Known(all) && all == 9
     // After hours that nobody recorded nobody knows whether he served in between.

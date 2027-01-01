@@ -605,7 +605,7 @@ priv fn CommanderEntry.last_on(entry: CommanderEntry, tables: facts.kit.Tables, 
     let vacant = facts.kit.vacant_slots(tables)
     let seats = Seats.over(tables, holding, vacant)
     for row in leaders.rows() {
-        let leader = LeaderRow.read(leaders, row)
+        let leader = LeaderRow.known(leaders, row)
         if !is_commander(leader.kind.to_u32()) { continue }
         let handle = leaders.key(row).low
         if leader.owner == 0 { let _ = all.remove(handle); continue }
@@ -1023,6 +1023,10 @@ pub fn career_reads() -> Vec<facts.kit.Field> {
     all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in LEADER_READS], [field for field in TRAIT_READS], [field for field in BATTLE_READS], [LEADER_LEARNED, TRAINED_TOKEN, TRAINED_SO_FAR, facts.shared.LITERAL]])
 }
 /// What `CommanderEntry.handed_on(..., of_career = true)` reads at a join hour.
+/// What `CommanderEntry.handed_on` looks at for `land.leader-choices`: what is known of each commander, in case he is gone in the next run.
+pub fn choices_handed_on_reads() -> Vec<facts.kit.Field> {
+    all_of([facts.shared.desk_reads(LEADER_DESK), [field for field in LEADER_KNOWN_READS], [field for field in PERSON_READS], [field for field in BATTLE_READS]])
+}
 pub fn career_handed_on_reads() -> Vec<facts.kit.Field> {
     all_of([[facts.kit.UNIT_LEADERS.rows()], [field for field in TRAIT_READS], [field for field in BATTLE_READS]])
 }
