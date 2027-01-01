@@ -7,9 +7,10 @@ on:
     branches: [main]
   schedule:
     - cron: "0 0 * * *"
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'schedule' && 'nightly' || github.run_attempt == 1 && 'main' || format('main-retry-{0}', github.run_id) }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name != 'push' && format('whole-{0}', github.ref) || github.run_attempt == 1 && 'main' || format('main-retry-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -58,6 +59,10 @@ jobs:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$EVENT" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A run by hand tests the whole of main; start it there"
+            exit 1
+          fi
           if [ "$EVENT" = pull_request ]; then
             base=$PR_BASE
             mark=
@@ -71,14 +76,14 @@ jobs:
           green=
           for pages in "" --paginate; do
             greens=$(gh api $pages "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=100" \
-              --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule") | .head_sha') \
+              --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch") | .head_sha') \
               || { echo "::error::Main's CI runs could not be listed, so its last green commit is unknown"; exit 1; }
             green=$(git rev-list --first-parent HEAD^ 2>/dev/null | grep -m 1 -xFf <(printf '%s\n' "${greens:-none}") || true)
             [ -z "$green" ] || break
           done
           [ -n "$green" ] || echo "main has no green run yet"
           everything=
-          if [ "$EVENT" = schedule ] || [ -z "$green" ]; then everything=--everything; fi
+          if [ "$EVENT" != push ] || [ -z "$green" ]; then everything=--everything; fi
           echo "last green main commit: ${green:-none}"
           if [ "$EVENT" = push ] && [ -n "$green" ] && [ "$green" = "$(git rev-parse HEAD^1)" ]; then
             mark=tested-$(git rev-parse 'HEAD^{tree}')-on-$green

@@ -365,21 +365,35 @@ class Resolve(unittest.TestCase):
         self.assertEqual(self.resolve(scheduled=False, git=landed(bump))["due"], "true", "a nightly asked for by hand releases the bump")
         self.assertEqual(self.resolve(sha="b" * 40, scheduled=False, git=landed(bump))["due"], "true")
 
-    def test_a_failed_or_running_whole_workspace_run_bars_nightlies_until_one_passes(self):
-        def listed(*conclusions):
-            return json.dumps({"workflow_runs": [{"conclusion": found, "status": "in_progress" if found is None else "completed",
-                                                  "head_sha": "c" * 40} for found in conclusions]})
+    def test_the_newest_whole_workspace_run_bars_nightlies_until_it_passes_whoever_began_it(self):
+        def state(clock=(), hand=()):
+            def listed(number, conclusion, branch="main", attempt=1):
+                return {"conclusion": conclusion, "status": "in_progress" if conclusion is None else "completed", "head_sha": "c" * 40,
+                        "head_branch": branch, "run_number": number, "run_attempt": attempt}
 
-        with mock.patch.object(release, "run", answers(listed("failure"))):
-            self.assertIn("ended failure", release.whole_run_state("owner/repo"))
-        with mock.patch.object(release, "run", answers(listed("cancelled"))):
-            self.assertIn("ended cancelled", release.whole_run_state("owner/repo"))
-        with mock.patch.object(release, "run", answers(listed(None))):
-            self.assertIn("still going", release.whole_run_state("owner/repo"))
-        with mock.patch.object(release, "run", answers(listed("success"))):
-            self.assertIsNone(release.whole_run_state("owner/repo"))
-        with mock.patch.object(release, "run", answers(listed())):
-            self.assertIsNone(release.whole_run_state("owner/repo"))
+            def run(command):
+                found = clock if "&event=schedule&" in command[-1] else hand if "&event=workflow_dispatch&" in command[-1] else None
+                self.assertIn("/workflows/ci.yml/runs?branch=main&", command[-1])
+                return mock.Mock(stdout=json.dumps({"workflow_runs": [listed(*found)] if found else []}))
+
+            with mock.patch.object(release, "run", run):
+                return release.whole_run_state("owner/repo")
+
+        for began in ("clock", "hand"):
+            with self.subTest(began=began):
+                self.assertIn("ended failure", state(**{began: (5, "failure")}))
+                self.assertIn("ended cancelled", state(**{began: (5, "cancelled")}))
+                self.assertIn("still going", state(**{began: (5, None)}))
+                self.assertIsNone(state(**{began: (5, "success")}))
+        self.assertIsNone(state())
+        self.assertIsNone(state(clock=(5, "failure"), hand=(6, "success")), "red by the clock, then green by hand")
+        self.assertIn("ended failure", state(clock=(5, "success"), hand=(6, "failure")))
+        self.assertIn("still going", state(clock=(5, "success"), hand=(6, None)))
+        self.assertIn("ended cancelled", state(clock=(5, "success"), hand=(6, "cancelled")))
+        self.assertIn("ended failure", state(clock=(7, "failure"), hand=(6, "success")), "a later daily run decides again")
+        self.assertIn("ended failure", state(clock=(7, "failure"), hand=(6, "success", "main", 2)), "an older run tried again is no newer run")
+        self.assertIn("ended failure", state(clock=(5, "failure"), hand=(6, "success", "feature")))
+        self.assertIsNone(state(clock=(5, "success"), hand=(6, "failure", "feature")), "nor does one on a branch hold")
 
     def test_a_nightly_whose_whole_workspace_run_failed_during_its_build_is_not_published(self):
         with tempfile.TemporaryDirectory() as folder:

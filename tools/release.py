@@ -34,6 +34,8 @@ another nightly release run is going. Every half hour, `--scheduled` looks for s
 Main's daily whole-workspace CI also dispatches a scheduled nightly with the commit it tested as
 `--sha` when it passes. Both schedules respect PAUSE_NIGHTLY and skip a stable version bump alone.
 The half-hourly check and manual nightlies wait for a failed or running whole-workspace run to pass.
+Starting the CI workflow by hand on main tests the whole workspace too, and the newest such run
+decides, whichever way it began.
 When no new nightly is due, a run can finish publishing the current nightly's feeds from its
 original candidate. A stable release
 takes the commit the nightly feed offers unless `--sha` names one. `resolve --prepare` builds a
@@ -808,14 +810,15 @@ def only_bumps(since, commit):
 
 
 def whole_run_state(repo):
-    """Why main's last whole-workspace CI run, the scheduled one, bars a nightly, or None when it
-    passed or none has run. A push's run tests only what changed since the last green commit, so a
+    """Why main's last whole-workspace CI run, begun by the clock or by hand, bars a nightly, or None
+    when it passed or none has run. A push's run tests only what changed since the last green commit, so a
     break only the whole run sees holds every nightly until a whole run passes again. A run still
     going or cancelled holds them too: a retried run shows only its newest attempt, so either can
     hide the failure it retries."""
-    runs = json.loads(run(["gh", "api", f"repos/{repo}/actions/workflows/{CI_WORKFLOW}/runs?branch=main&event=schedule"
-                           "&per_page=1"]).stdout)["workflow_runs"]
-    last = runs[0] if runs else None
+    runs = [found for event in ("schedule", "workflow_dispatch") for found in json.loads(
+        run(["gh", "api", f"repos/{repo}/actions/workflows/{CI_WORKFLOW}/runs?branch=main&event={event}&per_page=1"]).stdout)["workflow_runs"]]
+    last = max((found for found in runs if found["head_branch"] == "main"),
+               key=lambda found: (found["run_number"], found["run_attempt"]), default=None)
     if last and last["status"] != "completed":
         return f"main's whole-workspace CI run of {last['head_sha'][:12]} is still going"
     if last and last["conclusion"] not in SETTLED:
