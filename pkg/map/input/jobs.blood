@@ -33,7 +33,7 @@ namespace map.input
 /// Which jobs go one after the other. Those of two lanes go side by side, each lane with a bench of its own, so that a card never waits for raids. A lane that has nothing to do sleeps, and
 /// gives its thread to whoever else has work.
 ///
-/// `Telling`: windows, names, clicks: what somebody has asked for by a click, so it never stands behind a card. `Cards`: cards and what the pointer is, 1 to 30 ms each. `Scripts`: 10 to 50 ms, with offers of raids up to seconds, unless `MapFiles.stop` is asked. `Making`: what
+/// `Telling`: windows, names, clicks: what somebody has asked for by a click, so it never stands behind a card; and the icons and portraits that the counters on the screen lack, 1 to 60 ms. `Cards`: cards and what the pointer is, 1 to 30 ms each. `Scripts`: 10 to 50 ms, with offers of raids up to seconds, unless `MapFiles.stop` is asked. `Making`: what
 /// needs files of the game or makes things on the card, 1 to 50 ms, a set of pipelines up to 300. `Hours`: while time plays, the hour of the next picture, one behind each picture. Two tasks serve it, for the picture after that may be begun before. Both run on threads of their own (`beside_hours`), and a round that ends goes on with it until nobody else is at work.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum MapLane { Telling, Cards, Scripts, Making, Hours }
@@ -865,7 +865,8 @@ pub fn still_job(mut parts: map.world.Parts) -> Option<MapJob> needs { wgpu.Gpu 
     parts.land_counters[0].take_brought(mut parts.sprites[0].art)
     let asked = parts.land_counters[0].take_asked()
     if asked.is_empty() { return .None }
-    .Some(MapJob { lane: .Making, ticket: std.perf.now_ns(), what: .Portraits(move asked) })
+    // The picture on the screen lacks them, and among the models and pipelines of `Making` they would stand behind seconds of work.
+    .Some(MapJob { lane: .Telling, ticket: std.perf.now_ns(), what: .Portraits(move asked) })
 }
 /// Whether somebody looks for a flag or a sprite that the still map doesn't have.
 pub fn lacks_pictures(world: map.world.World) -> bool { (try world.sprites()) is .Ok(sprites) && sprites.is_waiting() }

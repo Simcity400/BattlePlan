@@ -134,7 +134,8 @@ fn StackLooks.read(mut looks: StackLooks, hour: map.hour.Hour, relations: map.la
     if is_new { looks.version += 1 }
 }
 
-priv const TEMPLATE_COLUMNS: [record.file.Column; 4] = [PRIORITY.column, PRIORITY_NAME.column, CUSTOM_ICON.column, CUSTOM_ICON_NATO.column]
+/// What `kinds_of` reads of the divisions.
+pub const TEMPLATE_COLUMNS: [record.file.Column; 4] = [PRIORITY.column, PRIORITY_NAME.column, CUSTOM_ICON.column, CUSTOM_ICON_NATO.column]
 priv const MARKER_COLUMNS: [record.file.Column; 4] = [MARKER_COLOUR[0].column, MARKER_COLOUR[1].column, MARKER_COLOUR[2].column, MARKER_COLOUR[3].column]
 priv const ABILITY_COLUMNS: [record.file.Column; 3] = [ABILITY_PHASE.column, ABILITY_CASTER.column, ABILITY_TOKEN.column]
 priv const LINK_COLUMNS: [record.file.Column; 1] = [LINK_SLOT.column]

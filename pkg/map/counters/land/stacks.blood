@@ -1276,7 +1276,8 @@ priv fn StackWindows.paint(
         // What a counter is painted with was looked up before, so it is never refused.
         let _ = try batch.keep(map.gui.sprites.WindowKey { view_: views[if is_gun { 1u64 } else { 0u64 }], id }, version.own, drawn.at, { mut into =>
             let is_done = is_lit && paint_lit(brush, own, walk.layout(), corner, drawn.layer, opacity, mut into)
-            if portrait is .None && own.is_hq && !own.is_coarse && own.portrait is .Some(place) && counters is .Some(known) { paints.part.portraits.ask_again(known.looks.portraits[place.to_u64()].1) }
+            // Also where the picture of an unknown leader stands in for it.
+            if own.is_hq && !own.is_coarse && own.portrait is .Some(place) && counters is .Some(known) { paints.part.portraits.ask_again(known.looks.portraits[place.to_u64()].1) }
             brush.list(own, abilities, portrait, !is_done, mut strokes)
             brush.paint(own, strokes, corner, drawn.layer, opacity, mut number, mut into)
             Option<map.gui.sprites.Lacking>.None

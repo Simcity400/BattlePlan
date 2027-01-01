@@ -281,6 +281,13 @@ pub struct FirstHour {
 
 /// Lays what was read for it into the state of that hour, for the clicks on it and the play that begins there.
 pub fn FirstHour.lay_in(mut first: FirstHour, on: record.file.Recording, shelf: record.hour.StateShelf) { shelf.lay(on, first.at, std.mem.replace(mut first.planes, [])) }
+/// The kinds that the divisions of another hour of the recording can show. One small table is read for it, and nothing else of that hour.
+pub fn kinds_at(on: record.file.Recording, moment: map.hour.Moment) -> Vec<map.counters.land.KindAsked> needs { record.file.Reading, std.tasks.Tasks } {
+    let wanted = map.hour.Wanted.nothing()
+    for column in map.counters.land.TEMPLATE_COLUMNS { wanted.add(column) }
+    let (history, columns, _) = map.hour.History.at_first_ahead(on, wanted, moment, 0)
+    map.counters.land.kinds_of(columns.look(history))
+}
 /// What this hour shows of the game's pictures. `held`: of the same reading.
 pub fn FirstHour.shown(first: FirstHour, held: Held) -> map.world.FirstShown {
     let hour = first.columns.look(held.history)

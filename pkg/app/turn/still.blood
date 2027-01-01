@@ -798,6 +798,9 @@ fn first_hours(ask: StillAsk, move hand: campaign.open.Hand, basis: map.world.Ba
     // Live recordings keep all hours so follow/can_follow completes; finished campaigns hold far columns whole-campaign and near-only columns around the hand.
     if !ask.line.live { held.hold_near() }
     let shown = first.shown(held)
+    // Hardly a template is ever lost, so the last hour knows nearly all that a jump ahead can show. What is drawn for the first time then would come behind its picture.
+    let last = ask.line.through()
+    if ask.hour < last { for kind in map.view.kinds_at(hand.recording, moment_near(ask.line, last)) { if !shown.kinds.contains(kind) { shown.kinds.push(kind.clone()) } } }
     StillHours { hand: move hand, line: ask.line.clone(), held, first: [first], shown, capture: ask.capture, partial: ask.partial.clone(), place, heights }
 }
 /// A history that is open has an hour at least.
