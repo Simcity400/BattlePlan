@@ -36,6 +36,13 @@ pub fn Counters.of_run(container: record.file.Container, run: record.file.Run, h
     known_counters(container, run, hour, mut walker, mut unpacker)?
 }
 
+/// The same, refused where they are damaged: for whoever must not take a damaged recording for one that says nothing.
+pub fn Counters.undamaged(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Option<Counters> needs { record.file.Reading } fails { record.file.Refused } {
+    let walker = container.walker()
+    defer walker.close()
+    read_counters(container, run, hour, mut walker, mut unpacker)?
+}
+
 /// Whether `run` started in the last hour of the run that `parent` names, by reading that hour again. Damaged counters
 /// confirm nothing.
 fn record.file.Recording.reads_again(recording: record.file.Recording, run: record.file.Run, parent: Candidate, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {

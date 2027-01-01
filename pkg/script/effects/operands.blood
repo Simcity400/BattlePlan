@@ -103,7 +103,7 @@ pub fn Operands.read(mut own: Operands, on: record.file.Recording, kept: record.
                 own.take(table, script.triggers.Cut { keys, rows: listed, mask: record.rows.full_mask(columns.len()), columns }) catch { record.Invalid { why } => own.set_state(table, .Unavailable { reason: "${table.name()}: $why" }) }
             }
             .Err(refused) => own.set_state(table, match refused {
-                .Unavailable { reason, .. } | .Unread { reason, .. } => .Unavailable { reason: reason.clone() }
+                .Unavailable { reason, .. } | .Damaged { reason, .. } | .Unread { reason, .. } => .Unavailable { reason: reason.clone() }
                 .NotRecorded { capture, .. } => .NotRecorded { capture }
                 .Truncated { missing, .. } => .Truncated { missing }
             })

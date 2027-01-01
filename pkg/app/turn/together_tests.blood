@@ -5,7 +5,7 @@ const GERMANY: u32 = 7
 const ITALY: u32 = 9
 /// What one file holds: starts of the game, each with its number, the hour it begins at, and how many hours it plays. `faster_from`: from this hour on more happened in the game than in
 /// the others', so its counters stand higher.
-priv struct Filed { name: str, starts: Vec<(u64, i32, i32)>, name_of_campaign: str = publish.made.CAMPAIGN, country: Option<u32> = .Some(GERMANY), units: Option<i32> = .Some(0), mod_version: u8 = 1, faster_from: Option<i32> = .None, players: u32 = 1, looks_on: bool = false, others_in: Option<u32> = .None, named_from: u32 = 0, is_unnamed: bool = false, folder: str = "", shifted: u32 = 0, is_split: bool = false, other_side: bool = false, language: str = "l_english" }
+priv struct Filed { name: str, starts: Vec<(u64, i32, i32)>, name_of_campaign: str = publish.made.CAMPAIGN, country: Option<u32> = .Some(GERMANY), units: Option<i32> = .Some(0), mod_version: u8 = 1, faster_from: Option<i32> = .None, campaign_start: Option<i32> = .None, players: u32 = 1, looks_on: bool = false, others_in: Option<u32> = .None, named_from: u32 = 0, is_unnamed: bool = false, folder: str = "", shifted: u32 = 0, is_split: bool = false, other_side: bool = false, language: str = "l_english" }
 
 priv fn session_of(id: u64, mod_version: u8) -> record.records.Session {
     let own = publish.made.a_session(id)
@@ -30,7 +30,7 @@ priv fn files_written(folder: str, files: [Filed]) -> Vec<str> needs { publish.O
         let path = game.text.join_path(folder, if file.folder.is_empty() { "${file.name}.battleplan" } else { "${file.folder}/${file.name}.battleplan" })
         for at in 0..file.starts.len() {
             let (id, begins, count) = file.starts[at]
-            let stretch = publish.made.Stretch { branch: at + 1, first: publish.made.FIRST + begins, count, load: if begins == 0 { 0 } else { id.to_i64() }, players: file.players, looks_on: file.looks_on, others_in: file.others_in, named_from: file.named_from, is_unnamed: file.is_unnamed, shifted: file.shifted, is_split: file.is_split, other_side: file.other_side, country: file.country, units: file.units }
+            let stretch = publish.made.Stretch { branch: at + 1, first: publish.made.FIRST + begins, count, load: if begins == 0 { 0 } else { id.to_i64() }, players: file.players, looks_on: file.looks_on, campaign_start: if file.campaign_start is .Some(start) { .Some(publish.made.FIRST + start) } else { .None }, others_in: file.others_in, named_from: file.named_from, is_unnamed: file.is_unnamed, shifted: file.shifted, is_split: file.is_split, other_side: file.other_side, country: file.country, units: file.units }
             let played: Vec<publish.made.Stretch> = [stretch]
             if file.faster_from is .Some(hour) {
                 played = [publish.made.Stretch { count: hour - begins, ..stretch }, publish.made.Stretch { first: publish.made.FIRST + hour, count: begins + count - hour, goes_on: true, units: .Some(9_000), began: .Some(stretch.first), ..stretch }]
@@ -106,6 +106,52 @@ test "a file from an autosave goes on from the one that was played some days pas
         check_files([Filed { faster_from: .Some(50), ..first_years() }, Filed { name: "b", starts: [(200, 50, 30)], mod_version: 2 }], "a in b, b in b")?
         // Before the save it had to be the same game all the same.
         check_files([Filed { faster_from: .Some(40), ..first_years() }, Filed { name: "b", starts: [(200, 50, 30)], mod_version: 2 }], "a, b")?
+    }
+}
+test "beside a file that can't be read no other one passes for the whole campaign" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("hurt")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let files = [first_years(), Filed { name: "b", starts: [(200, 59, 32)], mod_version: 2 }, Filed { name: "c", starts: [(300, 90, 20)], mod_version: 3 }]
+        let paths = files_written(folder.path(), files)?
+        std.sys.Fs.write(paths[0], std.bytes.of_str("no recording any more"))?
+        let parts = campaign.open.parts_among(paths, record.write.Stop.new())
+        // The last one still goes on from the second. Before that one lies something that nobody can read.
+        assert order_told(files, parts) == "a ?, b in c, c in c" && parts[1] is .Some(second) && second.is_unclear && before_told(files, parts).starts_with("c from b")
+        // Alone beside it nothing is known of it for good.
+        assert order_told(files[..2], campaign.open.parts_among(paths[..2], record.write.Stop.new())) == "a ?, b ?"
+    }
+}
+test "a file that begins the campaign lacks nothing, whatever lies beside it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        for (start, expected) in [(0, "a, b ?"), (-500, "a ?, b ?")] {
+            let folder = std.r#test.TempDir.with_prefix("begins")?
+            defer std.r#test.TempDir.close_quiet(move folder)
+            let files = [Filed { campaign_start: .Some(start), ..first_years() }, Filed { name: "b", starts: [(200, 59, 20)], mod_version: 2 }]
+            let paths = files_written(folder.path(), files)?
+            std.sys.Fs.write(paths[1], std.bytes.of_str("cut off"))?
+            let parts = campaign.open.parts_among(paths, record.write.Stop.new())
+            assert order_told(files, parts) == expected
+            // It isn't kept for good: the other one may be readable the next time.
+            if parts[0] is .Some(own) { assert !own.is_unclear && own.is_unsure }
+        }
+    }
+}
+test "wherever the earlier file is damaged, the later one goes on from it or nobody knows, and it never passes for the whole campaign" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native, sys.heap.Native } {
+        let folder = std.r#test.TempDir.with_prefix("spots")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let paths = files_written(folder.path(), [first_years(), Filed { name: "b", starts: [(200, 59, 32)], mod_version: 2 }])?
+        let whole = std.sys.Fs.read(paths[0])?
+        let unknown: u64 = 0
+        for spot in 0..10u64 {
+            let bytes = whole.clone()
+            for at in whole.len() * spot / 10..whole.len() * (spot + 1) / 10 { bytes[at] = 0 }
+            std.sys.Fs.write(paths[0], bytes)?
+            let parts = campaign.open.parts_among(paths, record.write.Stop.new())
+            if parts[1] is .Some(later) { assert later.before.is_some() || later.is_unclear } else { unknown += 1 }
+        }
+        assert unknown > 0
     }
 }
 test "a new file that was begun while the game ran on is a part" {

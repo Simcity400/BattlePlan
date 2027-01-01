@@ -68,6 +68,12 @@ test "a folder is watched until another one is, and that one until the end" {
     }
 }
 
+test "a campaign whose totals lack years says since when they count, and one that lacks none says nothing" {
+    let day = value.date.format_day(60_760_141)
+    assert lacking_years(.Nothing, 60_760_141) is .None && day == "2 Feb 1936"
+    for years in [facts.all.YearsLacking.All, .Unclear, .SomeOfThem] { assert lacking_years(years, 60_760_141) is .Some(text) && text.contains("totals begin on $day") }
+}
+
 /// What the list hears within five seconds.
 priv fn list_hears(inbox: Inbox) -> str needs { std.sys.Fs, wgpu.Gpu } {
     match move inbox.made.recv_timeout(5_000_000_000) {

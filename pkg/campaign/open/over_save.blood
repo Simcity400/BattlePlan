@@ -37,6 +37,12 @@ fn Missing.note_years(mut missing: Missing, told: Option<BeforeSave>) {
 /// What is known of it, for a job that works out these.
 fn Missing.years_for(missing: Missing, datasets: [facts.all.Dataset]) -> Vec<BeforeSave> { if datasets.any({ dataset => dataset.goes_over_save() }) { missing.years.clone() } else { [] } }
 
+/// The most that any of its totals lacks of the years in other recordings, for whoever tells the user. Nothing while none has been made.
+pub fn Campaign.lacks_years(campaign: Campaign) -> facts.all.YearsLacking {
+    let most: facts.all.YearsLacking = .Nothing
+    for entry in campaign.entries { most = std.num.max(most, entry.years) }
+    most
+}
 /// What the first run begins with, or nothing where the file before didn't say it. `found`: the findings of the later file.
 fn BeforeSave.entry(own: BeforeSave, dataset: facts.all.Dataset, found: [facts.all.Found]) -> Option<facts.all.Entry> needs { facts.kit.Content } {
     for held in own.told {
