@@ -178,13 +178,12 @@ test "a job that fails ends its round, and the next round is whole again" {
     }
 }
 
-test "the size of a crew follows the processor and is Rust's up to 15" {
-    // From `pool_keeps_every_eligible_reader_at_both_paces`.
+test "the size of a crew follows the processor, and two processors have none" {
     for logical in 1u32..=17 {
-        assert reader_threads(logical, .None) == std.num.max(logical.saturating_sub(2), 1)
-        for cores in 1u32..=16 { assert reader_threads(logical, .Some(cores)) == std.num.min(std.num.max(logical.saturating_sub(2), 1), std.num.max(cores - 1, 4)) }
+        assert reader_threads(logical, .None) == logical.saturating_sub(2)
+        for cores in 1u32..=16 { assert reader_threads(logical, .Some(cores)) == std.num.min(logical.saturating_sub(2), std.num.max(cores - 1, 4)) }
     }
     assert reader_threads(16, .Some(8)) == 7 && beside_threads(16, .Some(8)) == 6 && writer_threads(16) == 4
     assert reader_threads(128, .Some(64)) == 63 && beside_threads(128, .Some(64)) == 62
-    assert reader_threads(1, .Some(1)) == 1 && beside_threads(2, .Some(1)) == 1 && writer_threads(1) == 0 && writer_threads(2) == 1
+    assert reader_threads(2, .Some(2)) == 0 && beside_threads(2, .Some(2)) == 0 && beside_threads(3, .Some(3)) == 1 && writer_threads(1) == 0 && writer_threads(2) == 1
 }

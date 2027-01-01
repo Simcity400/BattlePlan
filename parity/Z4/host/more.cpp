@@ -706,7 +706,7 @@ static void cores(int few) {
     std::vector<uint8_t> cores_seen;
     for (auto &s : sets) if (std::find(cores_seen.begin(), cores_seen.end(), s.core) == cores_seen.end()) cores_seen.push_back(s.core);
     check(has(r.file(L"progress"), (" cores=" + std::to_string(cores_seen.size()) + "\n").c_str()), "the crew knows how many cores there are: %zu", cores_seen.size());
-    size_t may = (std::min)(sets.size() > 3 ? sets.size() - 2 : 1, (std::max)(cores_seen.size() - 1, (size_t)4)), beside_it = (std::min)(may, cores_seen.size() > 3 ? cores_seen.size() - 2 : 1);
+    size_t may = (std::min)(sets.size() > 2 ? sets.size() - 2 : 0, (std::max)(cores_seen.size() - 1, (size_t)4)), beside_it = (std::min)(may, cores_seen.size() > 3 ? cores_seen.size() - 2 : 1);
     std::string crews = "crews readers=" + std::to_string(may) + " beside=" + std::to_string(beside_it) + " ";
     check(has(r.file(L"progress"), crews.c_str()), "the crew is as large as on a computer with these %zu processors: %s", sets.size(), crews.c_str());
     check(kept && moved, "the reader is kept off both halves of the core that the game's thread runs on, wherever that goes");
