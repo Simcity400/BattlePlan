@@ -537,7 +537,7 @@ fn MapJob.work(move job: MapJob, mut bench: MapBench, given: map.view.MapGiven, 
             if files.takes_both && move lacked is .Some(more) {
                 more.for_later = true
                 // A few at a time: this can't be broken off. With each delivery the window is written again and brings the next ones (`LiveMap.ask_ahead`).
-                bench.bring_some(given, files, move more, mut brought)
+                bench.bring_some(given, files, move more, SPRITES_AHEAD, mut brought)
             }
             MapDone.with(ticket, .Ahead(true)).and_pictures(move brought)
         }
@@ -655,15 +655,17 @@ priv fn MapBench.bring_pictures(mut bench: MapBench, given: map.view.MapGiven, f
 }
 /// How many sprites are read in one go for a window that nobody waits for: some 3 million cycles each.
 priv const SPRITES_AHEAD: u64 = 8
-/// The first few of them. The others are looked for again at once, so nobody takes them for sprites that no file has.
-priv fn MapBench.bring_some(mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, move more: map.gui.sprites.Wanted, mut brought: Vec<map.gui.sprites.SpriteArrival>) needs { map.world.Loading } {
+/// The same where the pointer rests already: all that a battle names, so that the press finds it whole.
+priv const SPRITES_AT_POINTER: u64 = 32
+/// The first `most` of them. The others are looked for again at once, so nobody takes them for sprites that no file has.
+priv fn MapBench.bring_some(mut bench: MapBench, given: map.view.MapGiven, files: MapFiles, move more: map.gui.sprites.Wanted, most: u64, mut brought: Vec<map.gui.sprites.SpriteArrival>) needs { map.world.Loading } {
     let sprites = given.world.sprites() catch { map.hour.Withheld { .. } => return }
     let (now, later): (map.gui.sprites.Wanted, Vec<Vec<u8>>) = (map.gui.sprites.Wanted.nothing(), [])
     // What the window itself names goes before what others may name.
-    more.sprites.for_each { name => if now.sprites.len() < SPRITES_AHEAD { let _ = now.sprites.insert(name.clone()) } else { later.push(name.clone()) } }
+    more.sprites.for_each { name => if now.sprites.len() < most { let _ = now.sprites.insert(name.clone()) } else { later.push(name.clone()) } }
     for sprite in sprites.art.take_asked_later() {
         let name = sprites.art.name(sprite).to_vec()
-        if now.sprites.len() < SPRITES_AHEAD { let _ = now.sprites.insert(name.clone()) } else { later.push(name.clone()) }
+        if now.sprites.len() < most { let _ = now.sprites.insert(name.clone()) } else { later.push(name.clone()) }
     }
     more.sprites = now.sprites
     bench.bring_pictures(given, files, move more, mut brought)
@@ -732,7 +734,7 @@ priv fn MapBench.write_window(mut bench: MapBench, ticket: u64, ask: map.windows
         if files.marks is .Some(own) { own.at({ => "map window, before its pictures: ${bench.took()}" }) }
         more.for_later = ask.is_unseen
         // Reading pictures can't be broken off: for one that nobody waits for a few at a time, and it is asked for again when these have come (`LiveMap.ask_at_pointer`).
-        if ask.is_unseen { bench.bring_some(given, files, move more, mut brought) } else { bench.bring_pictures(given, files, move more, mut brought) }
+        if ask.is_unseen { bench.bring_some(given, files, move more, SPRITES_AT_POINTER, mut brought) } else { bench.bring_pictures(given, files, move more, mut brought) }
         // Once more with them, before anybody has seen it: a round between the two costs a picture.
         if brought.len_linear() != 0 { made = bench.read_window(ask, seek, seen, given, MapFiles { coming: .Some(brought[0]), ..files }) }
     }
