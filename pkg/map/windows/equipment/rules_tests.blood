@@ -38,6 +38,17 @@ test "a role belongs to the first unit of just its categories that needs the equ
     now[12] = 125_000
     assert unit_changes(now, then) == [(11u64, -6_000i64), (4, -10_000), (12, -125_000), (0, 20_000)] && unit_changes(now, now).is_empty()
 }
+test "Save writes into a design that nobody uses, and makes a new one for another role or beside one in use" {
+    assert saving_of(false, .Ok(false)) == .Changes && saving_of(false, .Ok(true)) == .New("EQUIPMENT_DESIGNER_UPDATE_DESC_OBSOLETE_PARENT")
+    for used in [Result<bool, content.Refused>.Ok(false), .Ok(true), .Err(refused("no table"))] { assert saving_of(true, used) == .New("EQUIPMENT_DESIGNER_UPDATE_DESC_NEW_ROLE") }
+    assert saving_of(false, .Err(refused("no table"))) == .Unknown("no table")
+}
+test "what has a design aboard and can't be found leaves its use unknown, and the first reason stays" {
+    let gap: Option<str> = .None
+    assert carrier<u32>(.Ok(.Some(7)), "ship 1", mut gap) == .Some(7) && gap is .None
+    assert carrier<u32>(.Ok(.None), "ship 2", mut gap) is .None && gap == .Some("ship 2 has the design and is missing at this hour")
+    assert carrier<u32>(.Err(refused("no table")), "ship 3", mut gap) is .None && gap == .Some("ship 2 has the design and is missing at this hour")
+}
 test "a unit's own factor and amount go into the values of its equipment" {
     let stats: Vec<i64> = [0i64 for _ in 0..79]
     stats[0] = 20_000

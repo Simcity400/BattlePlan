@@ -35,13 +35,19 @@ priv const OWN_READS: [record.derive.Reads; 30] = [
     record.derive.Reads { table: .ActiveIdeas, columns: "*" }
 ]
 /// Where a design can be found in use, once an edit of it could be saved.
-const USE_READS: [record.derive.Reads; 6] = [
+const USE_READS: [record.derive.Reads; 12] = [
     record.derive.Reads { table: .Stockpiles, columns: "*" }
     record.derive.Reads { table: .ProductionLines, columns: "*" }
     record.derive.Reads { table: .DivisionEquipment, columns: "country variant_handle amount_raw" }
     record.derive.Reads { table: .NewDivisionEquipment, columns: "country variant_handle amount_raw" }
     record.derive.Reads { table: .WingEquipment, columns: "*" }
     record.derive.Reads { table: .AirWings, columns: "*" }
+    record.derive.Reads { table: .CountryMarket, columns: "*" }
+    record.derive.Reads { table: .Raids, columns: "*" }
+    record.derive.Reads { table: .RaidEquipment, columns: "*" }
+    record.derive.Reads { table: .ShipModels, columns: "*" }
+    record.derive.Reads { table: .Ships, columns: "*" }
+    record.derive.Reads { table: .TaskForces, columns: "*" }
 ]
 /// Tables read directly when naming an idea after a country in a civil war. Triggers can also request them on demand.
 priv const WAR_TABLES: [record.tables.Table; 4] = [.CountryCivilWars, .CountryCounterInputs, .CountryWars, .WarRelations]
@@ -237,28 +243,78 @@ pub fn researched_by(frame: record.derive.Frame, link: u32) -> std.BTreeSet<str>
     out
 }
 
-/// Whether the country that made the design holds, makes or has fielded some of it. That settles only a yes: the game also
-/// looks at its market, raids and ships, so false stands for no more than nothing found.
-fn Site.is_in_use(site: Site) -> bool {
+/// Whether the country that made the design holds, sells, makes or has fielded some of it, or sends it on a raid. The game asks this when a design
+/// is opened, and writes changes into it only if not. Fails when nothing was found and one of the tables can't say so.
+fn Site.is_in_use(site: Site) -> bool fails { content.Refused } {
     let (frame, id) = (site.given.frame, site.hour.design.id)
-    let .Ok(numbers) = try links_of(frame, site.hour.design.creator_link) else { return false }
+    let numbers = links_of(frame, site.hour.design.creator_link)?
+    let gap: Option<str> = .None
     for number in numbers {
         let held: Result<Vec<record.tables.domains.economy.StockpileRow>, content.Refused> = try rows_of_country(frame, number)
-        if held is .Ok(rows) && rows.any({ row => row.variant_handle == id && row.amount_raw > 0 }) { return true }
+        if noted(move held, mut gap).any({ row => row.variant_handle == id && row.amount_raw > 0 }) { return true }
     }
+    if gap is .None && !frame.is_complete(.Stockpiles) { gap = .Some(absent(frame, .Stockpiles) ?? "Stockpiles is cut short") }
+    let markets: Result<Vec<record.tables.domains.economy.CountryMarketRow>, content.Refused> = try all_rows(frame)
+    if noted(move markets, mut gap).any({ row => numbers.contains(row.country) && row.inventory.items.any({ own => own.variant == id && own.amount_raw > 0 }) }) { return true }
     let lines: Result<Vec<record.tables.domains.economy.ProductionLineRow>, content.Refused> = try all_rows(frame)
-    if lines is .Ok(rows) && rows.any({ row => row.variant == id && numbers.contains(row.country) }) { return true }
+    if noted(move lines, mut gap).any({ row => row.variant == id && numbers.contains(row.country) }) { return true }
+    if site.is_on_raid(id, mut gap) || site.is_fielded(id, numbers, mut gap) { return true }
+    if gap is .Some(why) { fail refused("whether the design is in use ($why)") }
+    false
+}
+priv fn noted<T>(move read: Result<Vec<T>, content.Refused>, mut gap: Option<str>) -> Vec<T> {
+    match move read {
+        .Ok(rows) => rows
+        .Err(why) => {
+            if gap is .None { gap = .Some(why.why.clone()) }
+            []
+        }
+    }
+}
+/// What has the design aboard. When it can't be found, nobody knows whose it is.
+fn carrier<T>(move read: Result<Option<T>, content.Refused>, what: str, mut gap: Option<str>) -> Option<T> {
+    match move read {
+        .Ok(.Some(own)) => return .Some(own)
+        .Ok(.None) => if gap is .None { gap = .Some("$what has the design and is missing at this hour") }
+        .Err(why) => if gap is .None { gap = .Some(why.why.clone()) }
+    }
+    .None
+}
+priv fn Site.is_on_raid(site: Site, id: u64, mut gap: Option<str>) -> bool {
+    let frame = site.given.frame
+    let carried: Result<Vec<record.tables.domains.projects.RaidEquipmentRow>, content.Refused> = try all_rows(frame)
+    for row in noted(move carried, mut gap) {
+        if ![at for at in 0..std.num.min(row.variants.len(), row.amounts.len())].any({ at => row.variants[at] == id && row.amounts[at] > 0 }) { continue }
+        let raids: Result<Vec<record.tables.domains.projects.RaidRow>, content.Refused> = try all_rows(frame)
+        if noted(move raids, mut gap).any({ raid => raid.id == row.id && raid.reference_type == row.reference_type && site.hour.slot == .Some(raid.parent_slot) }) { return true }
+    }
+    false
+}
+/// Among the ships, wings or divisions, by what the design is.
+priv fn Site.is_fielded(site: Site, id: u64, numbers: Vec<u32>, mut gap: Option<str>) -> bool {
+    let frame = site.given.frame
+    if site.hour.kind == .Ship {
+        let models: Result<Vec<record.tables.domains.presentation.ShipModelRow>, content.Refused> = try all_rows(frame)
+        for own in noted(move models, mut gap) {
+            if own.variant != id { continue }
+            let ship: Option<record.tables.domains.naval.ShipRow> = carrier(try witnessed(frame, own.ship), "ship ${own.ship}", mut gap)
+            let .Some(afloat) = ship else { continue }
+            let force: Option<record.tables.domains.naval.TaskForceRow> = carrier(try witnessed(frame, afloat.task_force), "task force ${afloat.task_force}", mut gap)
+            if force is .Some(around) && numbers.contains(around.roster_owner) { return true }
+        }
+        return false
+    }
     if site.hour.kind == .Plane {
         let fitted: Result<Vec<record.tables.domains.air.WingEquipmentRow>, content.Refused> = try all_rows(frame)
-        let .Ok(rows) = fitted else { return false }
-        for row in rows {
+        for row in noted(move fitted, mut gap) {
             if row.variant != id || row.amount_raw <= 0 { continue }
-            let wing: Result<Option<record.tables.domains.air.AirWingRow>, content.Refused> = try witnessed(frame, row.wing)
-            if wing is .Ok(.Some(own)) && numbers.contains(own.owner) { return true }
+            let wing: Option<record.tables.domains.air.AirWingRow> = carrier(try witnessed(frame, row.wing), "air wing ${row.wing}", mut gap)
+            if wing is .Some(own) && numbers.contains(own.owner) { return true }
         }
         return false
     }
     for (table, columns) in FIELDED {
+        if gap is .None && !frame.is_complete(table) { gap = .Some(absent(frame, table) ?? "${table.name()} is cut short") }
         let .Some(held) = frame.table(table) else { continue }
         for at in 0..held.len() {
             if (held.number(columns[1], at) ?? 0).to_u64() != id || (held.number(columns[2], at) ?? 0) <= 0 { continue }
