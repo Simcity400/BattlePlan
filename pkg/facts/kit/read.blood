@@ -289,11 +289,11 @@ fn table_of(on: record.file.Recording, kept: record.hour.Kept, wished: Wanted, m
     }
     // Cells of the same rows at another hour are still here: what they say there is held against what comes, so nobody forgets what changed, however far the step was.
     let goes_on = table.can_compare()
+    let came = table.rows_that_moved(planes.alive)
     table.whole = stand
     table.stand = stand
     table.stood = stood
     let record.hour.Planes { alive, columns, read, .. } = move planes
-    let came = if goes_on && !table.fields.is_empty() { Option.Some(rows_that_moved(table.alive, alive)) } else { .None }
     table.alive = move alive
     // Which rows were read changes from hour to hour.
     if read is .Some(marks) {
@@ -325,11 +325,15 @@ priv fn TableAt.unlike(table: TableAt, field: Field, column: record.file.Plane) 
     if table.planes[at].kind != column.kind || table.planes[at].since >= table.planes[at].until { return .None }
     .Some(column.rows_unlike(table.planes[at]))
 }
-/// The rows that are there now and weren't, or the other way round. What else stands in the cell of a row that is there is nobody's.
-priv fn rows_that_moved(before: record.file.Plane, now: record.file.Plane) -> Vec<u32> {
+/// The rows that are there now and weren't, or the other way round. What else stands in the cell of a row that is there is nobody's. None where no hour of it was read yet that it can be held against.
+priv fn TableAt.rows_that_moved(table: TableAt, now: record.file.Plane) -> Option<Vec<u32>> {
+    if !table.can_compare() || table.fields.is_empty() { return .None }
     let rows: Vec<u32> = []
-    for row in 0..std.num.max(before.len(), now.len()) { if (before.state(row) == .Value) != (now.state(row) == .Value) { rows.push(row.to_u32()) } }
-    rows
+    for row in 0..std.num.max(table.alive.len(), now.len()) {
+        let (was, is_there) = (table.alive.state(row) == .Value, now.state(row) == .Value)
+        if was != is_there { rows.push(row.to_u32()) }
+    }
+    .Some(rows)
 }
 /// `note_hours` says beside it what is another one now.
 priv fn TableAt.put(mut table: TableAt, field: Field, move plane: record.file.Plane) {

@@ -70,18 +70,24 @@ pub fn TableAt.rows_since(table: TableAt, column: u16, hour: i32) -> Option<Vec<
 }
 /// From here on nobody can say which rows were others before.
 fn TableAt.forget_steps(mut table: TableAt) { table.went = [] }
-/// Every step of a column has to be noted, or `rows_since` says of a row that changed that it did not. Of all steps no more rows are kept than the table has: behind that a look at each is as short.
+/// Every step of a column has to be noted, or `rows_since` says of a row that changed that it did not. Of the steps of a column no more rows are kept than the table has: behind that a look at each is as short.
 fn TableAt.note_hours(mut table: TableAt, column: u16, since: i32, until: i32, move rows: Option<Vec<u32>>) {
     if rows is .None { table.went.retain { own => own.column != column } }
     table.went.push(Went { column, since, until, rows })
-    let count: u64 = 0
-    for own in table.went { if own.rows is .Some(touched) { count += touched.len() + 1 } }
-    let gone: u64 = 0
-    while count > table.keys.len() + table.went.len() && gone < table.went.len() {
-        if table.went[gone].rows is .Some(touched) { count -= touched.len() + 1 }
-        gone += 1
+    // Behind the last step that there is room for only the hours of the one before count: whoever asks since then needs to know nothing of what led there.
+    let (count, at) = (0u64, table.went.len())
+    while at > 0 && count <= table.keys.len() {
+        at -= 1
+        if table.went[at].column != column { continue }
+        if table.went[at].rows is .Some(touched) { count += touched.len() }
     }
-    if gone > 0 { table.went = table.went.view_of()[gone..].to_vec() }
+    if count <= table.keys.len() { return }
+    table.went[at].rows = .None
+    let place: u64 = 0
+    table.went.retain { own =>
+        place += 1
+        own.column != column || place > at
+    }
 }
 
 /// `start`: when the campaign began, as the run said it last, if its table does not say it at this hour. `lost`: what could not be
