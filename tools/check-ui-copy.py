@@ -30,6 +30,7 @@ that says it (BANNED_LABELS) is refused outright, and texts holding such words (
 file holds more than tools/ui-copy-disclaimers.json allows: the count only goes down.
 """
 import argparse
+from functools import cache
 import json
 from pathlib import Path
 import re
@@ -76,8 +77,9 @@ def files(root, packages):
                 yield path.relative_to(root).as_posix(), path.read_text(encoding="utf-8")
 
 
+@cache
 def read(text):
-    """The tokens of a file and which of them stand in a test."""
+    """The tokens of a file and which of them stand in a test. Several scans ask for the same file."""
     tests = source.test_spans(text)
     tokens = source.lex(text)
     return tokens, [source.within(tests, token.at) for token in tokens] if tests else [False] * len(tokens)
@@ -126,8 +128,13 @@ def refusals(text):
     return out
 
 
+@cache
 def sentences(text):
     """(line, sentence) for each sentence outside documentation, dead ends and tests."""
+    return list(spoken(text))
+
+
+def spoken(text):
     tokens, tested = read(text)
     skipped = 0
     for at, (kind, value, place) in enumerate(tokens):
