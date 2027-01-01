@@ -178,11 +178,13 @@ priv fn record.file.Recording.hour_taken(on: record.file.Recording, run: u32, la
 priv fn numbers_over(on: record.file.Recording, left: record.file.RunHour, later: record.file.Recording, begun: record.file.RunHour, has_words: bool) -> facts.kit.Numbers needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let countries = numbers_between(named_at(on, left.run, left.hour, .Countries)?, named_at(later, begun.run, begun.hour, .Countries)?)
     let slots = slots_at(later, begun)?
-    if !has_words { return facts.kit.Numbers { countries, slots, ..facts.kit.Numbers.nothing() } }
+    let stood: Map<u32, u32> = Map.new()
+    slots_at(on, left)?.for_each { country, slot => stood.insert(slot, country) }
+    if !has_words { return facts.kit.Numbers { countries, slots, stood, ..facts.kit.Numbers.nothing() } }
     let there = named_at(later, begun.run, begun.hour, .LexicalTokens)?
     let spelled: Map<u32, str> = Map.new()
     for own in there { spelled.insert(own.0, std.text.from_utf8_lossy(own.1)) }
-    facts.kit.Numbers { countries, slots, words: numbers_between(named_at(on, left.run, left.hour, .LexicalTokens)?, there), spelled }
+    facts.kit.Numbers { countries, slots, stood, words: numbers_between(named_at(on, left.run, left.hour, .LexicalTokens)?, there), spelled }
 }
 /// By the number of each country the slot that it stands in.
 priv fn slots_at(on: record.file.Recording, at: record.file.RunHour) -> Map<u32, u32> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {

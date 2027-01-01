@@ -37,6 +37,39 @@ pub fn ConstructionTotals.handed_on(before: ConstructionTotals, tables: facts.ki
     let lost = uncounted.taken_over(over, construction_refused(tables) is .Some(_))
     ConstructionTotals { lines, uncounted, missed: before.missed || lost }
 }
+/// The same for the first run of a recording that goes on from this one, and how many sums have no place there. A state keeps its number, for that is the game's own, and a building type goes by its word.
+pub fn ConstructionTotals.over_save(before: ConstructionTotals, numbers: facts.kit.Numbers) -> (ConstructionTotals, u64) {
+    let left: u64 = 0
+    let none = record.tables.derived.KEY_FIELD_NONE
+    let lines: Vec<BuiltLine> = []
+    for line in before.lines {
+        let (country, kind) = ((line.high >> BUILT_COUNTRY_SHIFT).to_u32() & none, line.high & ((1u64 << BUILT_COUNTRY_SHIFT) - 1))
+        let own: BuiltLine = line
+        // What nobody was known to have built belongs to nobody there either.
+        if country != none {
+            let .Some(now) = numbers.country(country) else {
+                if !line.is_nothing() { left += 1 }
+                continue
+            }
+            let slot = numbers.slots.get_cloned(now) ?? none
+            own.high = slot.to_u64() << BUILT_SLOT_SHIFT | now.to_u64() << BUILT_COUNTRY_SHIFT | kind
+        }
+        // Behind a railway stands a state and not a type.
+        let token = line.low.to_u32()
+        if kind & 1 == 0 && token != record.tables.derived.TagHolderRow.NONE {
+            own.low = line.low >> 32 << 32 | (numbers.word(token) ?? record.tables.derived.TagHolderRow.NONE).to_u64()
+        }
+        lines.push(own)
+    }
+    lines.sort_by_key { line => line.key() }
+    // Two types whose words nobody finds again are one there.
+    let merged: Vec<BuiltLine> = []
+    for line in lines {
+        let last = merged.len()
+        if last > 0 && merged[last - 1].key() == line.key() { merged[last - 1] = merged[last - 1].then(line) } else { merged.push(line) }
+    }
+    (ConstructionTotals { lines: merged, uncounted: before.uncounted.clone(), missed: before.missed }, left)
+}
 /// Everything up to the hour whose key has its upper half between the two, over all runs.
 priv fn ConstructionTotals.lines_between(before: ConstructionTotals, tables: facts.kit.Tables, first: u64, last: u64) -> Vec<BuiltLine> {
     let table: view facts.kit.TableAt = tables.at(facts.kit.CONSTRUCTION_SPEND)
@@ -55,6 +88,8 @@ priv fn ConstructionTotals.lines_between(before: ConstructionTotals, tables: fac
 }
 /// How far the slot stands above the lower end of a key's upper half.
 priv const BUILT_SLOT_SHIFT: u64 = 26
+/// The same for the country. Below it stand the two signs for a repair and a railway.
+priv const BUILT_COUNTRY_SHIFT: u64 = 2
 priv fn ConstructionTotals.lines_of(before: ConstructionTotals, tables: facts.kit.Tables, slot: u32) -> Vec<BuiltLine> {
     let first = slot.to_u64() << BUILT_SLOT_SHIFT
     before.lines_between(tables, first, first | ((1u64 << BUILT_SLOT_SHIFT) - 1))
