@@ -420,6 +420,18 @@ priv fn menu() -> map.windows.land_combat.host.AirMenu {
 priv fn felt_by(index: u32, key: str, mask: u32) -> record.tables.domains.politics.ModifierDefinitionRow {
     record.tables.domains.politics.ModifierDefinitionRow { index, token: 0, name_key: std.bytes.of_str(key), postfix_key: [], argument: [], flags: 3, category_mask: mask, feature_selector: 0, precision: 0, eligibility: 0 }
 }
+test "the air region lists only contributors in roster order and marks help from allies" {
+    let count = AirCount.empty()
+    count.add(9, 0)
+    assert count.origins.is_empty() && !count.has_friends(9)
+    count.add(4, 12)
+    assert count.has_friends(9) && !count.has_friends(4)
+    count.add(8, 0)
+    count.add(2, 7)
+    assert count.origins == [(4, 12), (2, 7)]
+    assert count.total == 19 && count.has_friends(4)
+}
+
 test "the weather's card names it and lists only what it does to planes" {
     let definitions = map.windows.land_combat.texts.Definitions.listed([felt_by(3, "MADE_FLIGHT", 2), felt_by(5, "MADE_MARCH", 4), felt_by(6, "MADE_AIM", 3)], [("made_flight", 3), ("made_march", 5), ("made_aim", 6)])
     let texts = content.texts.localisation.Localisation.from_pairs("english", [("WEATHER_MODIFIERS", r#"Sky ($WEA$):"#), ("MADE_FLIGHT", "Flight"), ("MADE_MARCH", "March"), ("MADE_AIM", "Aim")])?

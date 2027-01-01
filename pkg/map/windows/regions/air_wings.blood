@@ -21,8 +21,21 @@ fn Wings.wing(wings: Wings, id: u64, absent: str) -> view record.tables.domains.
     wings.rows[at]
 }
 
-/// How many fighters, bombers and transport planes we have here, both sides have, and how well they work.
-struct Figures { counts: [Result<[i32; 3], content.Refused>; 3], efficiency: [Result<i64, content.Refused>; 2] }
+/// The number over the region and the countries behind it, in the order of the side's roster.
+struct AirCount { total: i32, origins: Vec<(u32, i32)> }
+fn AirCount.empty() -> AirCount { AirCount { total: 0, origins: [] } }
+fn AirCount.add(mut count: AirCount, country: u32, amount: i32) {
+    if amount == 0 { return }
+    count.origins.push((country, amount))
+    count.total = count.total.wrapping_add(amount)
+}
+fn AirCount.has_friends(count: AirCount, ours: u32) -> bool {
+    for (country, amount) in count.origins { if country == ours { return amount < count.total } }
+    count.total > 0
+}
+
+/// The three kinds of planes and the efficiency of each side.
+struct Figures { counts: [Result<[AirCount; 3], content.Refused>; 2], efficiency: [Result<i64, content.Refused>; 2] }
 
 /// A wing with a mission in the region.
 priv struct Registered { owner: u32, ordinal: u32, place: u64 }
@@ -45,19 +58,18 @@ fn Figures.read(desk: map.windows.land_combat.host.Desk, area: u32, wings: Resul
     let begun = try Tally.begin(desk, area, wings)
     let tally = match move begun {
         .Ok(own) => own
-        .Err(why) => return Figures { counts: [.Err(why.clone()), .Err(why.clone()), .Err(why.clone())], efficiency: [.Err(why.clone()), .Err(why.clone())] }
+        .Err(why) => return Figures { counts: [.Err(why.clone()), .Err(why.clone())], efficiency: [.Err(why.clone()), .Err(why.clone())] }
     }
     let is_empty = tally.here.is_empty()
     let bases: Result<Bases, content.Refused> = if is_empty { .Err(map.cards.refused(NO_WINGS)) } else { try read_bases(desk) }
     let targets = if is_empty { Targets { rows: [], why: map.cards.refused(NO_WINGS) } } else { Targets.read(desk, tally.wings, tally.here) }
     let sources = Sources { bases: move bases, targets }
     let ours = desk.viewer.ours
-    let own = try tally.sum(desk, mut sources, [ours])
-    let friendly = try tally.side(desk, mut sources, sides, false)
-    let hostile = try tally.side(desk, mut sources, sides, true)
+    let friendly = try tally.side(desk, mut sources, sides, 0)
+    let hostile = try tally.side(desk, mut sources, sides, 1)
     let our_work = try tally.efficiency(desk, sources, [ours], false)
     let their_work = try tally.enemy_efficiency(desk, sources)
-    Figures { counts: [own, friendly, hostile], efficiency: [our_work, their_work] }
+    Figures { counts: [friendly, hostile], efficiency: [our_work, their_work] }
 }
 priv const NO_WINGS: str = "no air wing is here"
 priv fn Tally.begin(desk: map.windows.land_combat.host.Desk, area: u32, wings: Result<Wings, content.Refused>) -> Tally from { wings } fails { content.Refused } {
@@ -129,17 +141,13 @@ priv fn admitted(desk: map.windows.land_combat.host.Desk, bases: Bases, wing: re
     let country = map.cards.told(try bases.countries.resolve(desk.frame, desk.links, bases.registry, wing))?
     .Some(map.cards.present(country, "air wing mission country is unresolved")?)
 }
-priv fn Tally.sum(mut tally: Tally, desk: map.windows.land_combat.host.Desk, mut sources: Sources, owners: [u32]) -> [i32; 3] fails { content.Refused } {
-    let total: [i32; 3] = [0, 0, 0]
-    for owner in owners {
+priv fn Tally.side(mut tally: Tally, desk: map.windows.land_combat.host.Desk, mut sources: Sources, sides: Result<Sides, content.Refused>, side: u64) -> [AirCount; 3] fails { content.Refused } {
+    let counts = [AirCount.empty(), AirCount.empty(), AirCount.empty()]
+    for owner in side_of(sides, side)? {
         let own = tally.count(desk, mut sources, owner)?
-        for at in 0..3u64 { total[at] = total[at].wrapping_add(own[at]) }
+        for at in 0..3u64 { counts[at].add(owner, own[at]) }
     }
-    total
-}
-priv fn Tally.side(mut tally: Tally, desk: map.windows.land_combat.host.Desk, mut sources: Sources, sides: Result<Sides, content.Refused>, hostile: bool) -> [i32; 3] fails { content.Refused } {
-    let own = read_of(sides)?
-    if hostile { tally.sum(desk, mut sources, own.theirs)? } else { tally.sum(desk, mut sources, own.ours)? }
+    counts
 }
 
 /// How well the planes of some countries work here, on the average of all planes.
