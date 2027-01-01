@@ -332,6 +332,7 @@ pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.Map
     (held, FirstHour { columns: move columns, wanted, at: moment.at, planes: move planes })
 }
 
+/// Whoever begins one to take another's place says so before anything is read for it (`Held.comes_behind`).
 priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, camera: map.layers.run.Heights, limits: map.layers.run.Limits) -> Held {
     Held {
         history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
@@ -341,6 +342,7 @@ priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, came
         works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false), followers: std.sync.Atomic.new(0u64)
     }
 }
+
 /// This memory is to take the place of `before`, and nothing that was read for one is taken for the other's: the rooms of pictures, marks and pieces go on from one to the next.
 priv fn Held.comes_behind(mut held: Held, before: Held) { held.history.comes_behind(before.history, before.followers.fetch_add(1, .AcqRel)) }
 /// Has what pictures with these options read held as well, wherever their camera stands. Call it when somebody chooses another mode or switches

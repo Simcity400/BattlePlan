@@ -2947,6 +2947,7 @@ test "only the session in which somebody is lies in the memory at first, another
         assert !held.is_left_behind()
     }
 }
+
 test "a room that goes from one memory to the one that takes its place tells of the other session, and of the same one begun anew, what the file tells" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
@@ -2956,8 +2957,7 @@ test "a room that goes from one memory to the one that takes its place tells of 
         let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
         defer on.close()
         on.hold_epochs()
-        let moment = { at: record.file.RunHour => map.hour.Moment { at, read_from: 1_000 } }
-        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, moment(record.file.RunHour { run: 1, hour: 1_200 }))
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, from_a_thousand(record.file.RunHour { run: 1, hour: 1_200 }))
         fill_all(mut held, on)
         let shown: u64 = 0
         for (from, to) in [((1u32, 1_050i32), (3u32, 1_400i32)), ((3, 1_050), (1, 1_400)), ((1, 1_050), (1, 1_700)), ((3, 1_500), (3, 1_900))] {
@@ -2971,13 +2971,13 @@ test "a room that goes from one memory to the one that takes its place tells of 
                 fill_some(mut other, on, most)
                 let room = map.hour.Pair.of(one.history, held.all)
                 // Twice in the first, so that it stands somewhere in its changes, and three times in the other.
-                for hour in [here.hour, here.hour + 7] { let _ = room.go_held(on, one.history, moment(record.file.RunHour { run: here.run, hour }), room.shown.choose(held.all)) }
+                for hour in [here.hour, here.hour + 7] { let _ = room.go_held(on, one.history, from_a_thousand(record.file.RunHour { run: here.run, hour }), room.shown.choose(held.all)) }
                 for hour in [there.hour, there.hour + 7, there.hour + 20] {
                     let at = record.file.RunHour { run: there.run, hour }
                     let _ = room.shown.follow(other.history)
                     let _ = room.spare.follow(other.history)
                     let chosen = room.shown.choose(held.all)
-                    if !room.go_held(on, other.history, moment(at), chosen) { continue }
+                    if !room.go_held(on, other.history, from_a_thousand(at), chosen) { continue }
                     let cells: u64 = 0
                     assert room.shown.differences(other.history, on, chosen, mut cells).is_empty()
                     shown += cells
@@ -2987,6 +2987,9 @@ test "a room that goes from one memory to the one that takes its place tells of 
         assert shown > 0
     }
 }
+/// This hour, in a run that is read from its thousandth on.
+priv fn from_a_thousand(at: record.file.RunHour) -> map.hour.Moment { map.hour.Moment { at, read_from: 1_000 } }
+
 priv fn fill_some(mut held: Held, on: record.file.Recording, most: u64) needs { record.file.Reading, std.tasks.Tasks } {
     for _ in 0..most {
         let .Some(step) = held.next() else { return }
@@ -2994,6 +2997,7 @@ priv fn fill_some(mut held: Held, on: record.file.Recording, most: u64) needs { 
         assert held.take(held.read_if(on, step) { _ => true }) is .Some(_)
     }
 }
+
 priv fn fill_all(mut held: Held, on: record.file.Recording) needs { record.file.Reading, std.tasks.Tasks } {
     let steps: u64 = 0
     while held.next() is .Some(step) {
