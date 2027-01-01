@@ -4,6 +4,7 @@ namespace collector.world
 /// Shows every kept picture of the folder, in the same order each time. One that is left out here is refused at its first `piece`.
 pub fn each_picture(mut world: collector.capture.sampling.World, visit: (mut collector.raw.Picture) -> ()) {
     world.states.each_picture(visit)
+    world.doctrines.each_picture(visit)
     world.factories.each_picture(visit)
     world.visibility.each_picture(visit)
     world.wars.each_picture(visit)
