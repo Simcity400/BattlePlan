@@ -278,7 +278,9 @@ priv fn begun(state: u64) -> engine.world.GeometryPacket needs { engine.memory.G
 /// How fast ships would carry a country's divisions through each region that some of them have to sail.
 ///
 /// A country is asked once for all its regions, for most of what it goes by is the same in each. With other regions than an hour ago it is another question.
-fn transport_speeds(mut ground: Ground, mut ways: Ways, before: Ways, state: u64, mut kept: collector.raw.Answers<(u32, Vec<u64>), Vec<Option<i64>>>) -> Vec<record.tables.domains.world.OwnerTransportSpeedRow> needs { engine.memory.Game } {
+///
+/// `late`: the countries of which only the strength of fleets is another. Their speeds are missing in the rows until `Speeds.reckon`.
+fn transport_speeds(mut ground: Ground, mut ways: Ways, before: Ways, state: u64, mut kept: collector.raw.Answers<(u32, Vec<u64>), Vec<Option<i64>>>, mut late: Vec<LateShips>) -> Vec<record.tables.domains.world.OwnerTransportSpeedRow> needs { engine.memory.Game } {
     let legs: Vec<(u32, u64)> = []
     for m in 0..ways.movers.len() {
         let mover = ways.movers[m]
@@ -346,7 +348,14 @@ fn transport_speeds(mut ground: Ground, mut ways: Ways, before: Ways, state: u64
             own.push(regions[regions.view_of().partition_point({ one => one.id < id })])
             first += 1
         }
-        let speeds = kept.ask((owner, [one.pointer for one in own]), { mut log => noted_speeds(mut log, state, owner, own) })
+        let asked = kept.ask_late((owner, [one.pointer for one in own]), { mut log => noted_speeds(mut log, state, owner, own) })
+        let speeds: Vec<Option<i64>> = match move asked {
+            .Said(answer) => answer
+            .Waits(key) => {
+                late.push(LateShips { key, state, owner, regions: own.clone(), first: rows.len() })
+                Vec.filled(own.len(), .None)
+            }
+        }
         let i: u64 = 0
         for sea in own {
             rows.push(record.tables.domains.world.OwnerTransportSpeedRow { owner, area: sea.id, speed: speeds[i] })
@@ -356,6 +365,8 @@ fn transport_speeds(mut ground: Ground, mut ways: Ways, before: Ways, state: u64
     kept.end()
     rows
 }
+/// A country whose speeds are worked out once the game goes on: by which key its copy is kept, what was asked, and where its rows begin.
+struct LateShips { key: u64, state: u64, owner: u32, regions: Vec<engine.ship.TransportRegion>, first: u64 }
 priv fn noted_speeds(mut log: collector.raw.Log, state: u64, owner: u32, regions: [engine.ship.TransportRegion]) -> Vec<Option<i64>> needs { engine.memory.Memory, exe.sites.Sites } {
     provide { engine.memory.Memory.Noting(), engine.memory.Known.Nothing } {
         let read = sailed(state, owner, regions)
@@ -364,7 +375,7 @@ priv fn noted_speeds(mut log: collector.raw.Log, state: u64, owner: u32, regions
     }
 }
 /// How fast a country's ships carry its divisions through these regions.
-priv fn sailed(state: u64, owner: u32, regions: [engine.ship.TransportRegion]) -> Vec<Option<i64>> needs { engine.memory.Game } {
+fn sailed(state: u64, owner: u32, regions: [engine.ship.TransportRegion]) -> Vec<Option<i64>> needs { engine.memory.Game } {
     let speeds: Vec<Option<i64>> = Vec.with_capacity(regions.len())
     let cache = engine.ship.SpeedCache.for_one()
     let all: Vec<u64> = [i for i in 0..regions.len()]

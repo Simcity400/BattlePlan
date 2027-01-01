@@ -71,3 +71,108 @@ test "an answer that has noted nothing is asked again in every hour" {
     }
     assert read_anew == 5
 }
+
+/// The answer of a place is where it leads to, a thousand times, and the number that lies there.
+priv fn read_late(place: u64) -> Option<u64> needs { engine.memory.Memory } {
+    let first = engine.memory.read<u64>(HERE + place * 8)?
+    let number = engine.memory.numbers({ => engine.memory.read<u64>(HERE + (8 + first) * 8) })?
+    .Some(first * 1000 + number)
+}
+
+test "an answer of which only a number is another waits for its copy, also over hours that nobody tells" {
+    let seed: u64 = 8
+    let answers: Answers<u32, Option<u64>> = Answers.copied("Made")
+    // Eight that lead somewhere, and behind them the numbers.
+    let words: Vec<u64> = [if i < 8 { i * 3 % 8 } else { i } for i in 0u64..16]
+    let (waited, walked, untold, stood): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    // What each said last, once it was worked out.
+    let said: Vec<Option<u64>> = Vec.filled(8, .None)
+    for _ in 0u64..600 {
+        if below(mut seed, 2) == 0 { words[8 + below(mut seed, 8)] = below(mut seed, 500) }
+        if below(mut seed, 6) == 0 { words[below(mut seed, 8)] = below(mut seed, 8) }
+        let late: Vec<(u32, u64)> = []
+        let now: Vec<Option<u64>> = []
+        provide { engine.memory.Memory.Recorded(image(words)) } {
+            answers.picture.compare_by_reading()
+            for place in 0u32..8 {
+                now.push(read_late(place.to_u64()))
+                let before = walked
+                let asked = answers.ask_late(place, { mut log =>
+                    walked += 1
+                    provide { engine.memory.Memory.Noting() } {
+                        let found = read_late(place.to_u64())
+                        log.add(Noted.taken())
+                        found
+                    }
+                })
+                match asked {
+                    .Said(answer) => {
+                        assert answer == now[place.to_u64()]
+                        if walked == before { stood += 1 }
+                        said[place.to_u64()] = answer
+                    }
+                    .Waits(key) => {
+                        // Nobody waits who has said just that.
+                        assert walked == before && said[place.to_u64()] != now[place.to_u64()]
+                        late.push((place, key))
+                    }
+                }
+            }
+            answers.end()
+        }
+        waited += late.len()
+        if below(mut seed, 4) == 0 {
+            untold += late.len()
+            for (place, _) in late { said[place.to_u64()] = .None }
+        } else {
+            // The game goes on and writes over everything: the copy is what counts.
+            for (place, key) in late {
+                let answer: Option<u64> = .None
+                if (try answers.copy_of(key)) is .Ok(copy) { provide { engine.memory.Memory.Kept(copy) } { answer = read_late(place.to_u64()) } }
+                assert answer == now[place.to_u64()]
+                answers.takes(key, answer)
+                said[place.to_u64()] = answer
+            }
+        }
+        answers.picture.settled()
+    }
+    assert waited > 300 && walked > 60 && untold > 60 && stood > 1000
+}
+
+/// Goes by the number after all, though it says that it doesn't.
+priv fn read_wrong() -> Option<u64> needs { engine.memory.Memory } {
+    let number = engine.memory.numbers({ => engine.memory.read<u64>(HERE) })?
+    engine.memory.read<u64>(HERE + 8 + number * 8)
+}
+test "a reader who asks for a place that the copy lacks has no answer from it, and is read from the game in the next hour" {
+    let answers: Answers<u32, Option<u64>> = Answers.copied("Made")
+    let walked: u64 = 0
+    for (hour, number, is_late) in [(0u64, 0u64, false), (1, 0, false), (2, 3, true), (3, 3, false), (4, 3, false), (5, 0, true), (6, 0, false)] {
+        let key: Option<u64> = .None
+        let before = walked
+        provide { engine.memory.Memory.Recorded(image([number, 70, 71, 72, 73])) } {
+            answers.picture.compare_by_reading()
+            let asked = answers.ask_late(1, { mut log =>
+                walked += 1
+                provide { engine.memory.Memory.Noting() } {
+                    let found = read_wrong()
+                    log.add(Noted.taken())
+                    found
+                }
+            })
+            match asked {
+                .Said(answer) => assert answer == .Some(70 + number)
+                .Waits(one) => key = .Some(one)
+            }
+            answers.end()
+        }
+        assert key.is_some() == is_late && (walked - before == 1) == (hour == 0 || hour == 3 || hour == 6)
+        if key is .Some(one) {
+            let lacks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+            let failed = (try answers.picture.failed(one)).ok() ?? []
+            if (try answers.copy_of(one)) is .Ok(copy) { provide { engine.memory.Memory.Kept(copy) } { provide { engine.memory.Memory.Lacking(failed, lacks) } { assert read_wrong() == .None } } }
+            assert lacks.get() == HERE + 8 + number * 8 && (try answers.picture.vouches(one, lacks)).is_err()
+        }
+        answers.picture.settled()
+    }
+}

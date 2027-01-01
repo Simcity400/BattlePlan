@@ -41,8 +41,9 @@ priv fn hour(mut speeds: Speeds, move image: engine.memory.Image, hour: i32) -> 
         let census = reader.read_alone(at)
         speeds.read(at, census, BLIND, true)
     }
-    speeds.tell(at, collector.divisions.since_ten())
+    told_at(mut speeds, hour)
 }
+priv fn told_at(mut speeds: Speeds, hour: i32) -> SpeedsTold { provide { exe.sites.Sites.Synthetic(collector.divisions.SITES) } { speeds.tell(collector.divisions.at_hour(hour), collector.divisions.since_ten()) } }
 priv fn entry(raw: i64) -> record.tables.domains.world.CountryUnitSpeedEntryRow { record.tables.domains.world.CountryUnitSpeedEntryRow { country: 3, key: game.values.modifier_keys.ARMY_SPEED_FACTOR, entry: .Some(.Some(raw)) } }
 
 test "two damaged counts cannot turn one missing route into thousands of steps" {
@@ -93,7 +94,7 @@ test "a division that marches asks for its state, its supply and its country's m
         let still = hour(mut speeds, world.image(), 14)
         if still.states is .Changed { rows, gone, .. } { assert rows.is_empty() && gone.len() == 1 } else { assert false }
         speeds.forget()
-        assert speeds.tell(collector.divisions.at_hour(15), collector.divisions.since_ten()).states == .Unavailable("division speed terms not captured")
+        assert told_at(mut speeds, 15).states == .Unavailable("division speed terms not captured")
     }
 }
 
@@ -115,8 +116,45 @@ test "a way over the sea asks for the ships that sail its region" {
         assert speeds.combat_movement(0, collector.divisions.reference(9, 51)) == .None && speeds.combat_movement(1, collector.divisions.reference(8, 51)) == .Some(.None)
         // No census, no speeds.
         provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } { speeds.read(collector.divisions.at_hour(13), collector.divisions.Census.unread("country pointer unreadable"), BLIND, true) }
-        assert speeds.tell(collector.divisions.at_hour(13), collector.divisions.since_ten()).rivers == .Unavailable("country pointer unreadable")
+        assert told_at(mut speeds, 13).rivers == .Unavailable("country pointer unreadable")
         assert speeds.combat_movement(1, collector.divisions.reference(8, 51)) == .None
+    }
+}
+
+/// An hour in which every picture is held against the game before it.
+priv fn sails_in(mut speeds: Speeds, world: collector.divisions.World, hour: i32) needs { collector.divisions.Played } {
+    let reader = collector.divisions.CensusReader.new()
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(collector.divisions.SITES), engine.memory.Known.Nothing } {
+        speeds.each_picture() { mut picture => picture.compare_by_reading() }
+        let census = reader.read_alone(collector.divisions.at_hour(hour))
+        speeds.read(collector.divisions.at_hour(hour), census, BLIND, true)
+    }
+}
+test "ships whose copy can't be opened, or lacks what the reader asks for, have no speed in that hour and none that is wrong" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let speeds = Speeds.new()
+        let world = moving_world()
+        world.u8(collector.divisions.FREE + 0x4200 + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, 0)
+        for hour in 10i32..12 {
+            sails_in(mut speeds, world, hour)
+            let _ = told_at(mut speeds, hour)
+            speeds.each_picture() { mut picture => picture.settled() }
+        }
+        sails_in(mut speeds, world, 12)
+        assert speeds.ships.len() == 1 && speeds.late.is_empty()
+        speeds.ships[0].speed = .Some(7)
+        speeds.found.transports[0].speed = .Some(7)
+        let regions = [engine.ship.TransportRegion { id: 5, pointer: R1 }]
+        // Nobody has this key, and the copy of the other is of another game.
+        speeds.late = [LateShips { key: 999, state: collector.divisions.GAME, owner: 3, regions: regions.clone(), first: 0 }, LateShips { key: 1, state: 0x90_0000, owner: 3, regions: regions.clone(), first: 0 }]
+        let _ = told_at(mut speeds, 12)
+        assert speeds.ships[0].speed == .Some(7) && speeds.late.is_empty()
+        speeds.each_picture() { mut picture => picture.settled() }
+        // And the next hour stands on its own feet.
+        sails_in(mut speeds, world, 13)
+        let anew = Speeds.new()
+        sails_in(mut anew, world, 13)
+        assert speeds.is_alike(anew)
     }
 }
 

@@ -13,6 +13,17 @@
 ///     // behind the last one: who wasn't asked for in this hour is forgotten
 ///     unit.answers.end()
 ///
+/// **An answer that hangs on mere numbers needn't be worked out while the game waits** (`Answers.copied`, `ask_late`): when only such numbers are others (`engine.memory.numbers`), they are copied, and whoever tells the hour works the answer out from the copy:
+///
+///     match unit.answers.ask_late(question, read) { .Said(answer) => .., .Waits(key) => .. }
+///     // the gate is open again
+///     let (lacks, failed) = (std.cell.Cell.new(0u64), unit.answers.picture.failed(key)?)
+///     provide { engine.memory.Memory.Kept(unit.answers.copy_of(key)?), engine.memory.Known.Nothing } { provide { engine.memory.Memory.Lacking(failed, lacks) } { answer = read_it(..) } }
+///     unit.answers.picture.vouches(key, lacks)?
+///     unit.answers.takes(key, answer)
+///
+/// Without `takes` it goes on waiting, and behind a `vouches` that refuses it is read from the game in the next hour.
+///
 /// **Whoever asks notes himself what he reads,** as above: a closure reads the memory that was there where it is written, so nothing that is provided in here would hear of it. An answer whose log is empty would stand for ever, so it is asked again in every hour.
 ///
 /// **A question may use its key, what it reads, and nothing else that can change.** What the hour knows already (`engine.memory.Known`) isn't given to it, for that would stand in no log. What else it goes by belongs into the key: then it is another question. An answer that lacks something it couldn't read is asked again in every hour.
@@ -25,20 +36,41 @@ pub struct Answers<K, V> {
     priv said: Map<u64, V>
     /// Those that the hour at hand has asked of the game.
     priv asked: Set<u64>
+    /// Those whose copy says something else than their answer, until somebody works it out, also over an hour that nobody tells.
+    priv waiting: Set<u64>
     priv next: u64
 }
-pub fn Answers.new<K, V>(name: str) -> Answers<K, V> { Answers { picture: Picture.new(name), keys: Map.new(), said: Map.new(), asked: Set.new(), next: 0 } }
+pub fn Answers.new<K, V>(name: str) -> Answers<K, V> { Answers { picture: Picture.new(name), keys: Map.new(), said: Map.new(), asked: Set.new(), waiting: Set.new(), next: 0 } }
+/// For `ask_late`.
+pub fn Answers.copied<K, V>(name: str) -> Answers<K, V> { Answers { picture: Picture.copied(name), ..Answers.new(name) } }
+/// What `ask_late` says: the answer, or the key by which it is to be worked out.
+pub enum Late<V> { Said(V), Waits(u64) }
 pub fn Answers.forget<K, V>(mut answers: Answers<K, V>) {
     answers.picture.forget()
     answers.keys = Map.new()
     answers.said = Map.new()
     answers.asked.clear()
+    answers.waiting.clear()
 }
 /// **Cost:** two look-ups for one that stands. A test shows its picture to no pass, and then every question is asked of the game.
 pub fn Answers.ask<K: std.Hash + std.Eq + std.Clone, V: std.Clone>(mut answers: Answers<K, V>, question: K, read: (mut Log) -> V) -> V needs { engine.memory.Memory } {
+    match answers.ask_late(question, read) {
+        .Said(answer) => answer
+        // `.Fresh`: other bytes at the same places, which nobody has looked at.
+        .Waits(key) => {
+            let nobodys = Log.new()
+            let answer = read(mut nobodys)
+            answers.takes(key, answer.clone())
+            answers.asked.insert(key)
+            answer
+        }
+    }
+}
+/// The same, but for an answer of which only numbers are others: that one waits.
+pub fn Answers.ask_late<K: std.Hash + std.Eq + std.Clone, V: std.Clone>(mut answers: Answers<K, V>, question: K, read: (mut Log) -> V) -> Late<V> needs { engine.memory.Memory } {
     if !answers.picture.is_begun() {
         let nobodys = Log.new()
-        return read(mut nobodys)
+        return .Said(read(mut nobodys))
     }
     let key = answers.keys.lookup(question) ?? 0
     if key == 0 {
@@ -51,15 +83,25 @@ pub fn Answers.ask<K: std.Hash + std.Eq + std.Clone, V: std.Clone>(mut answers: 
         fresh.push(read(mut log))
         if log.reads == 0 { log.fail_tables(1) }
     }
-    // Somebody may have asked in this hour already, and then the piece still says what it said to him.
-    let is_known = seen == .Same || answers.asked.contains(key)
-    if fresh.is_empty() && is_known && answers.said.lookup(key) is .Some(known) { return known }
-    // `.Fresh`: other bytes at the same places, which nobody has looked at.
-    let nobodys = Log.new()
-    let answer = if fresh.is_empty() { read(mut nobodys) } else { fresh[0].clone() }
+    if fresh.is_empty() {
+        // Somebody may have asked in this hour already, and then the piece still says what it said to him.
+        let is_known = seen == .Same || answers.asked.contains(key)
+        if is_known && !answers.waiting.contains(key) && answers.said.lookup(key) is .Some(known) { return .Said(known) }
+        answers.waiting.insert(key)
+        return .Waits(key)
+    }
     answers.asked.insert(key)
+    let _ = answers.waiting.remove(key)
+    let answer = fresh[0].clone()
     answers.said.insert(key, answer.clone())
-    answer
+    .Said(answer)
+}
+/// What a question that waits has read, as of this hour. It holds until the next `ask`.
+pub fn Answers.copy_of<K, V>(mut answers: Answers<K, V>, key: u64) -> view Log from { answers } fails { engine.memory.Refused } { answers.picture.open(key)? }
+/// The answer of one that waited.
+pub fn Answers.takes<K, V>(mut answers: Answers<K, V>, key: u64, move answer: V) {
+    let _ = answers.waiting.remove(key)
+    answers.said.insert(key, move answer)
 }
 /// The last question of the hour was asked.
 pub fn Answers.end<K: std.Hash + std.Eq + std.Clone, V>(mut answers: Answers<K, V>) {
@@ -69,6 +111,7 @@ pub fn Answers.end<K: std.Hash + std.Eq + std.Clone, V>(mut answers: Answers<K, 
     for key in answers.picture.gone() {
         gone.insert(key)
         let _ = answers.said.remove(key)
+        let _ = answers.waiting.remove(key)
     }
     if !gone.is_empty() { answers.keys.retain({ _question, key => !gone.contains(key) }) }
 }

@@ -20,7 +20,7 @@ fn tell_power(mut power: collector.governance.power.Power, read: HourRead, stret
     power.tell(read.at_of(.Power), stretch, read.events, countries.rows(), countries.is_whole(), words, why, mut times)
 }
 fn tell_army(mut army: Army, read: HourRead, stretch: collector.projection.Stretch) -> collector.divisions.panels.PanelsTold {
-    let _ = army.speeds.tell(read.at, stretch)
+    let _ = provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { army.speeds.tell(read.at, stretch) }
     match read.transports {
         .Ok(rows) => army.panels.tell(read.at, stretch, army.speeds, .Some(rows))
         .Err(_) => army.panels.tell(read.at, stretch, army.speeds, .None)

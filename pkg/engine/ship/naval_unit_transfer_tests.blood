@@ -253,3 +253,41 @@ test "a province names its strategic region, once both are proved" {
     made.put_u64(province + engine.world.Province.STRATEGIC_REGION.offset, 0)
     assert is_refused(area_of(made, 2), "transport province has no strategic region")
 }
+
+/// Writes down which places a reader asks for.
+priv layer Listening(heard: view Mutex<Vec<(u64, u64)>>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        Mutex.with(heard) { mut all => all.push((address, width)) }
+        engine.memory.Memory.word(address, width)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let length = to.len()
+        Mutex.with(heard) { mut all => all.push((address, length)) }
+        engine.memory.Memory.copy(address, mut to)
+    }
+    ..
+}
+test "transports: how strong a fleet is and what is known of it changes no place that is read for one country alone" {
+    let first: Vec<(u64, u64)> = []
+    let speeds: Vec<i64> = []
+    // The enemy's strength in the region, what the country knows of his navy, and he of its own.
+    for (strength, mine, his) in [(50_000i64, 30_000i64, 10_000i64), (0, 30_000, 10_000), (-5, 30_000, 10_000), (1, 0, 0), (500_000, 10_000, 90_000), (50_000, 100_000, 0)] {
+        let made = threatened()
+        made.put_i64(0x14008, strength)
+        made.put_i64(0x8100 + 2 * engine.country.CountryIntelRow.STRIDE + engine.country.CountryIntelRow.NAVY.offset, mine)
+        made.put_i64(0x9100 + engine.country.CountryIntelRow.STRIDE + engine.country.CountryIntelRow.NAVY.offset, his)
+        let heard: Mutex<Vec<(u64, u64)>> = Mutex.new([])
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            provide { Listening(heard) } {
+                let cache = SpeedCache.for_one()
+                NavalUnitTransferSpeeds.movement_speeds_inputs(0x1000, 1, [TransportRegion { id: 1, pointer: 0xd000 }], [0], mut cache) { _region, read => if read is .Ok(inputs) { speeds.push(inputs.evaluate()) } }
+            }
+        }
+        let places = Mutex.into_inner(move heard)
+        places.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+        places.dedup()
+        if first.is_empty() { first = places.clone() }
+        assert places == first && places.len() > 40
+    }
+    assert speeds.len() == 6 && speeds[0] == 145_000 && speeds[1] == 180_000 && speeds[2] == 180_000 && speeds[4] < speeds[0]
+}

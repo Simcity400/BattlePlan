@@ -26,6 +26,7 @@ pub struct Speeds {
     priv found: Found
     /// How fast ships are in this hour, by the country and the region, rising.
     ships: Vec<record.tables.domains.world.OwnerTransportSpeedRow>
+    priv late: Vec<LateShips>
     priv refusal: Option<str>
     /// The look that `demands` is of, or 0 when nothing vouches for it.
     priv looked: u32
@@ -54,7 +55,7 @@ pub struct SpeedsTold {
 }
 pub fn Speeds.new() -> Speeds {
     Speeds {
-        withheld: collector.memory.Withheld.nothing(), ground: Ground.new(), ways: Ways.nothing(), demands: Demands.new(), sails: collector.raw.Answers.new("DivisionTransportSpeeds"), crossings: collector.raw.Answers.new("MovementStateTerms"), fords: collector.raw.Answers.new("RiverRelations"), rails: collector.divisions.Rails.new("DivisionTransportSpeeds"), slowed: [], found: Found.nothing(), ships: [], refusal: .Some(NOT_READ), looked: 0, world: 0
+        late: [], withheld: collector.memory.Withheld.nothing(), ground: Ground.new(), ways: Ways.nothing(), demands: Demands.new(), sails: collector.raw.Answers.copied("DivisionTransportSpeeds"), crossings: collector.raw.Answers.new("MovementStateTerms"), fords: collector.raw.Answers.new("RiverRelations"), rails: collector.divisions.Rails.new("DivisionTransportSpeeds"), slowed: [], found: Found.nothing(), ships: [], refusal: .Some(NOT_READ), looked: 0, world: 0
         states: collector.projection.Rows.new(), access: collector.projection.Rows.new(), entries: collector.projection.Rows.new(), rivers: collector.projection.Rows.new(), transports: collector.projection.Rows.new()
     }
 }
@@ -76,6 +77,7 @@ pub fn Speeds.read(mut speeds: Speeds, at: collector.projection.At, census: coll
     speeds.looked = 0
     speeds.slowed.clear()
     speeds.ships = []
+    speeds.late = []
     speeds.found = Found.nothing()
     speeds.refusal = match census.outcome {
         .Rows(_) => Option<str>.None
@@ -98,7 +100,7 @@ pub fn Speeds.read(mut speeds: Speeds, at: collector.projection.At, census: coll
         let states = withheld.reading(.MovementStateTerms, { => state_terms(ground, ways, mut crossings, at.game) })
         let access = withheld.reading(.CoreSupplyAccess, { => supply_access(ground, ways, countries, at.game) })
         let rivers = rivers_on(mut withheld, mut ground, mut ways, before, mut fords, at)
-        let transports = ships_on(mut withheld, mut ground, mut ways, before, at, mut sails)
+        let transports = ships_on(mut withheld, mut ground, mut ways, before, at, mut sails, mut speeds.late)
         speeds.ships = transports.clone()
         speeds.found = Found { states: move states, access: move access, entries: [], rivers: move rivers, transports: move transports }
     }
@@ -136,9 +138,9 @@ priv fn rivers_on(mut withheld: collector.memory.Withheld, mut ground: Ground, m
     withheld.reading(.RiverRelations, { => rows.append_move(river_relations(mut ground, mut ways, before, mut fords, at.game, at.look)) })
     rows
 }
-priv fn ships_on(mut withheld: collector.memory.Withheld, mut ground: Ground, mut ways: Ways, before: Ways, at: collector.projection.At, mut sails: collector.raw.Answers<(u32, Vec<u64>), Vec<Option<i64>>>) -> Vec<record.tables.domains.world.OwnerTransportSpeedRow> needs { engine.memory.Game } {
+priv fn ships_on(mut withheld: collector.memory.Withheld, mut ground: Ground, mut ways: Ways, before: Ways, at: collector.projection.At, mut sails: collector.raw.Answers<(u32, Vec<u64>), Vec<Option<i64>>>, mut late: Vec<LateShips>) -> Vec<record.tables.domains.world.OwnerTransportSpeedRow> needs { engine.memory.Game } {
     let rows: Vec<record.tables.domains.world.OwnerTransportSpeedRow> = []
-    withheld.reading(.DivisionTransportSpeeds, { => rows.append_move(transport_speeds(mut ground, mut ways, before, at.game, mut sails)) })
+    withheld.reading(.DivisionTransportSpeeds, { => rows.append_move(transport_speeds(mut ground, mut ways, before, at.game, mut sails, mut late)) })
     rows
 }
 
@@ -170,8 +172,34 @@ pub fn Speeds.at_sea(speeds: Speeds, owner: u32, sea: u32) -> Option<i64> {
     speeds.ships[place].speed
 }
 
+/// Once the game goes on: the ships of the countries of which only the strength of fleets, or what is known of them, was another, from the copy. `tell` does it, and whoever asks for `at_sea` comes behind that.
+///
+/// One whose copy can't be opened, or lacks a place that the reader asks for, has no speed in this hour and goes on waiting: its piece is walked in the next one.
+fn Speeds.reckon(mut speeds: Speeds) needs { exe.sites.Sites } {
+    let late = std.mem.take(mut speeds.late)
+    let withheld = std.mem.replace(mut speeds.withheld, collector.memory.Withheld.nothing())
+    for one in late {
+        let lacks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+        let .Ok(failed) = try speeds.sails.picture.failed(one.key) else { continue }
+        let answer: Vec<Option<i64>> = []
+        {
+            let .Ok(copy) = try speeds.sails.copy_of(one.key) else { continue }
+            provide { engine.memory.Memory.Kept(copy), engine.memory.Known.Nothing } {
+                provide { engine.memory.Memory.Lacking(failed, lacks) } { answer = withheld.reading(.DivisionTransportSpeeds, { => sailed(one.state, one.owner, one.regions) }) }
+            }
+        }
+        if (try speeds.sails.picture.vouches(one.key, lacks)).is_err() || answer.len() != one.regions.len() { continue }
+        for i in 0..answer.len() {
+            speeds.ships[one.first + i].speed = answer[i]
+            speeds.found.transports[one.first + i].speed = answer[i]
+        }
+        speeds.sails.takes(one.key, move answer)
+    }
+    speeds.withheld = move withheld
+}
 /// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before. They are small, and as many as the ways of the hour ask for.
-pub fn Speeds.tell(mut speeds: Speeds, at: collector.projection.At, stretch: collector.projection.Stretch) -> SpeedsTold {
+pub fn Speeds.tell(mut speeds: Speeds, at: collector.projection.At, stretch: collector.projection.Stretch) -> SpeedsTold needs { exe.sites.Sites } {
+    speeds.reckon()
     let Found { states, access, entries, rivers, transports } = std.mem.replace(mut speeds.found, Found.nothing())
     SpeedsTold {
         states: told_of(mut speeds.states, stretch.at(.MovementStateTerms, at.hour), speeds.refusal, move states)

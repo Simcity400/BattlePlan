@@ -123,6 +123,8 @@ priv struct TransportOwner {
     knowledge: Option<[i64; 2]> = .None
     /// `.Some(.None)` when the modifier does not slow anybody down.
     effect: Option<Option<(i64, game.values.modifiers.Operands)>> = .None
+    /// See `look_at_terms`.
+    has_looked: bool = false
 }
 /// The enemies at sea, as far as they could be read. `why` is what became of the next one.
 priv struct Enemies { navies: Vec<EnemyNavy>, why: Option<str> }
@@ -202,6 +204,10 @@ priv fn threat_in(countries: engine.country.CountryReader, area: u32, mut owner:
     if owner.modifier.is_none() { owner.modifier = .Some(threat_modifier(owner.state, owner.country)?) }
     let .Some(modifier) = owner.modifier ?? .None else { return .None }
     if owner.enemies.is_none() { owner.enemies = .Some(read_enemies(countries, owner.state, owner.country, mut cache)?) }
+    if cache.is_for_one && !owner.has_looked {
+        look_at_terms(owner.country, modifier)
+        owner.has_looked = true
+    }
     let (total, mean) = enemy_strength(owner.enemies, area, mut cache)?
     let maximum = transport_global(MAXIMUM_THREAT, FIRST_WORD)?.to_i64()
     let share = transport_fraction(if total < 0 { 0 } else if total > maximum { maximum } else { total }, maximum)?
@@ -228,6 +234,13 @@ priv fn threat_in(countries: engine.country.CountryReader, area: u32, mut owner:
     if owner.effect.is_none() { owner.effect = .Some(threat_effect(modifier)?) }
     let .Some((raw, operands)) = owner.effect ?? .None else { return .None }
     .Some(Threat { raw, share, operands })
+}
+
+/// All that a threat may ask for, whether there is one today or not: neither the strength of a fleet nor what is known of it may decide which places are read (`engine.memory.numbers`), or a copy of them would lack some on another day. What can't be read is refused where it is needed.
+priv fn look_at_terms(country: engine.memory.Country, modifier: u64) needs { engine.memory.Game } {
+    let _ = try engine.world.ModifierAccumulator.lookup_effective_at(country.pointer.wrapping_add(COUNTRY_MODIFIER + ACCUMULATOR), game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION)
+    for place in [LEAST_INTEL, MOST_INTEL, INTEL_REDUCTION] { let _ = try transport_global(place, FIRST_WORD) }
+    let _ = try threat_effect(modifier)
 }
 
 /// The game's modifier for threatened transports, `.None` when the feature is off or the game has no such modifier.
@@ -333,19 +346,28 @@ priv fn known_navy(mine: Party, other: Party) -> i64 needs { engine.memory.Game 
     let .Some(slot) = settled_in(other.slot)? else { return 0 }
     let .Some(rows) = mine.rows else { fail engine.memory.Refused { why: "transport intel array invalid" } }
     let .Some(row) = rows.element(slot, engine.country.CountryIntelRow.STRIDE) else { return 0 }
-    the<engine.country.CountryIntelRow>(row).expect(engine.country.CountryIntelRow.NAVY, NO_INPUT)?
+    // It moves a little every day, and nothing is found by it.
+    engine.memory.numbers({ => try the<engine.country.CountryIntelRow>(row).expect(engine.country.CountryIntelRow.NAVY, NO_INPUT) })?
 }
 
+priv fn summed_navies(navies: [EnemyNavy], area: u32, mut cache: SpeedCache) -> (i64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (total, weighted): (i64, i64) = (0, 0)
+    for navy in navies {
+        let operand = navy_operand(mut cache, navy.numbers, area)?
+        total = total.wrapping_add(operand)
+        weighted = weighted.wrapping_add(part_of(operand, navy.weight))
+    }
+    (total, weighted)
+}
 /// The sum of the enemies' numbers in a region, and what the country knows of them on average.
 priv fn enemy_strength(read: Option<Enemies>, area: u32, mut cache: SpeedCache) -> (i64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let total: i64 = 0
     let weighted: i64 = 0
     if read is .Some(enemies) {
-        for enemy in enemies.navies {
-            let operand = navy_operand(mut cache, enemy.numbers, area)?
-            total = total.wrapping_add(operand)
-            weighted = weighted.wrapping_add(part_of(operand, enemy.weight))
-        }
+        // These change as the fleets do, and nothing is found by them either.
+        let summed = engine.memory.numbers({ => try summed_navies(enemies.navies, area, mut cache) })?
+        total = summed.0
+        weighted = summed.1
         if enemies.why is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
     }
     (total, if total == 0 { 0 } else { transport_fraction(weighted, total)? })

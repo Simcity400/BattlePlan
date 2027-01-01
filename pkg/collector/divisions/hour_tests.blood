@@ -51,7 +51,7 @@ fn tell_battles(mut battles: collector.workers.battles.Battles, panels: collecto
 fn tell_hour(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, transports: Option<[engine.land.UnitRow]>) -> UnitsTold needs { collector.slots.Native } {
     let divisions = units.divisions.tell(at, stretch)
     let provinces = units.provinces.tell(at, stretch)
-    let speeds = units.speeds.tell(at, stretch)
+    let speeds = provide { exe.sites.Sites.Synthetic(SITES) } { units.speeds.tell(at, stretch) }
     let panels = units.panels.tell(at, stretch, units.speeds, transports)
     let battles = tell_battles(mut units.battles, units.panels, stretch, at.hour)
     CENSUS.close()

@@ -83,8 +83,8 @@ fn Notes.keep_word(mut notes: Notes, address: u64, width: u64, word: u64) {
 fn Notes.keep(mut notes: Notes, address: u64, bytes: [u8]) { if notes.note(address, bytes.len()) { notes.bytes.push_bytes(bytes) } }
 
 @derive(Copy)
-priv struct Word { address: u64, width: u64, word: u64 }
-priv const NO_WORD: Word = Word { address: 0, width: 0, word: 0 }
+priv struct Word { address: u64, width: u64, word: u64, is_number: bool }
+priv const NO_WORD: Word = Word { address: 0, width: 0, word: 0, is_number: false }
 priv const MOST_WAITING: u64 = 8
 /// The last words, before they go through the lock: most of what a reader asks for is a word, and the lock costs more than to write one down. A reader has his notes for himself, so nobody else sees these.
 priv struct Waiting {
@@ -110,10 +110,19 @@ priv fn Waiting.at(waiting: Waiting, place: u64) -> view std.cell.Cell<Word> fro
         _ => waiting.h
     }
 }
+/// What comes now are numbers that lead nowhere, or no longer.
+@inline
+priv fn Notes.turns(mut notes: Notes, are_numbers: bool) {
+    if notes.begun.is_some() == are_numbers { return }
+    notes.closed = notes.spans.len()
+    if notes.begun is .Some(first) { if first < notes.spans.len() { notes.numbers.push((first, notes.spans.len())) } }
+    notes.begun = if are_numbers { .Some(notes.spans.len()) } else { .None }
+}
 /// Writes down those that wait, in their order. Before whatever else is written down.
 priv fn Notes.takes(mut notes: Notes, waiting: Waiting) {
     for place in 0..waiting.count.get() {
         let one = waiting.at(place).get()
+        notes.turns(one.is_number)
         notes.keep_word(one.address, one.width, one.word)
     }
     waiting.count.set(0)
@@ -124,6 +133,8 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
     let waiting: Waiting = Waiting.new()
     /// What is read now belongs to somebody else (`engine.memory.apart`).
     let is_apart: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    /// What is read now is a number and leads nowhere (`engine.memory.numbers`). It goes with each word, so whoever says it needs no lock.
+    let is_number: std.cell.Cell<bool> = std.cell.Cell.new(false)
 
     fn word(address: u64, width: u64) -> Option<u64> {
         let .Some(word) = engine.memory.Memory.word(address, width) else {
@@ -133,7 +144,7 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
         if is_apart.get() { return .Some(word) }
         if waiting.count.get() == MOST_WAITING { Mutex.with(noted) { mut notes => notes.takes(waiting) } }
         let place = waiting.count.get()
-        waiting.at(place).set(Word { address, width, word })
+        waiting.at(place).set(Word { address, width, word, is_number: is_number.get() })
         waiting.count.set(place + 1)
         .Some(word)
     }
@@ -146,6 +157,7 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
         let bytes: [u8] = to[..]
         Mutex.with(noted) { mut notes =>
             notes.takes(waiting)
+            notes.turns(is_number.get())
             notes.keep(address, bytes)
         }
         true
@@ -156,6 +168,7 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
         let bytes: [u8] = to[..whole * stride]
         Mutex.with(noted) { mut notes =>
             notes.takes(waiting)
+            notes.turns(is_number.get())
             if whole < objects.len() { notes.misses(objects[whole], failed_row(parts)) }
             for row in 0..whole {
                 let at = row * stride
@@ -174,17 +187,12 @@ pub layer engine.memory.Memory.Noting(): engine.memory.Memory, Noted needs { eng
     }
     fn reads_numbers(is_so: bool) {
         engine.memory.Memory.reads_numbers(is_so)
-        if is_apart.get() { return }
-        Mutex.with(noted) { mut notes =>
-            notes.takes(waiting)
-            notes.closed = notes.spans.len()
-            if notes.begun is .Some(first) { if first < notes.spans.len() { notes.numbers.push((first, notes.spans.len())) } }
-            notes.begun = if is_so { .Some(notes.spans.len()) } else { .None }
-        }
+        if !is_apart.get() { is_number.set(is_so) }
     }
     fn taken() -> Log {
         let notes = Mutex.with(noted) { mut notes =>
             notes.takes(waiting)
+            notes.turns(false)
             std.mem.replace(mut notes, Notes.new())
         }
         Log.of_notes(move notes)
