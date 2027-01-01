@@ -6,7 +6,6 @@ namespace map.windows.division
 pub struct DivisionFiles {
     abilities: Result<content.units.abilities.AbilitySprites, str>
     groups: Vec<NameGroup>
-    examples: content.texts.division_names.Database
     /// Files that can't be read as lists, and lists of another file than the campaign's, each with how many lists stand before it.
     broken: Vec<(u64, str)>
     /// Why the lists end before the last file.
@@ -32,7 +31,7 @@ pub fn DivisionFiles.read(layers: content.layers.Layers, names: content.script.k
         .Ok(own) => .Ok(own)
         .Err(failure) => .Err(failure.why.clone())
     }
-    let files = DivisionFiles { abilities, groups: [], broken: [], groups_gap: .None, called: Map.new(), examples: content.texts.division_names.Database.new() }
+    let files = DivisionFiles { abilities, groups: [], broken: [], groups_gap: .None, called: Map.new() }
     if (try files.add_groups(layers)) is .Err(failure) { files.groups_gap = .Some(failure.why.clone()) }
     files
 }
@@ -52,9 +51,6 @@ priv fn DivisionFiles.add_groups(mut files: DivisionFiles, layers: content.layer
                     continue
                 }
                 if group.name is .Some(name) && !files.called.contains(key) { files.called.insert(key, name.clone()) }
-                if item.value.items() is .Some(fields) {
-                    for note in files.examples.add_list(group.key, fields) { files.broken.push((files.groups.len(), note.text.clone())) }
-                }
                 files.groups.push(group)
             }
             .Err(failure) => files.broken.push((files.groups.len(), "Name group file ${std.text.from_utf8_lossy(path)}: ${failure.why}"))

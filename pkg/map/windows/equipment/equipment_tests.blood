@@ -45,7 +45,7 @@ priv fn designer(given: EquipmentGiven, layers: content.layers.Layers, models: m
     assert back is .Ok(_)
     let tables = try reads_of(view_)
     let design = try design_of("design:17")
-    let files = DesignFiles.read(layers, given.content.defines)
+    let files = DesignFiles.read(layers, given.content.defines, content.script.sample_names())
     let portraits = Portraits.new()
     let window = EquipmentWindow.new()
     let source = Told { icon: "GFX_x", wanted: [] }
@@ -430,19 +430,26 @@ test "a list of ship names shows its first names, those afloat in grey, and says
         ("DIVISION_NAMES_GROUP_LIST_ENTRY", "\n  $$NAME$$")
         ("DIVISION_NAMES_GROUP_LIST_ENTRY_FALLBACK", "\nFallback: $$NAME$$")
     ])?
-    let read = content.parser.parse("Birds = { type = ship prefix = \"HMS \" link_numbering_with = { Fish } unique = { \"Heron\" \"Swan\" \"Wren\" } } Men = { unique = { \"One\" } }")?
-    let names = content.texts.division_names.Database.new()
-    for item in read.items { if item.value.items() is .Some(fields) { assert names.add_list(item.key_str()?, fields).is_empty() } }
-    let .Some(fields) = read.items[0].value.items() else { assert false }
-    let birds = ShipGroup.read("Birds", "BIRDS", fields)
-    assert birds.linked == ["fish"]
-    let claims = NameClaims {}
-    claims.take(b"FISH", 1, false)
-    claims.in_yard(b"Whales")
-    let card = example_names(texts, names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims.clone()))
-    assert card.title == "Examples\n  HMS Heron\n  \u{11}gHMS Swan\u{11}!" && card.missing.is_empty()
-    claims.in_yard(b"fish")
-    assert example_names(texts, names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims)).missing.len() == 1
-    let refused = example_names(texts, names, .Ship, "Men", [], .Ok(2), .Ok(NameClaims {}))
-    assert refused.title.is_empty() && refused.missing.len() == 1
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let text = "Birds = { type = ship prefix = \"HMS \" link_numbering_with = { Fish } unique = { \"Heron\" \"Swan\" \"Wren\" } } Men = { type = ship unique = { \"One\" } }"
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // The first file that declares a list says of which kind it is, as the game reads the folders.
+        let mount = content.script.sample_mount(folder.path(), [("common/units/names_divisions/a.txt", "Men = { type = army }"), ("common/units/names_ships/a.txt", text.clone())])?
+        defer content.script.close_sample(move mount)
+        let names: Result<content.texts.division_names.Database, str> = .Ok(content.texts.division_names.read(mount.layers(), content.script.sample_names())?.0)
+        let read = content.parser.parse(text)?
+        let .Some(fields) = read.items[0].value.items() else { assert false }
+        let birds = ShipGroup.read("Birds", "BIRDS", fields)
+        assert birds.linked == ["fish"]
+        let claims = NameClaims {}
+        claims.take(b"FISH", 1, false)
+        claims.in_yard(b"Whales")
+        let card = example_names(texts, names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims.clone()))
+        assert card.title == "Examples\n  HMS Heron\n  \u{11}gHMS Swan\u{11}!" && card.missing.is_empty()
+        claims.in_yard(b"fish")
+        assert example_names(texts, names, .Ship, birds.key, birds.linked, .Ok(2), .Ok(claims)).missing.len() == 1
+        let refused = example_names(texts, names, .Ship, "Men", [], .Ok(2), .Ok(NameClaims {}))
+        assert refused.title.is_empty() && refused.missing.len() == 1
+    }
 }

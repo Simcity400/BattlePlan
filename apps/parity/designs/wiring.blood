@@ -34,7 +34,7 @@ fn read_files(lent: campaign.content.Lent, layers: content.layers.Layers) -> Gam
     let units = try script.texts.sub_units.Content.read_with(layers, products.equipment, if products.names.sub_units is .Some(known) { .Some(known) } else { .None })
     let sheets = match move units { .Ok(own) => Sheets { all: [move own], lost: "" }, .Err(failure) => Sheets { all: [], lost: failure.why.clone() } }
     let words = layers.words().to_owned()
-    let designs = map.windows.equipment.DesignFiles.read(layers, .Ok(defines))
+    let designs = map.windows.equipment.DesignFiles.read(layers, .Ok(defines), products.names)
     let divisions = map.windows.division.DivisionFiles.read(layers, products.names)
     let interface = map.gui.files.Interface.read_at(layers, map.windows.host.VIEWPORT) catch { failure => fail content.Refused { why: failure.why.clone() } }
     GameFiles { interface, words, designs, divisions, models, sheets, sources }

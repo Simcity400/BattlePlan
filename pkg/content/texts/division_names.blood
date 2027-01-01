@@ -108,14 +108,6 @@ priv fn Database.resolve_in(database: Database, group_key: [u8], order: i32, ord
 }
 pub fn Database.refused(database: Database) -> Vec<Vec<u8>> { database.refused.to_vec_cloned() }
 
-/// The designer already read these fields for the menu's country and trigger.
-pub fn Database.add_list(mut database: Database, key: str, fields: [content.parser.Item]) -> Vec<content.parser.Diagnostic> {
-    let notes: Vec<content.parser.Diagnostic> = []
-    let bytes = std.bytes.of_str(key)
-    database.declare(bytes, read_group(bytes, fields, mut notes))
-    notes
-}
-
 /// Names in the designer's tooltip. The two lists each have the same limit.
 /// The game demonstrates the fallback with number 123, even when a historical 123 exists.
 pub struct Examples {

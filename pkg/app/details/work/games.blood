@@ -95,7 +95,7 @@ priv fn read_part(part: app.details.games.FilePart, layers: content.layers.Layer
             let units = try script.texts.sub_units.Content.read_with(layers, before.products.equipment, kinds)
             .Sheets(Box.new(match move units { .Ok(own) => app.details.games.Sheets { all: [move own], lost: "" }, .Err(failure) => app.details.games.Sheets { all: [], lost: failure.why.clone() } }))
         }
-        .Designs => .Designs(Box.new(map.windows.equipment.DesignFiles.read(layers, .Ok(before.defines))))
+        .Designs => .Designs(Box.new(map.windows.equipment.DesignFiles.read(layers, .Ok(before.defines), before.products.names)))
         .Divisions => .Divisions(Box.new(map.windows.division.DivisionFiles.read(layers, before.products.names)))
     }
 }
