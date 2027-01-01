@@ -2783,6 +2783,55 @@ test "deferred holding serves shown-hour past work without starting steps or fut
     }
 }
 
+test "a play fills the memory for the hours that it comes to and for no others, and a hand that drags behind it gets all of them" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (held, _) = Held.at_first(on, shown_options("default"), at_height(1800.0f32), CUTOFFS, map.hour.Moment { at: in_first_run(1_200), read_from: 1_000 })
+        let none: Vec<u32> = []
+        let (pair, filled): (map.hour.Pair, u64) = (map.hour.Pair.of(held.history, held.all), 0)
+        let (shown, in_play): (Vec<i32>, Vec<(u64, Vec<str>)>) = ([], [])
+        // A day a second, then a month: there the hand leaves in a moment what a day had asked for.
+        for (hour, speed) in [(1_200i32, 24.0), (1_224, 24.0), (1_400, 24.0), (1_401, 720.0), (3_000, 720.0)] {
+            held.tell(in_first_run(hour), in_first_run(hour), held.heights_now(), false, false)
+            let ask = PastAsk { countries: none, at: .Some(in_first_run(hour)), moves: .Plays, speed }
+            while held.due(on, [ask], true) is .Some(.Step(step)) {
+                let _ = held.take(held.read_if(on, step) { _ => true })
+                filled += 1
+                assert filled < 5_000
+            }
+            for ahead in [0i32, 1, 90, 167] {
+                shown.push(hour + ahead)
+                in_play.push(out_of_memory(held, on, mut pair, hour + ahead)?)
+            }
+            // What lies behind the hand and far ahead of it is left.
+            assert !held.has_campaign()
+        }
+        assert filled > 0
+        let dragged = PastAsk { countries: none, at: .Some(in_first_run(3_000)), moves: .Rests }
+        while held.due(on, [dragged], true) is .Some(.Step(step)) { let _ = held.take(held.read_if(on, step) { _ => true }) }
+        assert held.has_campaign()
+        // With all of it there each of these hours has no column more, and is the same against the file.
+        for at in 0..shown.len() { assert out_of_memory(held, on, mut pair, shown[at])? == in_play[at] }
+    }
+}
+/// How many columns of an hour the memory has, and how these differ from the file: by nothing but a table that stays with that.
+priv fn out_of_memory(held: Held, on: record.file.Recording, mut pair: map.hour.Pair, hour: i32) -> (u64, Vec<str>) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
+    let _ = pair.shown.follow(held.history)
+    let chosen = pair.shown.choose(held.all)
+    assert pair.go_held(on, held.history, map.hour.Moment { at: in_first_run(hour), read_from: 1_000 }, chosen)
+    let (told, _) = pair.shown.part(chosen)
+    let cells: u64 = 0
+    let differ = pair.shown.differences(held.history, on, told, mut cells)
+    assert pair.shown.came_from_memory(told) && cells > 0 && differ.all({ one => one.contains("stands differently") })
+    (told.count(), differ)
+}
+
 test "one hour goes from view to view: each finds all of its columns in it as the file has them, also behind another one that has made room, and none is read twice" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         write_far_and_near_recording("r")?

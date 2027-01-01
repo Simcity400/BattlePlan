@@ -114,8 +114,13 @@ pub struct PieceNear {
     pub around: Option<i64> = .None
     /// The hour that a picture shows. What it is made of stays, wherever the hand is.
     pub shown: Option<record.file.RunHour> = .None
+    /// Up to which hour a play has anything read, from the asked one on. None: on both sides. A rest has the time, so its pieces bring along what lies beside the hours that it is for, and the play that begins there finds it.
+    pub until: Option<i32> = .None
 }
-priv fn PieceNear.has(near: PieceNear, first: i32, last: i32) -> bool { near.has_within(near.around, first, last) }
+priv fn PieceNear.has(near: PieceNear, first: i32, last: i32) -> bool {
+    if near.until is .Some(until) && (last < near.asked.hour || until < first) { return false }
+    near.has_within(near.around, first, last)
+}
 priv fn PieceNear.has_within(near: PieceNear, hours: Option<i64>, first: i32, last: i32) -> bool {
     let .Some(own) = hours else { return true }
     let hour = near.asked.hour.to_i64()
