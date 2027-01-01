@@ -113,6 +113,8 @@ pub struct NextHour {
     /// Its part for each view that is led (beside.blood), and whether something of those was read from the file.
     led: Vec<LedHour> = []
     is_read_beside: bool = false
+    /// For whoever measures: which layers its last hour built, and why (`map.layers.run.Layers.told`).
+    layers_told: str = ""
     /// One whose room no longer fits. It holds an hour with all of its layers, so whoever works drops it.
     gone: Vec<NextHour> = []
 }
@@ -289,6 +291,8 @@ priv fn NextLane.has_left(lane: NextLane, shown: map.hour.Moment, line: u64) -> 
 /// Whether somebody opens what the next hours from here need.
 fn NextLane.is_opening(lane: NextLane) -> bool { lane.is_reading && !lane.reads_elsewhere }
 
+/// For whoever measures.
+pub fn NextHour.told(next: NextHour) -> str { next.layers_told.clone() }
 /// Whether it makes an hour, and doesn't only open what the next ones come to.
 pub fn NextHour.makes_hour(next: NextHour) -> bool { !next.reads }
 /// Whether a picture sleeps until it is there (`SoughtWait`): then it goes before everything else, as the picture itself does.
@@ -338,6 +342,7 @@ pub fn NextHour.work_with_input(mut next: NextHour, source: Source, given: MapGi
     if next.is_made && next.gives_up(plays) { return }
     if next.is_made {
         next.slot.build_ahead(source, ask, next.is_awaited())
+        next.layers_told = next.slot.layers.told()
         next.slot.prepared = read(0, next.slot, std.perf.now_ns().saturating_sub(started))
         if next.gives_up(plays) { return }
         next.work_beside(source, given, campaign, read)

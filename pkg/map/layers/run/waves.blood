@@ -49,6 +49,10 @@ pub struct LayerSlot {
     missing: u32 = 0
     /// The version of the still map when a part last came that the layer reads, or 0 until it is built with it.
     parts: u64 = 0
+    /// Where the one state stood when it was built last (`LayerGiven.changed`).
+    by: Option<map.hour.FromWorld> = .None
+    /// For whoever measures, why it was due when it was asked last: 0 not at all, 1 for the first time, 2 for a column of its own, 3 for a layer before it, 4 for something else that it asked, 5 for want of a key.
+    why: u8 = 0u8
     /// Whether it is due for nothing but that more of the recording has been read since: what it shows of its hour is right as far as it goes.
     renews: bool = false
 }
@@ -755,7 +759,7 @@ priv fn LayerSlot.go(mut slot: LayerSlot, scene: Scene, earlier: Layers, build: 
     let begun = std.perf.now_ns()
     // The compiler takes the columns that the layer named and its result for one thing as soon as a result holds lists.
     let out = std.mem.replace(mut slot.out, LayerOut.nothing())
-    let made = build(scene.given(slot.layer, slot.chosen, used, earlier, slot.parts), mut out)
+    let made = build(scene.given(slot.layer, slot.chosen, used, earlier, slot.parts, if slot.version != 0 && slot.fault is .None { slot.by } else { .None }), mut out)
     slot.out = move out
     slot.done(scene, earlier, used, made, std.perf.now_ns() - begun)
 }
@@ -818,11 +822,18 @@ fn LayerSlot.is_due(mut slot: LayerSlot, scene: Scene, earlier: Layers) -> bool 
     // It was looked at when it was borrowed, and is never built here: its owner would take the result for one of its own options.
     if slot.is_lent { return false }
     let key = slot.key_for(scene, earlier)
-    if key is .None || key != slot.key { return true }
+    if key is .None || key != slot.key {
+        slot.why = if key is .Some(now) { if slot.key is .Some(before) { if now.change != before.change { 2u8 } else { 3u8 } } else { 1u8 } } else { 5u8 }
+        return true
+    }
     let .Some(moment) = scene.hour.moment() else { return true }
-    if !slot.holds.in_scene(scene, moment.at.hour) { return true }
+    if !slot.holds.in_scene(scene, moment.at.hour) {
+        slot.why = 4u8
+        return true
+    }
     slot.stands = .Some(scene.hour.shown())
     slot.renews = false
+    slot.why = 0u8
     false
 }
 
@@ -832,6 +843,7 @@ fn LayerSlot.done(mut slot: LayerSlot, scene: Scene, earlier: Layers, used: Used
     slot.fault = if move made is .Err(why) { .Some(why) } else { .None }
     slot.holds.note(used, scene)
     slot.key = slot.key_for(scene, earlier)
+    slot.by = scene.hour.stands_by()
     slot.stands = .Some(scene.hour.shown())
     if !is_same || slot.fault is .Some(_) { slot.version = std.num.max(slot.version, slot.behind) + 1 }
     slot.took = took
@@ -864,6 +876,12 @@ pub fn Layers.refusals(layers: Layers) -> Vec<(Layer, str)> {
     refusals
 }
 
+/// For whoever measures: which layers were built for the hour that was made last, why (`LayerSlot.why`), and for how many microseconds.
+pub fn Layers.told(layers: Layers) -> str {
+    let all: Vec<str> = []
+    for wave in layers.waves { for slot in wave { if slot.why != 0 { all.push("${slot.layer.name()}=${slot.why}:${slot.took / 1000}") } } }
+    std.text.join(all, " ")
+}
 /// The hour of every result that is shown, for whoever looks how even a picture is.
 pub fn Layers.hours(layers: Layers) -> Vec<(Layer, i32)> {
     let hours: Vec<(Layer, i32)> = []

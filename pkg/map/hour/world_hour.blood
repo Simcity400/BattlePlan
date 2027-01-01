@@ -5,7 +5,7 @@ namespace map.hour
 
 /// Whose cells a plane has: those of which world and run, at which of its steps, and in the order of which chapter's rows.
 @derive(Copy, Eq)
-struct FromWorld { world: u64, run: u32, step: u64, chapter: Option<u64> }
+pub struct FromWorld { world: u64, run: u32, step: u64, chapter: Option<u64> }
 
 /// Whether both are cells of one world in one order, at whatever steps.
 priv fn FromWorld.is_like(one: FromWorld, other: FromWorld) -> bool { one.world == other.world && one.run == other.run && one.chapter == other.chapter }
@@ -151,4 +151,48 @@ priv fn bring_listed(world: record.world.World, ask: WorldAsk, listing: Listing,
     let (from, until) = world.stands_from(ask.place)
     plane.since = from
     plane.until = until
+}
+
+/// Which rows of a table may be others than at an hour before, rising, by the numbers that they have at this one.
+pub enum ChangedRows {
+    /// Nobody can say it: look at all of them.
+    Every
+    Rows(Vec<u32>)
+}
+/// The one state that these columns came from, and its number, while whoever made the hour has it.
+priv fn HourColumns.state(columns: HourColumns) -> Option<view record.world.World> from { columns } { if columns.lately is .Some(own) { own.along.look() } else { .None } }
+priv fn HourColumns.state_number(columns: HourColumns) -> u64 { if columns.lately is .Some(own) { own.along.number } else { 0 } }
+/// Where the one state stands that this hour came from, for whoever keeps something of it and asks at a later hour what is another since (`TableAt.changed`). None where the hour came out of the file or the memory.
+pub fn Hour.stands_by(hour: Hour) -> Option<FromWorld> {
+    let .Some(world) = hour.columns.state() else { return .None }
+    let .Some(moment) = hour.columns.moment() else { return .None }
+    if world.hour() != .Some(moment.at.hour) || world.run_of() != moment.at.run { return .None }
+    .Some(FromWorld { world: hour.columns.state_number(), run: moment.at.run, step: world.step(), chapter: hour.history.chapter_at(moment.at) })
+}
+/// The rows in which one of these columns has another value than at `since`, or that came or went. A row whose number means another one by now makes it `Every`, as in another chapter or behind another state.
+pub fn TableAt.changed(table: TableAt, columns: [record.file.Column], since: Option<FromWorld>) -> ChangedRows fails { Withheld } {
+    let (.Some(before), .Some(now)) = (since, table.hour.stands_by()) else { return .Every }
+    if !before.is_like(now) { return .Every }
+    let .Some(world) = table.hour.columns.state() else { return .Every }
+    let own: view TableHour = table.hour.columns.tables[table.place]
+    let places: Vec<u64> = [own.from]
+    if own.standing is .Truncated(_) { places.push(own.from + 1) }
+    for column in columns { places.push(table.place_of(column)?) }
+    let rows: Vec<u32> = []
+    for at in places {
+        let held: view ColumnHour = table.hour.columns.columns[at]
+        if held.of_world != .Some(now) { return .Every }
+        let .Some(place) = world.place_of(held.column) else { return .Every }
+        if !world.differs_since(place, before.step, mut rows) { return .Every }
+    }
+    if own.listing is .Some(listing) {
+        let listed: Vec<u32> = []
+        for row in rows { if row.to_u64() < listing.places.len() && listing.places[row.to_u64()] != NOWHERE_LISTED { listed.push(listing.places[row.to_u64()]) } }
+        rows = listed
+    }
+    if places.len() > 1 || own.listing is .Some(_) {
+        rows.sort()
+        rows.dedup()
+    }
+    .Rows(rows)
 }

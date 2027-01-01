@@ -33,6 +33,8 @@ pub struct LayerGiven {
     priv used: view Used
     /// The results of the waves before.
     earlier: view Layers
+    /// Where the one state stood when this layer was built last, for `map.hour.TableAt.changed`: then only the rows that it tells need another look. None where the result before is of no use.
+    pub since: Option<map.hour.FromWorld> = .None
 }
 
 /// The scripts' world of an hour, and the run that the hour belongs to: runs overlap, so the hour alone could name another state of the world.
@@ -353,8 +355,8 @@ priv fn Scene.version_of_raids(scene: Scene) -> u64 { if scene.raid_memory is .S
 priv fn Scene.version_of_offers(scene: Scene) -> u64 { if scene.raid_offers is .Some(held) { held.version } else { 0 } }
 
 /// What a layer of a wave is given.
-fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers, parts: u64 = 0) -> LayerGiven from { scene, chosen, used, earlier } {
-    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, raids: scene.raid_memory, offers: scene.raid_offers, eye: scene.camera, in_view: scene.ground, keeps_choices: scene.later, is_ahead: scene.is_ahead, parts, judges: scene.version_of_scripts() << 1 | (if scene.has_campaign() { 1 } else { 0 }), used, earlier }
+fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers, parts: u64 = 0, since: Option<map.hour.FromWorld> = .None) -> LayerGiven from { scene, chosen, used, earlier } {
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, raids: scene.raid_memory, offers: scene.raid_offers, eye: scene.camera, in_view: scene.ground, keeps_choices: scene.later, is_ahead: scene.is_ahead, parts, judges: scene.version_of_scripts() << 1 | (if scene.has_campaign() { 1 } else { 0 }), used, earlier, since }
 }
 
 priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }
