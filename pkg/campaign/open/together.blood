@@ -254,17 +254,18 @@ priv fn is_laid_beside(later: Part, earlier: Part) -> bool {
     if above == other { return true }
     game.text.parent_path(other) is .Some(over) && over == above && is_folder_of(other, later.campaign, false)
 }
-/// The other recordings of a campaign that lie beside this one: in its folder, and where the recorder puts the parts of a campaign (`is_laid_beside`). Whoever asks for one file is told of them, and nobody looks further.
+/// The other recordings of a campaign that lie beside this one, in the folders that the recorder gives it (`is_laid_beside`). Only where its first one must lie loose among all others are these opened too: there can be a hundred of them, or ones that a cloud has to fetch first.
 pub fn Campaign.beside(own: Campaign) -> Vec<str> needs { record.file.Reading } {
     let out: Vec<str> = []
     let path = own.recording.container.path.clone()
     let (campaign, id): (Vec<u8>, str) = (if own.records() is .Some(records) { records.campaign.clone() } else { [] }, own.campaign_id())
     let .Some(folder) = game.text.parent_path(path) else { return out }
     if id.is_empty() { return out }
-    let above: str = if is_folder_of(folder, campaign, true) && game.text.parent_path(folder) is .Some(over) { over.clone() } else { folder.clone() }
-    let folders: Vec<str> = [above.clone()]
-    for entry in std.sys.Fs.list(above) ?? [] { if entry.kind == .Dir && is_folder_of(entry.name, campaign, true) { folders.push(game.text.join_path(above, entry.name)) } }
-    if !folders.contains(folder) { folders.push(folder.clone()) }
+    let is_inside = is_folder_of(folder, campaign, false)
+    let above: str = if is_inside && game.text.parent_path(folder) is .Some(over) { over.clone() } else { folder.clone() }
+    let folders: Vec<str> = []
+    for entry in std.sys.Fs.list(above) ?? [] { if entry.kind == .Dir && is_folder_of(entry.name, campaign, false) { folders.push(game.text.join_path(above, entry.name)) } }
+    if is_inside && folders.all({ own => is_folder_of(own, campaign, true) }) { folders.push(above.clone()) }
     for one in folders {
         for entry in std.sys.Fs.list(one) ?? [] {
             let other = game.text.join_path(one, entry.name)

@@ -92,7 +92,7 @@ fn warn_history(own: campaign.open.Campaign, mut warnings: Vec<agent.Warning>) n
 }
 /// The app goes on over all recordings of a campaign. A command is given one, and doesn't go looking for the years before it.
 fn part_alone(others: [str]) -> str {
-    "This campaign goes on in ${if others.len() == 1 { "another recording" } else { "${others.len()} other recordings" }}, and only the one you named was read: totals count from its first hour. Beside it: ${std.text.join(others.to_vec(), ", ")}"
+    "This campaign also lies in ${if others.len() == 1 { "another recording" } else { "${others.len()} other recordings" }}, and only the one you named was read: totals count from its first hour. Beside it: ${std.text.join(others.to_vec(), ", ")}"
 }
 
 /// `recording info` and `recording branches`.
