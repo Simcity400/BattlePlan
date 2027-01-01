@@ -204,6 +204,28 @@ test "the window of a place stays over the border of two sessions, and no battle
     }
 }
 
+priv fn passing(hour: i32) -> OnScreen { OnScreen { at: record.file.RunHour { run: 0, hour }, seek: 1, viewer: .Some(3), passes: true } }
+/// What is written for an hour comes when the hand is somewhere else already.
+test "under a hand that drags the window goes to what is nearer to the hand, and never away from it" {
+    let window = CombatWindow.new()
+    window.open(.State(7), .None)
+    let ask = asked(mut window)?
+    window.offer(read_for(ask, 10, 11, shown("Ten", [])))
+    assert window.show(.Some(passing(10))) == .Fresh
+    // The hand has gone on to 30. What was written for 20 is behind it, and nearer than what stands.
+    assert window.show(.Some(passing(30))) == .Kept
+    window.offer(read_for(ask, 20, 21, shown("Twenty", [])))
+    assert window.show(.Some(passing(30))) == .Fresh && window.title() == .Some("Twenty")
+    // It turns round. What was written for 31 comes late and is farther from it.
+    window.offer(read_for(ask, 31, 32, shown("Late", [])))
+    assert window.show(.Some(passing(21))) == .Kept && window.title() == .Some("Twenty") && window.pending.is_empty()
+    window.offer(read_for(ask, 16, 17, shown("Sixteen", [])))
+    assert window.show(.Some(passing(15))) == .Fresh && window.title() == .Some("Sixteen")
+    // Once the hand rests only the very hour counts.
+    window.offer(read_for(ask, 14, 15, shown("Fourteen", [])))
+    assert window.show(.Some(OnScreen { passes: false, ..passing(13) })) == .Kept && window.title() == .Some("Sixteen")
+}
+
 test "a flag delivered by another map changes the still picture even without a new sprite" {
     let parts = map.world.Parts.nothing()
     let sprites = map.gui.sprites.Sprites.bare()?

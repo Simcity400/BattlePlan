@@ -39,8 +39,8 @@ impl std.Eq for WindowAsk {
 
 /// Which hour the map shows. `seek` counts the jumps in time: a reply from before one cannot answer it.
 @derive(Copy, Eq)
-/// `branch`: of which history the hour is. None: nobody says, so only hours of one session belong together.
-pub struct OnScreen { pub at: record.file.RunHour, pub seek: u64, pub viewer: Option<u32> = .None, pub branch: Option<u64> = .None }
+/// `passes`: a hand drags the time over it and is somewhere else with the next picture. `branch`: of which history the hour is. None: nobody says, so only hours of one session belong together.
+pub struct OnScreen { pub at: record.file.RunHour, pub seek: u64, pub viewer: Option<u32> = .None, pub branch: Option<u64> = .None, pub passes: bool = false }
 /// A map also knows who is looking, even when the country setting is still "Recorded".
 /// A battle on a page has its own fixed side.
 priv fn OnScreen.accepts(now: OnScreen, viewer: u32) -> bool { now.viewer is .None || now.viewer == .Some(viewer) }
@@ -507,7 +507,7 @@ pub fn CombatWindow.show(mut own: CombatWindow, on_screen: Option<OnScreen>) -> 
         if made.at == now.at { exact = .Some(kept.len()) } else if stands { other = .Some(kept.len()) }
         if made.at.hour >= now.at.hour || stands {
             kept.push(made)
-        } else if playing && !(last is .Some(hour) && made.at.hour <= hour) {
+        } else if now.passes { kept.push(made) } else if playing && !(last is .Some(hour) && made.at.hour <= hour) {
             // Pending hours are ordered, so the last one wins.
             late = [move made]
         }
@@ -520,6 +520,18 @@ pub fn CombatWindow.show(mut own: CombatWindow, on_screen: Option<OnScreen>) -> 
         return .Kept
     }
     let chosen: Option<u64> = if exact is .Some(_) { exact } else { other }
+    // What was written for an hour that the hand has left counts as long as it is nearer to the hand than what stands there, on whichever side: a hand that turns round sees no figures run the wrong way.
+    if now.passes && chosen is .None {
+        let least: Option<i64> = if can_keep && own.answer[0].at.run == now.at.run { .Some(hours_between(own.answer[0].at, now.at)) } else { .None }
+        for at in 0..own.pending.len() {
+            let away = hours_between(own.pending[at].at, now.at)
+            if !(least is .Some(own_away) && own_away <= away) {
+                least = .Some(away)
+                chosen = .Some(at)
+            }
+        }
+        if chosen is .None { own.pending.clear() }
+    }
     let .Some(at) = chosen else {
         if move (try late.pop()) is .Ok(made) {
             own.is_loading = false
@@ -535,6 +547,7 @@ pub fn CombatWindow.show(mut own: CombatWindow, on_screen: Option<OnScreen>) -> 
     own.branch = now.branch
     if own.keep(made) { .Fresh } else { .Closed }
 }
+priv fn hours_between(a: record.file.RunHour, b: record.file.RunHour) -> i64 { (a.hour.to_i64() - b.hour.to_i64()).abs() }
 /// A pause or a jump leaves the last whole map window in place until its replacement is ready.
 /// A new history, country or selection cannot borrow it. Pages have their own fixed hour.
 /// A history goes through several sessions, and a hand that drags over the border of two would see the window go. A state or a region is the same place in both; the number of a battle may be another battle's.

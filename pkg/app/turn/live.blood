@@ -1663,7 +1663,7 @@ priv fn App.answer_designs_of(mut a: App, role: settings.campaigns.Role, key: Op
 }
 
 /// What the maps lack goes to the lanes of the round. One that ends takes the next hour of a play alone. 20 us for each job.
-fn App.send_map_jobs(mut a: App, still: MapStill) {
+fn App.send_map_jobs(mut a: App, still: MapStill) needs { sys.process.Native } {
     let (.Some(queue), .Some(lent), .Some(source)) = (still.queue, still.lent, still.source) else { return }
     // One of a widget that is scrolled out of sight has no place in the window. It asks for nothing, above all not for targets: 124 MB of the card, and as much of the driver's memory.
     let is_seen = !a.own.maps.live.is_empty() && a.own.maps.is_wanted() && a.own.maps.box is .Some(_)
@@ -1682,6 +1682,8 @@ fn App.send_map_jobs(mut a: App, still: MapStill) {
     if is_seen {
         let awaits_click = a.awaits_click()
         a.own.maps.live[0].set_awaits_window(awaits_click)
+        // While the hours around the hand are read, that takes all of them.
+        a.own.maps.live[0].set_idle_worker(sys.process.usable_processors() > map.input.AT_WORK_IN_A_DRAG && !(still.signs is .Some(signs) && signs.is_reading()))
         a.own.maps.live[0].set_room_ahead(a.has_room_ahead())
         while move a.own.maps.live[0].next_job(lent.given, source) is .Some(own) {
             let job = own

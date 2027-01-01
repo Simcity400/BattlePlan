@@ -75,6 +75,8 @@ pub linear struct LiveMap {
     rests: bool = false
     /// Whether a battle or map window is waiting to appear, so heavy background map models and scripts yield to its sprites.
     awaits_window: bool = false
+    has_idle_worker: bool = false
+    follows: Option<Follows> = .None
     /// The job that finds what a click on the ground opens, until the one that writes that window is in line behind it (`LiveMap.ask_behind_click`).
     opens_behind: Option<u64> = .None
     /// `LiveMap.set_room_ahead`.

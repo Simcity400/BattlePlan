@@ -30,6 +30,8 @@ pub struct WindowGiven {
     pub way: Option<view map.base.GiveWay> = .None
     /// The pictures that the same window lacked when it was written before. They go into the still map with it, so it is written as it will stand there.
     pub coming: Option<view map.gui.sprites.SpriteArrival> = .None
+    /// `vision` is `Vision.of_friends`: a window that needs more of it isn't written.
+    pub knows_friends_alone: bool = false
 }
 priv fn WindowGiven.gives_way(given: WindowGiven) -> bool { map.base.gives_way(given.way) }
 
@@ -38,6 +40,8 @@ pub struct WindowHour {
     /// Cost of reading this window with its rows. A deadline can stop a speculative read before the window is complete.
     pub elapsed_ns: u64 = 0
     pub timed_out: bool = false
+    /// It was not written, for it tells what only all of sight knows (`WindowGiven.knows_friends_alone`).
+    pub needs_sight: bool = false
     pub ask: WindowAsk
     pub at: record.file.RunHour
     /// The jump that it was read after: set it before `CombatWindow.offer`.
@@ -429,6 +433,10 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     } else { room.fill(given, reads_of(given.world, ask.selection)) }
     room.note("rows", mut clock)
     if given.gives_way() { return made }
+    if given.knows_friends_alone && !(ask.selection is .State(province) && room.is_held_by_friend(given, province)) {
+        made.needs_sight = true
+        return made
+    }
     if ask.selection is .AirRegion(_) | .Raid(_) | .RaidReport(_) {
         room.designers = match (try facts.shared.DesignHour.read(room.rows.frame)) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
     }
@@ -527,6 +535,12 @@ priv fn WindowHour.want_flags(mut made: WindowHour, world: map.world.World) {
     if !(made.ask.selection is .State(_)) { return }
     if made.read is .Show { bindings, .. } { for key in bindings.view().flag_keys(made.ask.selection) { sprites.large_flags.want([key.clone()]) } }
     if sprites.large_flags.is_asked() && made.parts.is_empty() { made.parts = [map.gui.sprites.Wanted.nothing()] }
+}
+/// Whether the province is held by us or by somebody who shares his sight with us. Of all others a window asks what can be seen of the province.
+priv fn WindowRoom.is_held_by_friend(room: WindowRoom, given: WindowGiven, province: u32) -> bool {
+    let row: Option<record.tables.domains.world.ProvinceRow> = (try room.rows.frame.find_by(province.to_u64())).ok() ?? .None
+    let .Some(own) = row else { return false }
+    room.rows.links.slot(own.controller) is .Some(slot) && given.vision.shares(slot)
 }
 /// Everything that its windows were found to lack has been read. What no file gives never comes, and is not to be read again with each hour.
 pub fn WindowRoom.has_brought(mut room: WindowRoom) { for name in std.mem.replace(mut room.partial, []) { let _ = room.whole.insert(name.clone()) } }

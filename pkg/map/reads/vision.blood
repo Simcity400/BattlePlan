@@ -78,6 +78,28 @@ fn seen_by_rules(hour: map.hour.Hour, viewer: Viewer, rules: UnitRules, fog: boo
     }
 }
 
+/// Of sight only who shares his with us and whom we fight, for an hour of which nobody has read more than the ground: both follow from the ties of whoever looks. Nothing is known of units or provinces then, and whoever asks for one of them is refused.
+/// None: the ties aren't enough for that (`fits`), for instance where two countries share a slot and one would pass for the other.
+pub fn Vision.of_friends(viewer: Viewer, fog: bool) -> Option<Vision> {
+    if !fits(viewer) { return .None }
+    let out = Vision.nothing()
+    out.seen.ours = viewer.ours
+    out.seen.resolution = viewer.resolution.clone()
+    out.seen.fog = fog
+    settle_friends(viewer, mut out.seen)
+    list_sides(out.seen, mut out.sides)
+    .Some(out)
+}
+priv fn list_sides(seen: map.base.sight.Vision, mut sides: Vec<u8>) {
+    let most: u64 = 0
+    for slot in seen.shares { most = std.num.max(most, slot.to_u64() + 1) }
+    for slot in seen.wars { most = std.num.max(most, slot.to_u64() + 1) }
+    // A slot beyond all sense belongs to a damaged recording: its questions go the long way.
+    fill(mut sides, std.num.min(most, 65_536), 0u8)
+    for slot in seen.shares { if slot.to_u64() < sides.len() { sides[slot.to_u64()] = SHARES } }
+    for slot in seen.wars { if slot.to_u64() < sides.len() { sides[slot.to_u64()] = sides[slot.to_u64()] | FIGHTS } }
+}
+
 /// What many ask alike, once by row and once by slot.
 priv fn Vision.settle(mut vision: Vision, hour: map.hour.Hour) fails { map.hour.Withheld } {
     let seen: view map.base.sight.Vision = vision.seen
@@ -86,13 +108,7 @@ priv fn Vision.settle(mut vision: Vision, hour: map.hour.Hour) fails { map.hour.
     // The long way says nothing about what it was made of.
     if !vision.is_plain || vision.sides_of != .Some(vision.fold.friends.version) {
         vision.sides_of = if vision.is_plain { .Some(vision.fold.friends.version) } else { .None }
-        let most: u64 = 0
-        for slot in seen.shares { most = std.num.max(most, slot.to_u64() + 1) }
-        for slot in seen.wars { most = std.num.max(most, slot.to_u64() + 1) }
-        // A slot beyond all sense belongs to a damaged recording: its questions go the long way.
-        fill(mut vision.sides, std.num.min(most, 65_536), 0u8)
-        for slot in seen.shares { if slot.to_u64() < vision.sides.len() { vision.sides[slot.to_u64()] = SHARES } }
-        for slot in seen.wars { if slot.to_u64() < vision.sides.len() { vision.sides[slot.to_u64()] = vision.sides[slot.to_u64()] | FIGHTS } }
+        list_sides(seen, mut vision.sides)
     }
     vision.landing_at.clear()
     if hour.seen(.Divisions)? is .Complete | .Truncated { .. } {
@@ -203,6 +219,7 @@ pub fn Vision.check(vision: Vision, hour: map.hour.Hour, viewer: Viewer, rules: 
     if own.undecided != long.undecided || own.relations_gap != long.relations_gap || own.visibility_gap != long.visibility_gap || own.truncated != long.truncated { return .Some("what is missing: ${long.undecided ?? "-"}, ${long.relations_gap ?? "-"}, ${long.visibility_gap ?? "-"}") }
     if own.shares != long.shares { return .Some("who shares: ${own.shares.len()} and ${long.shares.len()}") }
     if own.wars != long.wars { return .Some("whom we fight: ${own.wars.len()} and ${long.wars.len()}") }
+    if Vision.of_friends(viewer, fog) is .Some(few) && (few.seen.ours != long.ours || few.seen.shares != long.shares || few.seen.wars != long.wars || few.sides != vision.sides) { return .Some("who shares and whom we fight, by the ties of the viewer alone") }
     if own.levels != long.levels || own.unit_modifier != long.unit_modifier { return .Some("how units are known: ${own.levels.len()} and ${long.levels.len()}") }
     if own.air_intel != long.air_intel || own.navy_intel != long.navy_intel { return .Some("what is known of planes and ships") }
     if own.air_access != long.air_access { return .Some("whose bases are open") }
