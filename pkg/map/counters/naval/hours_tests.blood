@@ -33,6 +33,74 @@ priv fn keeps_in_test(room: BuildingRoom, recording: u64) -> bool {
     false
 }
 
+/// A number below `limit`, another one at each call.
+priv fn drawn(mut seed: u64, limit: u64) -> u64 {
+    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    let high = seed >> 33
+    high % limit
+}
+
+test "air bases that go on from hour to hour are those that an hour alone tells: wings move, are lent, come and go, lists name others, and time jumps" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let went_on: u64 = 0
+        for number in 0..12u64 {
+            let seed = number * 977 + 5
+            let (wings, bases, countries) = (40u64, 12u64, [4u32, 7, 9])
+            let hand = map.layers.counters.HandHour.new()
+            hand.three_countries()
+            hand.table(.AirBases, ([500 + base for base in 0..bases]).view_of())
+            hand.numbers(.AirBases, "state", ([(base / 2 + 1).to_i64() for base in 0..bases]).view_of())
+            hand.numbers(.AirBases, "kind", ([(base % 3).to_i64() for base in 0..bases]).view_of())
+            hand.all(.AirBases, "capacity", 200)
+            hand.table(.StateFlags, [1, 2, 3, 4, 5, 6])
+            hand.numbers(.StateFlags, "demilitarized", [0, 0, 1, 0, 0, 0])
+            hand.table(.AirWings, ([9_000 + wing for wing in 0..wings]).view_of())
+            hand.numbers(.AirWings, "owner", ([countries[wing % 3].to_i64() for wing in 0..wings]).view_of())
+            hand.all(.AirWings, "country_override", 0)
+            hand.numbers(.AirWings, "air_base", ([(500 + wing % bases).to_i64() for wing in 0..wings]).view_of())
+            hand.all(.AirWings, "base_override", 0)
+            hand.all(.AirWings, "planes", 10)
+            // Of each base one registration for each country. Some name wings, one that lies elsewhere and one that there never is.
+            hand.keyed(.AirBaseRegistrations, ([record.file.Key { high: 0, low: (500 + row / 3) << 32 | (row % 3 + 1) } for row in 0..bases * 3]).view_of())
+            hand.numbers(.AirBaseRegistrations, "capacity_raw", ([(row % 4).to_i64() for row in 0..bases * 3]).view_of())
+            hand.bytes(.AirBaseRegistrations, "wings", [if row % 2 == 0 { map.layers.counters.eight_bytes([9_000 + row % wings, 9_000 + drawn(mut seed, wings + 3)]) } else { [] } for row in 0..bases * 3])
+            let (gone, listed): (Vec<bool>, u64) = (Vec.filled(wings, false), bases * 3)
+            for hour in 101..200i32 {
+                let wing = drawn(mut seed, wings)
+                match drawn(mut seed, 9) {
+                    0 => hand.moves_to(.AirWings, "air_base", wing, hour, (500 + drawn(mut seed, bases)).to_i64())
+                    1 => hand.moves_to(.AirWings, "base_override", wing, hour, if drawn(mut seed, 2) == 0 { 0 } else { (500 + drawn(mut seed, bases + 2)).to_i64() })
+                    2 => hand.moves_to(.AirWings, "owner", wing, hour, countries[drawn(mut seed, 3)].to_i64())
+                    3 => hand.moves_to(.AirWings, "country_override", wing, hour, if drawn(mut seed, 2) == 0 { 0 } else { countries[drawn(mut seed, 3)].to_i64() })
+                    4 => hand.moves_to(.AirWings, "planes", wing, hour, drawn(mut seed, 2).to_i64() * 10)
+                    5 => hand.moves_to(.AirBaseRegistrations, "capacity_raw", drawn(mut seed, listed), hour, drawn(mut seed, 2).to_i64())
+                    6 => hand.becomes(.AirBaseRegistrations, "wings", drawn(mut seed, listed), hour, if drawn(mut seed, 3) == 0 { [] } else { map.layers.counters.eight_bytes([9_000 + drawn(mut seed, wings + 3)]) })
+                    7 => {
+                        if gone[wing] { hand.comes(.AirWings, wing, hour) } else { hand.leaves(.AirWings, wing, hour) }
+                        gone[wing] = !gone[wing]
+                    }
+                    _ => {}
+                }
+            }
+            hand.done()?
+            let kept = AirSites.nothing()
+            let hour = 100i32
+            for turn in 0..140u64 {
+                // Mostly the next hour or the one after it, sometimes the same, one back or far off.
+                hour = match drawn(mut seed, 12) { 0 => 100 + drawn(mut seed, 101).to_i32(), 1 => std.num.max(100, hour - 1), 2 => hour, 3 | 4 => std.num.min(200, hour + 2), _ => if hour >= 200 { 100 } else { hour + 1 } }
+                hand.go(hour)
+                let fresh = AirSites.nothing()
+                let ours: u32 = if turn % 50 == 49 { 2 } else { 1 }
+                kept.read_bases(hand.look(), ours)?
+                fresh.read_bases(hand.look(), ours)?
+                if kept.room.registered_at is .Some(_) { went_on += 1 }
+                assert kept.shows_like(fresh) && kept.room.steady == fresh.room.steady
+            }
+        }
+        assert went_on > 1_000
+    }
+}
+
 test "the tokens of buildings are found once for each state of the words" {
     provide { std.sys.MemFs, codec.zstd.Library } {
         let places = made_places()
@@ -52,6 +120,32 @@ test "the tokens of buildings are found once for each state of the words" {
             assert room.read_tokens(hand.look(), places)? && room.tokens().of(places, "staff") == .Some(recording.to_u32() + 2)
         }
         assert room.states.len() == 8 && keeps_in_test(room, 1) && !keeps_in_test(room, 2) && keeps_in_test(room, 3) && keeps_in_test(room, 9)
+    }
+}
+
+test "a word more or less leaves the tokens of buildings as they are, unless it is a building's or was one" {
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let places = made_places()
+        let hand = map.layers.counters.HandHour.new()
+        hand.table(.LexicalTokens, [3, 4, 5, 6])
+        hand.bytes(.LexicalTokens, "literal", [map.layers.counters.word(own) for own in ["staff", "horse", "ship", "ore"]])
+        // First words that are nobody's, then a second row is called like the building, then the first one no longer is, then the second goes.
+        hand.becomes(.LexicalTokens, "literal", 1, 110, map.layers.counters.word("stuff"))
+        hand.leaves(.LexicalTokens, 2, 115)
+        hand.becomes(.LexicalTokens, "literal", 3, 120, map.layers.counters.word("staff"))
+        hand.becomes(.LexicalTokens, "literal", 0, 130, map.layers.counters.word("horse"))
+        hand.leaves(.LexicalTokens, 3, 140)
+        hand.done()?
+        let kept = BuildingRoom.nothing()
+        for (hour, token, is_other) in [(100i32, Option<u32>.Some(3), true), (112, .Some(3), false), (116, .Some(3), false), (121, .None, true), (131, .Some(6), true), (141, .None, true), (131, .Some(6), true), (105, .Some(3), true), (118, .Some(3), false)] {
+            hand.go(hour)
+            assert kept.read_tokens(hand.look(), places)? == is_other
+            let fresh = BuildingRoom.nothing()
+            let _ = fresh.read_tokens(hand.look(), places)?
+            assert kept.tokens().of(places, "staff") == token && fresh.tokens().of(places, "staff") == token
+        }
+        // What nobody's word changed was not looked through: one state for the first hours, and one for each that differs.
+        assert kept.states.len() <= 5
     }
 }
 

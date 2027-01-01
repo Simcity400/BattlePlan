@@ -865,7 +865,7 @@ pub fn Layers.refusals(layers: Layers) -> Vec<(Layer, str)> {
 }
 
 /// The layers that keep something from hour to hour and can be held against a build from nothing (`Layers.against_nothing`). One that begins to keep something comes in here with it.
-const CHECKED: [Layer; 2] = [.Political, .Names]
+const CHECKED: [Layer; 4] = [.Political, .Names, .Labels, .BaseCounters]
 /// Those that leave out what lies clear of the ground in view: what does lie on it has to be just what a build for the whole world has there.
 const CHECKED_IN_VIEW: [Layer; 2] = [.Orders, .Installations]
 /// How many borders each of them is tried at in an hour (`Edge`).
