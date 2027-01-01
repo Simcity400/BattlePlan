@@ -231,8 +231,8 @@ pub fn NewestParts.into_log(move parts: NewestParts, dataset: Dataset, line: rec
     newest.runs.append_copy(runs)
     if newest.count() < dataset.fewest_shown() { .None } else { .Some(move newest) }
 }
-/// Whether a page can be told by the newest rows of its log: the first one, of which somebody shows no more than a part, without words that are looked for.
-pub fn is_first_page(ask: facts.kit.PageAsk) -> bool { ask.offset == 0 && ask.sift.is_plain() && ask.limit < std.u32.MAX }
+/// Whether a page can be told by the newest rows of its log: the first one, of which somebody shows a part, without words that are looked for. Whoever shows no row of it needs none.
+pub fn is_first_page(ask: facts.kit.PageAsk) -> bool { ask.offset == 0 && ask.sift.is_plain() && ask.limit > 0 && ask.limit < std.u32.MAX }
 /// Whether it goes back far enough for each of these pages, or for one of everybody's rows where nobody has said yet what he asks. A page of one country's rows takes more of the log than one of everybody's.
 pub fn NewestLog.tells(newest: NewestLog, asks: [facts.kit.PageAsk]) -> bool needs { facts.kit.Content } {
     if newest.is_all { return true }

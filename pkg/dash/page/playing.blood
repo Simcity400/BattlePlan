@@ -25,11 +25,11 @@ enum Deed {
 /// What is asked about a picture once it has gone into the body. `glides`: its body ends at its hour.
 @derive(Eq)
 struct Essence { refused: Option<value.body.Body> = .None, kept: Option<widget.core.Kept> = .None, lanes: Option<u64> = .None, is_breakdown: bool = false, glides: bool = false }
-/// In place of a body for the half that thinks. `page_from`, `rows_above`, `zoom`, `wanted`: what the body would say, as the turn has written it down.
+/// In place of a body for the half that thinks. `page_from`, `rows_above`, `zoom`, `wanted`, `opened`: what the body would say, as the turn has written it down.
 ///
 /// `is_here`: the body itself is here, laid out beside the turns, and what is new for it waits until that picture is on the screen (laid.blood). `has_stood`: it is. `hour`: that picture's. `around`: for a deed that waits.
 struct Apart {
-    deeds: Vec<Deed> = [], now: Option<Essence> = .None, next: Option<Essence> = .None, page_from: u64 = 0, rows_above: u64 = 0, zoom: Option<(i32, i32)> = .None, wanted: Option<i32> = .None
+    deeds: Vec<Deed> = [], now: Option<Essence> = .None, next: Option<Essence> = .None, page_from: u64 = 0, rows_above: u64 = 0, zoom: Option<(i32, i32)> = .None, wanted: Option<i32> = .None, opened: Vec<str> = []
     is_here: bool = false, has_stood: bool = false, hour: Option<i32> = .None, around: widget.family.Around = widget.family.Around {}
 }
 
@@ -93,6 +93,7 @@ fn Apart.begin_anew(mut own: Apart) {
     own.rows_above = 0
     own.zoom = .None
     own.wanted = .None
+    own.opened = []
 }
 fn Apart.drop_next(mut own: Apart) {
     own.next = .None
@@ -289,6 +290,7 @@ priv fn Tile.listen(mut mind: Tile, mut tile: Tile) {
         own.rows_above = tile.chosen().rows_above()
         own.zoom = tile.chosen().zoom()
         own.wanted = tile.chosen().wanted_hour()
+        own.opened = tile.chosen().opened_parts()
     }
     for model in move std.mem.replace(mut tile.bodies.spare, []) { mind.bodies.spare.push(move model) }
 }

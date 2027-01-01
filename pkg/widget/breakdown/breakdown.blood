@@ -50,6 +50,8 @@ pub struct Spec {
     pub outside: Vec<Outside> = []
     /// Details with the key of the part they belong to; those of the whole have an empty key.
     pub details: Vec<(str, Detail)> = []
+    /// Parts whose details are only made while they are opened (`Opened.parts`): a list for each of them in every hour would be work that nobody sees.
+    pub openable: Vec<str> = []
     /// Where the legend of a mosaic is, and which parts a legend hides.
     pub placed: widget.core.LegendAt = .Top
     pub hidden: Vec<str> = []
@@ -104,7 +106,7 @@ pub fn Breakdown.check(own: Breakdown) fails { Refused } {
 }
 /// The numbers of the details of a part, or of the whole.
 priv fn details_at(own: Breakdown, key: str) -> Vec<u64> { [i for i in 0..own.spec.details.len() if own.spec.details[i].0 == key] }
-priv fn has_detail(own: Breakdown, key: str) -> bool { own.spec.details.any({ detail => detail.0 == key }) }
+priv fn has_detail(own: Breakdown, key: str) -> bool { own.spec.openable.any({ open => open == key }) || own.spec.details.any({ detail => detail.0 == key }) }
 /// The options that hold nothing at what is opened now.
 pub fn Breakdown.held_options(own: Breakdown, opened: Opened) -> Vec<widget.core.HeldOption> {
     let level: Option<str> = .None
@@ -221,6 +223,12 @@ priv fn read_steps(saved: [str]) -> Vec<Step> {
     out
 }
 priv fn begins_with(path: [Step], first: [Step]) -> bool { path.len() >= first.len() && path[..first.len()].to_vec() == first.to_vec() }
+/// The parts that are opened, from the top down.
+pub fn Opened.parts(opened: Opened) -> Vec<str> {
+    let out: Vec<str> = []
+    for step in opened.path { if step is .Part(key) { out.push(key.text.clone()) } }
+    out
+}
 /// Where it stands, as it is saved: the steps, then their names.
 pub fn Opened.saved(opened: Opened, own: Breakdown) -> Vec<str> needs { value.missing.Met } {
     let out = [saved_step(step) for step in opened.path]

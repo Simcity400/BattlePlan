@@ -145,6 +145,20 @@ priv fn shows_table(path: Vec<Step>, kit: Kit) -> bool needs { draw.text.Plain, 
     }
     numbers[0] != numbers[1]
 }
+test "a part whose details are made only once it is opened can be opened before they are there" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for is_openable in [false, true] {
+            let page = Page.of(three(.Parts))
+            if is_openable { page.own.now.spec.openable = ["a"] }
+            page.show(kit)
+            if page.laid is .Some(l) { assert l.level.parts.any({ part => part.piece == .Part(value.RowKey.of("a")) && part.opens == is_openable }) } else { assert false }
+            page.opened.path = [.Part(value.RowKey.of("a"))]
+            page.show(kit)
+            assert page.opened.parts() == (if is_openable { ["a"] } else { [] }) && page.laid is .Some(_)
+        }
+    }
+}
 test "two detail tables and two comparisons of a part have separate marks even with the same labels" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let kit = Kit.new()

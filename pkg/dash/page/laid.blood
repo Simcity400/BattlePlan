@@ -122,7 +122,7 @@ fn Tile.set_out(mut tile: Tile, ticket: u64, fades: draw.marks.Fades, cx: widget
     let stand = Bodies.new(tile.bodies.forms)
     stand.folds = tile.bodies.folds.clone()
     stand.is_expanded = tile.bodies.is_expanded
-    stand.apart = [Apart { now, next, page_from: tile.bodies.page_from(), rows_above: tile.bodies.rows_above(), zoom: tile.bodies.zoom(), wanted: tile.bodies.wanted_hour() }]
+    stand.apart = [Apart { now, next, page_from: tile.bodies.page_from(), rows_above: tile.bodies.rows_above(), zoom: tile.bodies.zoom(), wanted: tile.bodies.wanted_hour(), opened: tile.bodies.opened_parts() }]
     tile.spoken_as = tile.bodies.own().kept.sheet.spoken_revision()
     tile.laying = .Some(ticket)
     tile.laid = tile.says()

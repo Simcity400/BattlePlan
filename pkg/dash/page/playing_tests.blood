@@ -70,6 +70,15 @@ priv fn same_page(one: Page, other: Page) -> bool {
     }
     true
 }
+test "a view hears which parts of its breakdown are opened only where it makes something for those alone" {
+    for is_openable in [false, true] {
+        let spec = widget.breakdown.Spec { form: .Parts, label: "IC", whole: .Known(value.number.Fixed.ZERO), openable: if is_openable { ["a"] } else { [] } }
+        let bodies = Bodies.new([])
+        bodies.take(.Breakdown(Box.new(widget.breakdown.Breakdown { hour: 5, spec, parts: [] })), false)
+        bodies.parts.path = [.Part(value.RowKey.of("a"))]
+        assert bodies.opened_parts() == (if is_openable { ["a"] } else { [] })
+    }
+}
 test "a page whose pictures are made beside the frames shows what one shows that is read in the turn, through steps, pauses and other pages" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)), std.sys.Clock.Test, sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
