@@ -1,5 +1,5 @@
-/// The digests of the files that were read before. The app, the command line and the recorder share one file of them,
-/// in the form that the Rust app gave it. A digest counts for as long as the file's stamp is the same.
+/// The digests of the files that were read before, in the form that the Rust app gave them.
+/// The app can also use the recorder's book. A digest counts for as long as the file's stamp is the same.
 namespace content.layers
 
 priv const BOOK: str = "content-hashes-v4.bin"
@@ -50,8 +50,10 @@ pub fn Memory.learn(mut memory: Memory, mount: Mount) {
 struct HashBook {
     /// Empty for a book that is not kept.
     path: str
-    /// The recorder's book, which is read where this one is not there yet: it knows the files that the campaign was played with.
+    /// The recorder can know a newer installation or a different set of mods and DLC.
     beside: str
+    recorded: Map<str, Known> = Map.new()
+    checked_members: bool = false
     is_open: bool
     /// Whether what it holds stands in its own file.
     is_own: bool = false
@@ -151,8 +153,34 @@ fn HashBook.open(mut book: HashBook) needs { std.sys.Fs } {
     } else {
         book.changed = true
         if book.beside != "" && read_book(book.beside) is .Some(rows) { book.held = rows }
+        book.beside = ""
     }
     book.changed = book.changed || book.waiting.len() > 0
+}
+/// Look beside our own book once, at the first miss and before readers borrow the book.
+fn HashBook.look_beside(mut book: HashBook) needs { std.sys.Fs } {
+    let path = std.mem.replace(mut book.beside, "")
+    if path != "" && path != book.path && read_book(path) is .Some(rows) { book.recorded = rows }
+}
+fn HashBook.find(mut book: HashBook, key: str, stamp: FileStamp) -> Option<([u8; 32], bool, bool)> needs { std.sys.Fs } {
+    let found = book_known(book, key, stamp)
+    if found is .Some(_) || book.beside == "" || book.doubts(key) { return found }
+    book.look_beside()
+    book_known(book, key, stamp)
+}
+fn HashBook.knows_member(mut book: HashBook, root: str, inventory: Inventory, at: u64) -> bool needs { std.sys.Fs } {
+    let (key, stamp) = if inventory.archive is .Some(_) {
+        (record_key(root, inventory.path(at)), inventory.stamp)
+    } else {
+        let member = inventory.member(at)
+        (book_name(joined(root, std.text.from_utf8_lossy(inventory.path(at)))), if member.link { .None } else { member.stamp })
+    }
+    let .Some(listed) = stamp else {
+        // The reader checks the stamp behind a link after opening the file.
+        if book.beside != "" { book.look_beside() }
+        return false
+    }
+    book.find(key, listed) is .Some(_)
 }
 /// Whether most of these layers' files are known, by their bytes: then only what an update brought has to be read, and that is soon done. At the first
 /// opening on a computer whose recorder has never run nothing is known, and all of the game is to be read.
@@ -166,18 +194,13 @@ fn HashBook.knows_most(mut book: HashBook, layers: [Layer]) -> bool needs { std.
             known += own.covered_bytes
             continue
         }
-        let place = layer.path()
-        let name = book_name(place)
+        let root = match layer.source { .Folder(path) => path.clone(), .Archive(path) => book_name(path) }
         for at in 0..own.count() {
             if !own.is_covered(at) { continue }
-            let (key, stamp) = match layer.source {
-                .Folder(_) => (book_name(joined(place, std.text.from_utf8_lossy(own.path(at)))), own.member(at).stamp)
-                .Archive(_) => (record_key(name, own.path(at)), own.stamp)
-            }
-            let is_known = if stamp is .Some(listed) { book_known(book, key, listed) is .Some(_) } else { false }
-            if is_known { known += own.member(at).size } else { unknown += own.member(at).size }
+            if book.knows_member(root, own, at) { known += own.member(at).size } else { unknown += own.member(at).size }
         }
     }
+    book.checked_members = true
     known >= unknown
 }
 /// What a mount has to be told of what was read for it ahead of its turn.
@@ -196,6 +219,8 @@ priv fn book_known(book: HashBook, key: str, stamp: FileStamp) -> Option<([u8; 3
     let own = if book.fresh.contains(key) { book.fresh.get_cloned(key) } else { book.held.get_cloned(key) }
     if own is .Some(known) && known.stamp == stamp { return .Some((known.digest, true, known.one_name)) }
     if book.waiting.get_cloned(key) is .Some(known) && known.stamp == stamp { return .Some((known.digest, false, known.one_name)) }
+    // Only matching rows that a reader actually uses go into our own book, through book_settle.
+    if book.recorded.get_cloned(key) is .Some(known) && known.stamp == stamp { return .Some((known.digest, false, known.one_name)) }
     .None
 }
 /// The digest of a file: from the book, or read. `listed` is its stamp as its folder tells it. That is enough for a file with one name: what
@@ -204,10 +229,14 @@ priv fn book_look(book: HashBook, path: str, listed: Option<FileStamp>) -> Answe
     let key = book_name(path)
     if listed is .Some(stamp) && book_known(book, key, stamp) is .Some((digest, settled, one_name)) && one_name { return Answer { key, stamp, one_name, digest, settled, read: false } }
     let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    let known = book_known(book, key, stamp_in(opened.state))
+    checked_file(path, key, move opened, known)?
+}
+priv fn checked_file(path: str, key: str, move opened: sys.files.Opened, known: Option<([u8; 32], bool, bool)>) -> Answer needs { content.Files } fails { content.Failure } {
     let (stamp, one_name) = (stamp_in(opened.state), opened.names == 1)
-    if book_known(book, key, stamp) is .Some((digest, settled, said)) {
+    if known is .Some((digest, settled, said)) {
         opened.shut()
-        return Answer { key, stamp, one_name, digest, settled: settled && said == one_name, read: false }
+        return Answer { key: key.clone(), stamp, one_name, digest, settled: settled && said == one_name, read: false }
     }
     read_whole(path, key, move opened)?
 }
@@ -284,7 +313,9 @@ priv fn book_file(mut book: HashBook, path: str) -> [u8; 32] needs { content.Fil
         return known.digest
     }
     book.open()
-    let answer = book_look(book, path, .None)?
+    let opened = sys.files.open_dated(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    let known = book.find(key, stamp_in(opened.state))
+    let answer = checked_file(path, key, move opened, known)?
     let size = answer.stamp.length
     book.asked.push((key, Known { stamp: answer.stamp, one_name: answer.one_name, digest: answer.digest }))
     book_settle(mut book, move answer, size)
@@ -294,6 +325,7 @@ priv fn book_file(mut book: HashBook, path: str) -> [u8; 32] needs { content.Fil
 fn HashBook.left_to_save(move book: HashBook) -> Option<HashBook> {
     if book.path == "" || !book.changed { return .None }
     if book.is_own { book.held = Map.new() }
+    book.recorded = Map.new()
     book.kept = Map.new()
     book.asked = []
     .Some(book)
