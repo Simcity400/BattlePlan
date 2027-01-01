@@ -751,6 +751,45 @@ test "a step takes its exact hour already made for Play if it still serves the p
     }
 }
 
+test "a step joins just its own unfinished Play hour and can ask again if it fell away" {
+    let step = AskedHour { line: 1, seek: 2, hour: 1_001, pace: .Stands }
+    let plays = pulled_to(1_001.0)
+    for failed in [false, true] {
+        let lane = NextLane.new()
+        assert start_from(mut lane, 1_000, 24.0, 0, 9_000) == 1_001
+        for other in [AskedHour { line: 2, ..step }, AskedHour { hour: 1_002, ..step }, AskedHour { pace: .Jumps, ..step }] {
+            lane.join_start(other, { _ => true })
+            assert !lane.awaits_sought()
+        }
+        lane.join_start(step, { _ => false })
+        assert !lane.awaits_sought()
+        lane.join_start(step, { at => at == at_hour(1_001) })
+        assert lane.awaits_sought() && lane.wants(at_hour(1_000), plays, 1, { hour => .Some(at_hour(hour)) }) is .None
+        // The first picture can end before the worker does.
+        assert lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(1_001), plays) == .Before
+        if failed { is_left(mut lane, 1_001) } else { comes(mut lane, 1_001) }
+        assert !lane.awaits_sought() && lane.expects_sought() == !failed
+        let asked = lane.wants(at_hour(1_000), plays, 0, { hour => .Some(at_hour(hour)) })
+        if failed { assert asked == .Some(at_hour(1_001)) } else {
+            assert asked is .None && hour_ready(lane, step, true) == 1_001
+            assert lane.goal(.Some(at_hour(1_000)), 1, 7, at_hour(1_001), plays) == .Come(at_hour(1_001))
+        }
+    }
+}
+
+test "a step elsewhere goes ahead of a joined start and that start cannot end its wait" {
+    let lane = NextLane.new()
+    assert start_from(mut lane, 1_000, 24.0, 0, 9_000) == 1_001
+    let step = AskedHour { line: 1, seek: 2, hour: 1_001, pace: .Stands }
+    lane.join_start(step, { _ => true })
+    lane.join_start(AskedHour { hour: 1_002, ..step }, { _ => true })
+    assert lane.wants(at_hour(1_000), pulled_to(1_002.0), 1, { hour => .Some(at_hour(hour)) }) == .Some(at_hour(1_002))
+    comes(mut lane, 1_001)
+    assert lane.awaits_sought() && !lane.come[0].is_sought
+    lane.receive(NextHour { is_sought: true, ..made(1_002, 7, 0.02) })
+    assert !lane.awaits_sought()
+}
+
 test "when Play would still be on the first hour a step never discards a second one" {
     for speed in [1.0f64, 24.0] {
         let lane = NextLane.new()
