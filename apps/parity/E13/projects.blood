@@ -144,14 +144,15 @@ fn push_occupation(state: u64, countries: [engine.memory.Country], mut out: str)
         if chosen.is_ok() { say_all(mut out, "garrison template", rows) }
     }
     let .Some(states) = engine.memory.List.read(state + engine.world.GameState.STATES.offset, 8) else { return }
+    let memo = engine.projects.ResistanceMemo.new()
     for id in 1..std.num.min(states.count, 3_000) {
         let pointer = engine.memory.read<u64>(states.data + id.to_u64() * 8) ?? 0
         if pointer == 0 { continue }
         let source = engine.world.StateSource { pointer, id }
-        say(mut out, "resistance", try engine.projects.ResistanceHover.read_inputs(state, source))
+        say(mut out, "resistance", try engine.projects.ResistanceHover.read_inputs(state, source, mut memo))
         match (try engine.projects.Resistance.read(source)) {
             .Err(refused) => out.push("resistance row !${refused.why}\n")
-            .Ok(row) => say(mut out, "resistance icons", (row, try engine.projects.ResistanceMapIcons.read_inputs(state, source, row)))
+            .Ok(row) => say(mut out, "resistance icons", (row, try engine.projects.ResistanceMapIcons.read_inputs(state, source, row, mut memo)))
         }
     }
     for place in engine.projects.ResistanceChanges.sites() {
