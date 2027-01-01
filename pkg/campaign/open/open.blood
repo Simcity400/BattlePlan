@@ -117,10 +117,11 @@ struct Shelf { rows: Vec<record.hour.ColumnHours> }
 /// `parts`: what widgets of the shown page ask that a part of a finding can tell first, `partless`: those that only the whole one can. `in_part`: of which
 /// the page asks no more than such parts. `whole`: of which somebody beside the page asks everything (`want_more`).
 /// `is_asked`: whether the page has said which first pages of logs it asks since it was shown. `seen`: those that the widgets in sight rest on (`Campaign.want_seen`); nothing where nobody says it, and then all of them count.
+/// `is_outrun`: time plays so fast, `pace` hours a second, that it was past the columns in front of it before they came. Nobody makes any then, until it plays at another pace or stands.
 /// Direction of column holding along the timeline while playing, dragging or exporting video: `Forward` holds `[hour ..= hour + HELD_AROUND]`, `Backward` holds `[hour - HELD_AROUND ..= hour]`.
 @derive(Copy, Eq)
 enum Way { Forward, Backward }
-struct Wants { newest: Vec<NewestAsk> = [], is_asked: bool = false, seen: Option<Vec<facts.all.Dataset>> = .None, parts: Vec<PartAsk> = [], in_part: Vec<facts.all.Dataset> = [], whole: Vec<facts.all.Dataset> = [], partless: Vec<PartAsk> = [], around: Option<(u64, i32)> = .None, last_looked: Option<(u64, i32)> = .None, way: Way = .Forward, play_end: Option<i32> = .None, holds_playback: bool = false, tried: Vec<facts.all.Dataset> = [], at: Option<(u64, i32)> = .None, texts: script.triggers.TableSet, line: Option<u64>, shown: Vec<facts.all.Dataset>, before: Vec<facts.all.Dataset>, others: Vec<facts.all.Dataset>, lacking: Vec<facts.all.Dataset>, again: Vec<facts.all.Dataset>, trouble: Option<str>, made: u32, left: u32 }
+struct Wants { newest: Vec<NewestAsk> = [], is_asked: bool = false, seen: Option<Vec<facts.all.Dataset>> = .None, parts: Vec<PartAsk> = [], in_part: Vec<facts.all.Dataset> = [], whole: Vec<facts.all.Dataset> = [], partless: Vec<PartAsk> = [], around: Option<(u64, i32)> = .None, last_looked: Option<(u64, i32)> = .None, way: Way = .Forward, play_end: Option<i32> = .None, holds_playback: bool = false, pace: f64 = 0.0, is_outrun: bool = false, jumps: u64 = 0, tried: Vec<facts.all.Dataset> = [], at: Option<(u64, i32)> = .None, texts: script.triggers.TableSet, line: Option<u64>, shown: Vec<facts.all.Dataset>, before: Vec<facts.all.Dataset>, others: Vec<facts.all.Dataset>, lacking: Vec<facts.all.Dataset>, again: Vec<facts.all.Dataset>, trouble: Option<str>, made: u32, left: u32 }
 fn Wants.nothing() -> Wants { Wants { texts: script.triggers.TableSet {}, line: .None, shown: [], before: [], others: [], lacking: [], again: [], trouble: .None, made: 0, left: 0 } }
 
 /// Why a recording does not open, or a dataset cannot be made ready. `Run`: what a run holds was needed and could not be read.
@@ -340,7 +341,10 @@ fn hours_near(line: record.hour.Line, hour: i32, way: Way, until: Option<i32>) -
 /// `missing` now. Whoever never says it has them for all hours of all runs.
 ///
 /// In a frame: nothing as long as the hour stays within the first half of the held directional window.
-pub fn Campaign.look_at(mut campaign: Campaign, line: u64, hour: i32) -> bool {
+/// `jumps`: another number whenever a hand has set the hour (`PageHour.jumps`).
+pub fn Campaign.look_at(mut campaign: Campaign, line: u64, hour: i32, jumps: u64 = 0) -> bool {
+    let has_jumped = jumps != campaign.wants.jumps
+    campaign.wants.jumps = jumps
     if line >= campaign.lines.len() { return false }
     let own: view record.hour.Line = campaign.lines[line]
     if own.stretches.is_empty() { return false }
@@ -356,10 +360,29 @@ pub fn Campaign.look_at(mut campaign: Campaign, line: u64, hour: i32) -> bool {
         }
     } else { false }
     if stays_inside { return false }
+    let is_late = !has_jumped && campaign.is_late(id, near, next_way)
     campaign.wants.around = .Some((id, near))
     campaign.wants.way = next_way
+    if is_late {
+        campaign.wants.is_outrun = true
+        campaign.keep_only([])
+        campaign.count_anew()
+        return false
+    }
     campaign.let_go_of_unwanted()
-    campaign.wants.holds_playback && !campaign.columns_due(with_texts(columns_of(campaign.wants.shown), campaign.wants.texts)).is_empty()
+    campaign.holds_columns() && !campaign.columns_due(with_texts(columns_of(campaign.wants.shown), campaign.wants.texts)).is_empty()
+}
+/// Whether the columns in front of the shown hour are made and held.
+fn Campaign.holds_columns(campaign: Campaign) -> bool { campaign.wants.holds_playback && !campaign.wants.is_outrun && campaign.wants.around is .Some(_) }
+/// Whether time has played on past the first half of the hours that are to be held, and the one that it has come to isn't. A page whose own figures are still made isn't late, for these come first.
+/// Somebody who writes a film waits for each hour.
+priv fn Campaign.is_late(campaign: Campaign, id: u64, hour: i32, way: Way) -> bool {
+    let .Some(held) = campaign.wants.around else { return false }
+    if !campaign.holds_columns() || campaign.wants.play_end is .Some(_) || held.0 != id || campaign.wants.way != way { return false }
+    let whole: Vec<facts.all.Dataset> = [own for own in campaign.wanted_in_sight() if !campaign.is_shown_in_part(own)]
+    if campaign.wants.shown.is_empty() || !campaign.due(whole).is_empty() { return false }
+    let .Some(line) = campaign.lines.find_index({ own => own.id == id }) else { return false }
+    !campaign.shelf.rows.any({ row => row.hours.any({ span => span.first <= hour && hour <= span.last && campaign.lines[line].stretches.any({ own => own.run == span.run && own.first <= hour && hour <= own.last }) }) })
 }
 /// What of some hours is not among those that are held, and whether each of them goes on from hours of its run that are.
 priv fn lacking(held: [record.hour.RunSpan], wanted: [record.hour.RunSpan]) -> (Vec<record.hour.RunSpan>, Vec<record.hour.RunSpan>) {

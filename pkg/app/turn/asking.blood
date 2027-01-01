@@ -84,8 +84,8 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
     if asking.has_page && !is_beside && a.page.has_asked(role) && a.follow_sight(at, true) { has_news = true }
     // Behind the answers: what is let go of here has been read for the last time. Only while time plays are the hours in front of it held as columns, a page that stands reads its own hour and no other.
     if asking.has_page && asking.offset is .Some(by) {
-        let is_far = a.own.held[at].campaign.look_at(asking.line, moment.hour().saturating_add(by))
-        if a.own.held[at].campaign.hold_playback(moment.is_playing) || is_far { has_news = true }
+        let is_far = a.own.held[at].campaign.look_at(asking.line, moment.hour().saturating_add(by), moment.jumps)
+        if a.own.held[at].campaign.hold_playback(moment.is_playing, .None, moment.hours_per_second) || is_far { has_news = true }
     }
     if asking.has_page {
         let more = a.page.unannounced(role, a.own.held[at].campaign)

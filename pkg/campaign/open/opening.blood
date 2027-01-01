@@ -221,9 +221,13 @@ pub fn Campaign.hold_unshown(mut campaign: Campaign, on: bool) -> bool {
     true
 }
 /// Whether playback, dragging or video export wants a bounded directional column window (`HELD_AROUND` hours ahead along the actual trajectory, optionally capped at `until`, zero hours behind the hand) held beside the anchored hour. Stationary pages and unanchored campaigns schedule no columns, and whole-file epoch laying is never scheduled automatically.
-pub fn Campaign.hold_playback(mut campaign: Campaign, on: bool, until: Option<i32> = .None) -> bool {
+/// `pace`: how many hours pass in a second. At another one the columns may be there in time again (`Campaign.look_at`).
+pub fn Campaign.hold_playback(mut campaign: Campaign, on: bool, until: Option<i32> = .None, pace: f64 = 0.0) -> bool {
     let end: Option<i32> = if on { until } else { .None }
-    if campaign.wants.holds_playback == on && campaign.wants.play_end == end { return false }
+    let begins_anew = campaign.wants.is_outrun && (!on || pace != campaign.wants.pace)
+    campaign.wants.pace = pace
+    if begins_anew { campaign.wants.is_outrun = false }
+    if campaign.wants.holds_playback == on && campaign.wants.play_end == end && !(begins_anew && on) { return false }
     campaign.wants.holds_playback = on
     campaign.wants.play_end = end
     if on {
@@ -342,7 +346,7 @@ fn Campaign.count_left(campaign: Campaign) -> u32 {
     if campaign.wanted_in_sight().any({ dataset => campaign.lacks_history(dataset) }) { left += 1 }
     let (shown_orders, _) = campaign.orders_due_all()
     left += shown_orders.len().to_u32()
-    if campaign.wants.holds_playback && campaign.wants.around is .Some(_) {
+    if campaign.holds_columns() {
         if !campaign.wants.shown.is_empty() && !campaign.columns_due(with_texts(columns_of(campaign.wants.shown), campaign.wants.texts)).is_empty() { left += 1 }
     }
     left
