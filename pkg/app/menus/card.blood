@@ -300,8 +300,12 @@ fn Card.width(card: Card, c: draw.style.ChromeStyle) -> f32 {
 fn Card.fill(card: Card, mut m: Menu, width: f32, room: f32) needs { draw.text.Measure } {
     if card.is_compact() { return if card.rows.is_empty() { card.heading(mut m, card.most) } else { card.line(mut m, 0, card.lines[0].width.min(card.most)) } }
     let (pad_x, pad_y, head_pad_y) = (m.kit.c.tooltip_pad_x, m.kit.c.tooltip_pad_y, m.kit.c.tooltip_head_pad_y)
-    if card.rows.is_empty() { return m.boxed(ui.flex.Style { padding: ui.flex.sides(pad_x, pad_y), ..ui.flex.column(0.0) }, { mut m => card.heading(mut m, card.most) }) }
     let whole = width + pad_x + pad_x
+    if card.rows.is_empty() {
+        // Between a day and its clock lies whatever room the card has, so it needs a width of its own.
+        let wide: ui.flex.Length = if card.dated is .Some(_) { .Px(whole) } else { .Auto }
+        return m.boxed(ui.flex.Style { width: wide, padding: ui.flex.sides(pad_x, pad_y), ..ui.flex.column(0.0) }, { mut m => card.heading(mut m, card.most) })
+    }
     if card.is_headed() {
         m.boxed(ui.flex.Style { width: .Px(whole), padding: ui.flex.sides(pad_x, head_pad_y), ..ui.flex.column(0.0) }, { mut m => card.heading(mut m, width) })
         card.line_between(mut m, 0.0)
@@ -446,7 +450,8 @@ fn Card.pair_line(card: Card, mut m: Menu, at: u64, both: Both, width: f32, role
 fn Card.heading(card: Card, mut m: Menu, width: f32) needs { draw.text.Measure } {
     let role = card.title_role(m.kit.c)
     if card.dated is .Some(dated) {
-        m.row(m.kit.c.tooltip_value_gap) { mut m =>
+        // The least room between the two is in the card's width already (`head_width`), and a gap of the row would stand on either side of the filler.
+        m.row(0.0) { mut m =>
             m.text(dated.0, m.kit.c.tooltip_title_font, m.kit.c.overlay_ink)
             if dated.1 is .Some(time) {
                 m.filler()

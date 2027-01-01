@@ -87,6 +87,30 @@ test "a card counts the rows that it leaves out, but never the one that stands o
     assert summary_lines(tip, 5, 3).len() == 5
 }
 test "a figure says that there is none" { assert is_nothing("0") && is_nothing("0.0%") && !is_nothing("10") && !is_nothing("–") }
+test "in the head of a card the day and the clock have room, however little its rows say" {
+    // Of each card, how many texts it has, how many of these lie whole within it, and whether the day and the clock stand apart.
+    let told: Vec<(u64, u64, bool)> = []
+    provide { Ruled, sys.maths.C, sys.maths.C64 } {
+        with_look { look =>
+            let hour = hour_at(1936, 2, 22, 7)
+            for rows in [Vec.new<widget.core.TipRow>(), [a_row("GER", "1")].to_vec(), [a_row("A Country With A Long Name Of Its Own", "1,234,567")].to_vec()] {
+                let g = Stage.new()
+                let tip = widget.core.Tooltip { title: value.date.format_day(hour), hour: .Some(hour), rows: rows.clone(), anchor: draw.marks.Rect {} }
+                let at = ui.popup.Marked { mark: draw.marks.Rect { x0: 300.0, y0: 300.0, x1: 310.0, y1: 310.0 }, within: WINDOW }
+                g.turn(look, .Left, { mut s => s.card(key("chart"), tip, at, 0.0, .None) })
+                let .Some(i) = g.s.find(g.s.cards[0].key) else { continue }
+                let form: view ui.form.Form<Piece> = g.s.all[i].body.form
+                let c: view draw.style.ChromeStyle = g.s.kits[DIALOG_KIT].c
+                let edge = form.size().0 - c.tooltip_pad_x + 0.01
+                let words: Vec<u64> = [own for own in 0..form.len() if form.text(own) is .Some(_)]
+                let whole: Vec<u64> = [own for own in words if form.rect(own).x1 <= edge && form.rect(own).width() >= form.text_width(own) - 0.01]
+                let is_apart = words.len() > 1 && form.rect(words[1]).x0 - form.rect(words[0]).x1 >= c.tooltip_value_gap - 0.01
+                told.push((words.len(), whole.len(), is_apart))
+            }
+        }
+    }
+    assert told == [(2, 2, true), (4, 4, true), (4, 4, true)]
+}
 test "a list goes into its line as far as it can" {
     provide { Ruled, sys.maths.C, sys.maths.C64 } {
         with_look { look =>
