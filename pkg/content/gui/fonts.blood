@@ -128,18 +128,17 @@ pub fn load_glyphs(family: FontFamily, read: ([u8]) -> Option<Vec<u8>>) -> Glyph
     }
     out
 }
-priv fn number(reader: content.script.native.Reader) -> i32 { content.parser.decimal_i32(reader.value.text) }
+priv fn number(reader: content.script.native.Reader) -> i32 { content.parser.decimal_i32(reader.text(reader.value)) }
 priv fn at_end(mut reader: content.script.native.Reader) -> bool {
     let _ = reader.peek_ends_block()
     reader.current.is_end()
 }
-priv fn is_text(reader: content.script.native.Reader, word: str) -> bool { reader.current.c_str() == std.bytes.of_str(word) }
+priv fn is_text(reader: content.script.native.Reader, word: str) -> bool { content.parser.c_string(reader.text(reader.current)) == std.bytes.of_str(word) }
 priv fn skip(mut reader: content.script.native.Reader, count: u64) { for _ in 0..count { let _ = reader.advance() } }
 priv fn read_glyphs(bytes: [u8], page: u32, mut out: GlyphSet) {
-    let lexed = content.script.native.lex(bytes, .KeepMark)
-    let reader = content.script.native.Reader.new(move lexed)
+    let reader = content.script.native.Reader.new(bytes, .KeepMark)
     while !at_end(mut reader) {
-        match std.text.from_utf8_lossy(content.parser.lower(reader.current.c_str())) {
+        match std.text.from_utf8_lossy(content.parser.lower(content.parser.c_string(reader.text(reader.current)))) {
             "info" | "common" | "page" | "chars" => skip(mut reader, 1)
             "padding" => skip(mut reader, 9)
             "spacing" => skip(mut reader, 5)

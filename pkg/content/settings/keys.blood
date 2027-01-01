@@ -64,7 +64,7 @@ priv fn holds(words: [str], word: str) -> bool {
 
 /// `words` are the installed game's: a key counts only if the game has the word.
 pub fn SettingsKeys.read(words: exe.keywords.KeywordTables, bytes: [u8]) -> SettingsKeys {
-    let reader = content.script.native.Reader.new(content.script.native.lex(bytes, .KeepMark))
+    let reader = content.script.native.Reader.new(bytes, .KeepMark)
     SettingsKeys { keys: read_block(mut reader, words, .Top), absent: false }
 }
 /// For a game without settings: every option is as the game makes it.
@@ -74,8 +74,8 @@ pub fn SettingsKeys.is_absent(settings: SettingsKeys) -> bool { settings.absent 
 priv fn read_block(mut reader: content.script.native.Reader, words: exe.keywords.KeywordTables, level: Level) -> Vec<Key> {
     let keys: Vec<Key> = []
     while reader.next_key() {
-        let key = Key { keyword: .None, value: content.parser.c_string(reader.value.text).to_vec(), point: .None, keys: [] }
-        if reader.key.lookup() is .Some(word) { if words.static_keyword(word) is .Some(found) { key.keyword = .Some(found.1) } }
+        let key = Key { keyword: .None, value: content.parser.c_string(reader.text(reader.value)).to_vec(), point: .None, keys: [] }
+        if reader.word(reader.key).lookup() is .Some(word) { if words.static_keyword(word) is .Some(found) { key.keyword = .Some(found.1) } }
         let case: Case = if key.keyword is .Some(word) { case_of(level, word) } else { .Unknown }
         match case {
             .Scalar => ()
@@ -93,12 +93,9 @@ priv fn read_point(mut reader: content.script.native.Reader) -> [PointAxis; 2] {
     let last: Option<i32> = .None
     for place in 0u64..7 {
         if !reader.advance() { break }
-        if reader.current.starts_with_at() {
-            let resolved = reader.resolve(reader.current.clone())
-            reader.current = resolved
-        }
+        if reader.starts_with_at(reader.current) { reader.current = reader.resolve(reader.current) }
         if place != 2 && place != 5 { continue }
-        if content.parser.scan_i32(reader.current.text) is .Stored(value) { last = .Some(value) }
+        if content.parser.scan_i32(reader.text(reader.current)) is .Stored(value) { last = .Some(value) }
         let axis: u64 = if place == 2 { 0 } else { 1 }
         point[axis] = if last is .Some(value) { .Value(value) } else { .Undefined }
     }

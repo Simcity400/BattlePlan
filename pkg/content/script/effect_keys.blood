@@ -91,6 +91,21 @@ pub fn random_member_fields(item: content.parser.Item) -> Vec<content.parser.Ite
 
 pub fn bound_localization_shape<S>(field: content.script.native.Field) -> content.script.native.Shape<S> { if field.opens() { .EffectValueKeys(LOCALIZATION_KEYS) } else { .One } }
 
+/// On what `shape` hangs for this key.
+fn hangs_on(words: content.script.Vocabulary, field: content.script.native.Field) -> content.script.native.Hangs {
+    let .Some(keyword) = field.keyword_bytes() else { return .Key }
+    let token: u32 = 0
+    if content.parser.same_word(keyword, "else") || content.parser.same_word(keyword, "else_if") {
+        token = words.fixed(.ConditionalEffect) catch { content.Refused { .. } => return .Value }
+    } else {
+        let named = words.effect(keyword) catch { content.Refused { .. } => return .Value }
+        let .Some(own) = named else { return .Key }
+        token = own
+    }
+    let .Ok(.Some(readers)) = (try words.effect_class(token)) else { return .Value }
+    if readers.0 is READ_SCRIPT | READ_VALUE | content.script.effect_keys.key_readers.STRATEGIC_LOCATION_VALUE { .Key } else { content.script.effect_keys.value_readers.form_hangs_on(readers.0, field.opens()) }
+}
+
 priv fn class_shape(words: content.script.Vocabulary, readers: (u64, u64), field: content.script.native.Field) -> content.script.native.Shape<()> {
     let (value, key) = readers
     if content.script.effect_keys.key_readers.value_shape(words, value, field) is .Some(token) { return token.shape() }
