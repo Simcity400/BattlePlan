@@ -1142,7 +1142,8 @@ fn App.may_unpack(a: App) -> bool {
 /// The hour on the screen, until a state of the recording was made: the first is dear, and the first click would wait for it. Behind a jump nobody needs it beforehand: a click then reads what differs from the state before with all threads, measured as
 /// quick, and jumps in a row would only pay for hours that nobody clicks into.
 priv fn App.unpacks_at(a: App, given: map.view.MapGiven, source: map.view.Source, looks: [PastDue]) -> Option<record.file.RunHour> {
-    if !a.may_unpack() { return .None }
+    // Trial: clicks are to read the one state. Until they do, the first one unpacks the hour itself.
+    if a.by_world || !a.may_unpack() { return .None }
     let own = looks.find_index({ look => look.moves == .Rests })?
     let shelf = given.state?
     if shelf.has_any(source.on) { .None } else { .Some(looks[own].at) }

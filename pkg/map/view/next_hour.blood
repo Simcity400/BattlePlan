@@ -578,7 +578,8 @@ priv fn NextLane.asks_hour(mut lane: NextLane, slot: HourSlot, source: Source, a
     next.start_speed = thousandths(ask.sets ?? 0.0)
     next.hour_ns = if ask.plays is .Some(plays) && plays.speed > 0.0 { (1.0e9 / plays.speed).to_u64() } else { std.u64.MAX }
     next.reads = false
-    if is_near && lane.by_world { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? lane.new_store()) }
+    // Whoever steps or jumps goes on from the one state as well. Under a hand that pulls only the ground is made, which needs few columns.
+    if lane.by_world && !next.fills && !next.is_ground && !next.opens { next.slot.pair.take_over((try lane.stores.pop()).ok() ?? lane.new_store()) }
     if next.fills {
         next.slot.pair.take_over((try lane.stores.pop()).ok() ?? lane.new_store())
         next.opened = std.mem.replace(mut lane.opened_ahead, [])
@@ -616,7 +617,8 @@ fn NextLane.waiting(lane: NextLane) -> u64 { if lane.starts_for is .Some(_) { 0 
 /// Which of the first hours of a play is to be made ahead, while time stands. The first is that of its first picture: whoever presses Play sees another hour in the very next one. The second is that of the moment at which the time of making one
 /// hour is over: both at once would be two quick steps and then a stand, and by then the third is on its way. Once for each rest; another speed, other choices or another part of the map make them anew.
 fn NextLane.wants_start(mut lane: NextLane, near: NearFor, filled: map.hour.Filled, speed: f64, away: u64, moment_of: i32 -> Option<map.hour.Moment>) -> Option<map.hour.Moment> {
-    if speed <= 0.0 || away != 0 || lane.sought != 0 || !lane.near.is_empty() { return .None }
+    // The one state goes on from where time stands, so no hour is made before somebody wants it.
+    if lane.by_world || speed <= 0.0 || away != 0 || lane.sought != 0 || !lane.near.is_empty() { return .None }
     lane.starts_at(StartsFor { near, filled, speed: thousandths(speed) })
     if lane.starts >= ABREAST { return .None }
     lane.starts += 1
@@ -787,9 +789,9 @@ pub fn NextLane.receive(mut lane: NextLane, move next: NextHour) {
     let is_less = if lane.known is .Some(held) { if next.known is .Some(own) { held.tells_more_than(own) } else { false } } else { false }
     if next.known is .Some(_) && !is_less { lane.known = std.mem.replace(mut next.known, .None) }
     if next.is_given_up { lane.gives_back(next) }
+    if lane.by_world && !next.fills && next.slot.pair.hand_on() is .Some(own) && own.goes_by_world() { lane.stores.push(own) }
     if next.is_near {
         lane.is_near_away = false
-        if lane.by_world && next.slot.pair.hand_on() is .Some(own) && own.goes_by_world() { lane.stores.push(own) }
         if next.is_made { lane.near.push(move next) } else { lane.idle.push(move next) }
         return
     }
