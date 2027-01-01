@@ -108,3 +108,63 @@ test "what was spent goes over a save by the country's number there, and what no
     let (mended, lost) = RepairEntry { from: 100, before: [RepairedBefore { country: 1, design: 9, sum: wide(7) }, RepairedBefore { country: 3, design: 9, sum: wide(7) }], known: [RepairerBefore { country: 1, gap: .None, split: true }] }.over_save(numbers)
     assert lost == 1 && mended.before.len() == 1 && mended.before[0].country == 8 && mended.known.len() == 1 && mended.known[0].country == 8 && mended.known[0].split
 }
+
+priv fn built(slot: u64, country: u64, kind: u64, low: u64) -> BuiltLine { BuiltLine { high: slot << BUILT_SLOT_SHIFT | country << BUILT_COUNTRY_SHIFT | kind, low, total: .Some(40), unknown: false } }
+test "what was built goes over a save by the country and the building's word there" {
+    let numbers = facts.kit.Numbers.nothing()
+    numbers.countries.insert(1, 8)
+    numbers.slots.insert(8, 2)
+    numbers.words.insert(70, 71)
+    let none = record.tables.derived.TagHolderRow.NONE.to_u64()
+    let state: u64 = 64 << 32
+    // A repaired factory, two buildings whose words nobody finds, a railway from state 64 to state 70, and what a country built that isn't there.
+    let before = ConstructionTotals.nothing()
+    before.lines = [built(5, 1, 0, state | 90), built(5, 1, 0, state | 91), built(5, 1, 1, state | 70), built(5, 1, 2, state | 70), built(6, 3, 0, state | 70)]
+    let (there, left) = before.over_save(numbers)
+    let unnamed = built(2, 8, 0, state | none)
+    unnamed.total = .Some(80)
+    assert left == 1 && there.lines == [unnamed, built(2, 8, 1, state | 70), built(2, 8, 2, state | 71)]
+}
+
+priv fn new_building(token: u64) -> u64 { use_code(CONSTRUCTION_USE, NEW_BUILDINGS_USE, (record.tables.domains.economy.CONSTRUCTION_BUILDING.to_u64() + 1) << 32 | token) }
+/// From an hour on the country in the slot has three factories in use, two of them for new buildings of one type.
+priv fn factories_used(slot: u32, first: i32, token: u64) -> CivilianFound {
+    let own = CivilianFound.nothing()
+    own.taken = [FoundTaken { slot, used: 0, first, factories: .Some(3 * ONE_FACTORY), unsplit: 0 }, FoundTaken { slot, used: new_building(token), first, factories: .Some(2 * ONE_FACTORY), unsplit: 0 }]
+    own.power = [FoundPower { slot, first, power: 100_000, impact: 0, why: 0, has_row: true }]
+    own
+}
+/// A factory gives three IC a day without power and five with it.
+priv layer FactorySpeeds: facts.kit.Content { fn define_fixed5(_group: str, name: str) -> Result<i64, str> { .Ok(if name == "BASE_FACTORY_SPEED" { 300_000 } else { 500_000 }) } }
+/// A sum by the end of hour 30: what had come together by the last change, and the hours since then.
+priv fn used_by_30(answer: facts.kit.Answer, sum: u64, rate: u64, row: u64) -> i64 {
+    if [sum, rate, USE_SINCE].any({ column => answer.figure(column, row).is_absent() }) { return -1 }
+    answer.figures[sum].units[row] + answer.figures[rate].units[row] * (31 - answer.figures[USE_SINCE].units[row])
+}
+test "what civilian factories were used for goes on over a save as if it were one recording" {
+    let numbers = facts.kit.Numbers.nothing()
+    numbers.countries.insert(1, 8)
+    numbers.slots.insert(8, 2)
+    numbers.stood.insert(5, 1)
+    numbers.words.insert(70, 71)
+    let over = facts.kit.Handover { at: load_hour(20), counted_from: 21, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 20, first: 21, handed: 20 }), is_reread: false }
+    provide { FactorySpeeds } {
+        let (before, same, later) = (factories_used(5, 10, 70), factories_used(5, 21, 70), factories_used(2, 21, 71))
+        let entry = CivilianEntry.first(10, .Some(before))
+        let whole = civilian_use(load_hour(30), same, entry.handed_on(over, before, .Some(same)), .All)
+        let (there, left) = entry.handed_on(over, before, .None).over_save(numbers, .Some(later))
+        let parted = civilian_use(load_hour(30), later, there, .All)
+        assert left == 0 && [key.low for key in parted.keys] == [0u64, new_building(71)]
+        for row in 0..2u64 {
+            for column in [USE_FACTORIES, USE_IC] { assert parted.figure(column, row) == whole.figure(column, row) }
+            // Both add the hours since the last change to what they have by then.
+            for (sum, rate) in [(USE_FACTORY_SUM, USE_FACTORIES), (USE_IC_SUM, USE_IC)] {
+                let all = used_by_30(whole, sum, rate, row)
+                assert used_by_30(parted, sum, rate, row) == all && all > 0
+            }
+        }
+        // Without the country or the word nobody can say whose it was.
+        let (_, lost) = entry.handed_on(over, before, .None).over_save(facts.kit.Numbers.nothing(), .Some(later))
+        assert lost == 2
+    }
+}

@@ -106,6 +106,27 @@ pub fn CivilianEntry.handed_on(entry: CivilianEntry, over: facts.kit.Handover, f
     let buildings: Vec<FoundBuildingWord> = [one.clone() for one in entry.buildings if one.hour <= hour]
     if next is .Some(own) { CivilianEntry.made(over.counted_from, carried, projects, buildings, own, mut texts) } else { CivilianEntry.made(over.counted_from, carried, projects, buildings, CivilianFound.nothing(), mut texts) }
 }
+/// For the first run of a recording that goes on from this one, `next` what was found in it, and how many sums have no place there. A building goes by its word, and a source of projects by its name, which its number is made of.
+pub fn CivilianEntry.over_save(entry: CivilianEntry, numbers: facts.kit.Numbers, next: Option<view CivilianFound>) -> (CivilianEntry, u64) needs { facts.kit.Content } {
+    let left: u64 = 0
+    let carried: Vec<CarriedUse> = []
+    for line in entry.uses {
+        // Nothing was found for the run that it was handed to, so no step comes behind what it brought.
+        let held = entry.held[line.first_held.to_u64()]
+        let used: Option<u64> = if building_token_of(line.used) is .Some(token) {
+            if numbers.word(token) is .Some(word) { .Some(line.used >> 32 << 32 | word.to_u64()) } else { .None }
+        } else { .Some(line.used) }
+        let place = numbers.slot(line.slot)
+        if place is .Some(slot) && used is .Some(own) { carried.push(CarriedUse { slot, used: own, held, output: (0, NO_MODIFIERS) }) } else if held.sums != (0, 0) { left += 1 }
+    }
+    carried.sort_by_key { one => (one.slot, one.used) }
+    let buildings: Vec<FoundBuildingWord> = []
+    for one in entry.buildings { if numbers.word(one.token) is .Some(token) { buildings.push(FoundBuildingWord { token, ..one.clone() }) } }
+    let texts = entry.texts.clone()
+    let none = CivilianFound.nothing()
+    let found: view CivilianFound = if next is .Some(own) { own } else { none }
+    (CivilianEntry.made(entry.from, carried, entry.projects, buildings, found, mut texts), left)
+}
 priv fn reason_number(mut texts: Vec<str>, text: str) -> u32 {
     if texts.find_index({ held => held == text }) is .Some(at) { return at.to_u32() + 1 }
     texts.push(text.clone())
