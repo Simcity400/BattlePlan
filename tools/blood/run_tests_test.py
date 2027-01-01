@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -26,10 +27,10 @@ class Verdict(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def run_plan(self, names, answer, *, key=None, actions=True, seconds=None):
+    def run_plan(self, names, answer, *, key=None, actions=True, seconds=None, waits=()):
         """The verdict, what the program was asked and everything that was said. `answer` gives a process' exit code, output and errors."""
         plan = dict(target=TARGET, tests=[(FILE, name) for name in names], key=key,
-                    places=[f"{FILE}:{at + 1}:1" for at in range(len(names))], seconds=seconds or [0.05] * len(names))
+                    places=[f"{FILE}:{at + 1}:1" for at in range(len(names))], seconds=seconds or [0.05] * len(names), waits=[name in waits for name in names])
         (self.root / "tests.json").write_text(json.dumps(plan), encoding="utf-8")
         asked, log = [], io.StringIO()
 
@@ -66,9 +67,23 @@ class Verdict(unittest.TestCase):
         self.assertEqual(sorted(place for _, *places in asked for place in places), sorted(f"{FILE}:{at + 1}:1 " for at in range(200)))
         self.assertIn(["0/1", f"{FILE}:151:1 "], asked)
         self.assertIn(["0/1", f"{FILE}:8:1 "], asked)
-        self.assertEqual([len(each) for each in run_tests.batches(seconds)[:2]], [1, 1])
-        self.assertEqual(run_tests.batches(seconds)[0], [150], "the longest begins first")
-        self.assertLessEqual(max(map(len, run_tests.batches(seconds))), run_tests.MOST)
+        self.assertEqual([len(each) for each in run_tests.batches(seconds, [False] * 200)[:2]], [1, 1])
+        self.assertEqual(run_tests.batches(seconds, [False] * 200)[0], [150], "the longest begins first")
+        self.assertLessEqual(max(map(len, run_tests.batches(seconds, [False] * 200))), run_tests.MOST)
+
+    def test_a_test_that_only_waits_takes_no_place_from_the_others_and_counts_all_the_same(self):
+        names, passing = ["Waits", "Works"], self.passing(["Waits", "Works"])
+        through = threading.Event()
+
+        def answer(command):
+            if command[1:] == [f"{FILE}:1:1 "]:
+                return passing(command) if through.wait(20) else (1, "", "nobody worked beside it")
+            through.set()
+            return passing(command)
+
+        with patch.object(os, "cpu_count", return_value=1):
+            self.assertEqual(self.run_plan(names, answer, seconds=[9.0, 1.0], waits=["Waits"])[0], 0)
+            self.assertEqual(self.run_plan(names, lambda command: (1, "", "") if f"{FILE}:1:1 " in command else passing(command), waits=["Waits"])[0], 1)
 
     def test_a_process_that_passes_other_tests_than_its_own_fails(self):
         def answer(command):

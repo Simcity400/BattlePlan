@@ -1,13 +1,13 @@
-5.3 5.3 pkg/agent/channel/host_tests.blood the second cancellation check survives a CLI taking over five seconds to start
-2.0 2.0 pkg/agent/channel/stopper_tests.blood a CLI whose progress output stalls past PROGRESS_WAIT still receives its reply
-1.5 1.5 pkg/agent/channel/stopper_tests.blood a slow reader on a finished reply after stop hits one single deadline
-2.0 2.0 pkg/app/agent/instance/instance_tests.blood a folder that a script holds is in use
+5.3w 5.3w pkg/agent/channel/host_tests.blood the second cancellation check survives a CLI taking over five seconds to start
+2.0w 2.0w pkg/agent/channel/stopper_tests.blood a CLI whose progress output stalls past PROGRESS_WAIT still receives its reply
+1.5w 1.5w pkg/agent/channel/stopper_tests.blood a slow reader on a finished reply after stop hits one single deadline
+2.0w 2.0w pkg/app/agent/instance/instance_tests.blood a folder that a script holds is in use
 1.0 1.6 pkg/app/agent/reading_tests.blood ten reads of an MCP client are answered while a long export of the same recording still runs
 4.5 0.0 pkg/app/film/encoder/encoder_tests.blood an encoder that is slow to take a picture and slow to end is waited for as long as it is at work
-1.3 1.3 pkg/app/film/film_tests.blood a film refuses a picture whose battle history the drive never answered
+1.3w 1.3w pkg/app/film/film_tests.blood a film refuses a picture whose battle history the drive never answered
 1.8 4.0 pkg/app/film/job_of_tests.blood the first preview after either pop-out switch draws with the graphics of the film
-9.1 10.5 pkg/app/turn/keeper_tests.blood live recording: a keeper that meets the recorder waits for the next state without a word, and what he had to refuse for longer he takes back
-1.0 1.3 pkg/app/turn/keeping_tests.blood n140: a missing layer watch comes back and wakes the keeper on a nested write
+9.1w 10.5w pkg/app/turn/keeper_tests.blood live recording: a keeper that meets the recorder waits for the next state without a word, and what he had to refuse for longer he takes back
+1.0w 1.3w pkg/app/turn/keeping_tests.blood n140: a missing layer watch comes back and wakes the keeper on a nested write
 2.1 11.8 pkg/app/turn/turn_tests.blood whoever brings something, alone or with another, and at whatever moment of a turn, is heard before the task sleeps
 2.6 5.7 pkg/campaign/open/load_counts_tests.blood each of the ten other counts goes on over a load without a break, and stops at every rule of its own and of no other
 1.6 2.4 pkg/campaign/open/parts_tests.blood the same for a dataset that rests on findings of everybody beside its part
@@ -104,9 +104,9 @@
 1.4 1.6 pkg/map/view/held_tests.blood a first click takes nothing off the map and holds no hour up: its columns come beside the pictures
 1.7 2.5 pkg/map/world/defines_tests.blood each omitted define leaves the camera and page rules readable and names its default
 1.3 1.5 pkg/media/sound/play_tests.blood a device is tried again after a refusal, and only one is opened at a time
-4.7 4.7 pkg/media/sound/play_tests.blood a driver that hangs at any step costs the sound and nothing else, and the app closes within two seconds
-1.5 1.5 pkg/media/sound/play_tests.blood a held write loses the device with status, recovers on the next device, and shuts down cleanly
-2.9 3.0 pkg/media/sound/play_tests.blood what passed before a very late device came is not heard later, and the device is used from then on
+4.7w 4.7w pkg/media/sound/play_tests.blood a driver that hangs at any step costs the sound and nothing else, and the app closes within two seconds
+1.5w 1.5w pkg/media/sound/play_tests.blood a held write loses the device with status, recovers on the next device, and shuts down cleanly
+2.9w 3.0w pkg/media/sound/play_tests.blood what passed before a very late device came is not heard later, and the device is used from then on
 0.0 1.6 pkg/naval/setup/share_tests.blood more than four megabytes are refused, exactly so many are not
 1.4 2.1 pkg/publish/inspect/inspect_tests.blood coverage says when a table was read last, by the recorder's notes
 4.7 6.3 pkg/publish/live/live_tests.blood a cut while moving a live recording keeps the save and every waiting hour through another stop
@@ -191,28 +191,28 @@
 1.3 1.1 pkg/recorder/session/helper_tests.blood a helper that can't gather the installation saves every hour and leaves only map engagement to the pass
 4.9 0.0 pkg/recorder/session/helper_tests.blood a helper that is still at work is waited for
 6.6 0.0 pkg/recorder/session/helper_tests.blood a helper that stands still is given up with a reason, and one that is still at work is waited for
-2.1 0.0 pkg/recorder/session/helper_tests.blood a helper with nothing to do is kept while hours are written, and not while the installation is awaited
+2.1w 0.0w pkg/recorder/session/helper_tests.blood a helper with nothing to do is kept while hours are written, and not while the installation is awaited
 2.6 2.0 pkg/recorder/session/helper_tests.blood a second Stop is over at once while hours of the first still wait, and the helper brings in both, one behind the other
 1.5 2.0 pkg/recorder/session/helper_tests.blood the tray's Stop is over before the hours that wait are taken over too, and only behind it their loads are asked about
 2.8 2.7 pkg/recorder/session/helper_tests.blood while the game takes all that it can get only the first hour is written, and the others when it waits
-2.6 0.0 pkg/recorder/session/helper_tests.blood whoever discards a recording doesn't wait for a helper that stands still
+2.6w 0.0w pkg/recorder/session/helper_tests.blood whoever discards a recording doesn't wait for a helper that stands still
 1.2 0.0 pkg/recorder/session/helper_tests.blood whoever follows the helper behind Stop answers for the loads that it still meets
 1.1 0.0 pkg/recorder/session/helper_tests.blood whoever settles a session doesn't wait for a helper that stands still
-4.4 0.0 pkg/recorder/session/helper_tests.blood whoever stops a recording doesn't wait for a helper that stands still, and keeps the spool
+4.4w 0.0w pkg/recorder/session/helper_tests.blood whoever stops a recording doesn't wait for a helper that stands still, and keeps the spool
 1.2 1.1 pkg/recorder/session/session_tests.blood a load into the past counts journal hours waiting at stop
 2.8 2.1 pkg/recorder/session/session_tests.blood cleanup after an older recorder's cancellation checks what the collector wrote on its way out
 4.0 3.2 pkg/recorder/session/session_tests.blood in a campaign of 2,400 hours, compactions beside the game leave only its last weeks to the end
 6.6 8.8 pkg/recorder/session/session_tests.blood in a campaign of 4,800 hours, compactions beside the game leave only its last weeks to the end
 1.2 0.0 pkg/recorder/session/take_over_tests.blood a first hour in the spool alone is never cleaned up as an empty session, and comes into a recording
-1.3 1.4 pkg/recorder/session/take_over_tests.blood a new recording of the same game doesn't wait for a refused load of another campaign
-1.3 1.3 pkg/recorder/session/take_over_tests.blood a new recording of the same game doesn't wait until all hours of the last one are in, and its collector is told what they were
-1.4 1.4 pkg/recorder/session/take_over_tests.blood a new recording of the same game in another folder waits for nothing
-1.4 1.5 pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when a load of this campaign was refused
-1.4 1.3 pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when the last collector left no word
-1.3 1.4 pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when the last collector told of another campaign alone
+1.3w 1.4w pkg/recorder/session/take_over_tests.blood a new recording of the same game doesn't wait for a refused load of another campaign
+1.3w 1.3w pkg/recorder/session/take_over_tests.blood a new recording of the same game doesn't wait until all hours of the last one are in, and its collector is told what they were
+1.4w 1.4w pkg/recorder/session/take_over_tests.blood a new recording of the same game in another folder waits for nothing
+1.4w 1.5w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when a load of this campaign was refused
+1.4w 1.3w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when the last collector left no word
+1.3w 1.4w pkg/recorder/session/take_over_tests.blood a new recording of the same game waits when the last collector told of another campaign alone
 1.5 1.8 pkg/recorder/session/take_over_tests.blood a session that the power ended says once which hour is missing, and only then can it be saved
 3.7 2.6 pkg/recorder/session/take_over_tests.blood a spool of one campaign that can't be read holds up neither another campaign nor the session's end
-10.1 0.0 pkg/recorder/session/take_over_tests.blood a stopped takeover keeps the first journal that arrives during detach
+10.1w 0.0w pkg/recorder/session/take_over_tests.blood a stopped takeover keeps the first journal that arrives during detach
 5.1 3.3 pkg/recorder/session/take_over_tests.blood hours that only the spool has come in at Stop and at the next start, also behind a load that nobody has heard of
 1.6 1.6 pkg/recorder/session/take_over_tests.blood hours that only the spool has come in at a later start when they couldn't at the first
 1.1 1.3 pkg/recorder/session/take_over_tests.blood hours that waited when their recording was saved are nobody else's while a helper adds them, and saved when the next start has to
@@ -221,10 +221,11 @@
 4.0 3.1 pkg/script/effects/effects_tests.blood scripted effects that open twice as many each time end when their work is too much
 2.3 2.6 pkg/sys/heap/heap_tests.blood large blocks keep what is in them, whichever thread had them before
 3.2 3.2 pkg/sys/process/process_tests.blood fine processor time never falls and never jumps on a thread that has worked for long
-1.0 1.1 pkg/tray/answers/answers_tests.blood a stop that times out during takeover says that the recorder is still connecting
-1.8 1.8 pkg/tray/answers/answers_tests.blood shutdown lets a reply that fills the pipe finish before stopping its listener
-1.0 1.0 pkg/tray/answers/native_tests.blood a start is done with the first hour, and says why it failed
-3.2 3.0 pkg/window/changes/changes_tests.blood a folder watched alone tells nothing of what happens inside its folders
+1.0w 1.1w pkg/tray/answers/answers_tests.blood a stop that times out during takeover says that the recorder is still connecting
+1.8w 1.8w pkg/tray/answers/answers_tests.blood shutdown lets a reply that fills the pipe finish before stopping its listener
+1.0w 1.0w pkg/tray/answers/native_tests.blood a start is done with the first hour, and says why it failed
+3.2w 3.0w pkg/window/changes/changes_tests.blood a folder watched alone tells nothing of what happens inside its folders
 9.0 17.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 0, 30, 60 and 90% of the pass
 7.0 13.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 10, 40 and 70% of the pass
 7.0 13.0 pkg/recorder/after/after_tests.blood a game can resume immediately after a stop at 20, 50 and 80% of the pass
+5.3w 5.3w pkg/publish/live/revision_tests.blood a new file that can't get its name goes, as long as the recording is as it was

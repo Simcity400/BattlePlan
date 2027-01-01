@@ -82,7 +82,7 @@ def cases(root, files, paths, target):
             continue
         text = (root / file.removeprefix("blood/")).read_text(encoding="utf-8")
         lines, counted = 1, 0
-        for found in TEST.finditer(text) if 'test "' in text else ():
+        for found in TEST.finditer(text) if "test" in text else ():
             system, name = found.groups()
             if system and system != target:
                 continue
@@ -133,8 +133,8 @@ def compile_tests(root, kit, target, files, found, dest, key=None):
                     print((work / file).read_text(errors="replace"), file=sys.stderr)
             raise SystemExit(why or f"{took['left']} functions were left out")
     libraries.stage(root, target, dest)
-    seconds = shares.seconds([(file.removeprefix("blood/"), name) for file, name in expected], target)
-    manifest.write_text(json.dumps(dict(target=target, tests=expected, key=key, places=[f"{file}:{place}" for file, _, place in found], seconds=seconds)), encoding="utf-8")
+    known = shares.seconds([(file.removeprefix("blood/"), name) for file, name in expected], target)
+    manifest.write_text(json.dumps(dict(target=target, tests=expected, key=key, places=[f"{file}:{place}" for file, _, place in found], seconds=[one for one, _ in known], waits=[waits for _, waits in known])), encoding="utf-8")
 
 
 def build_program(command, output, *, env=None):
