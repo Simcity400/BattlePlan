@@ -40,8 +40,8 @@ pub fn PlayEnds.follow(mut ends: PlayEnds, reached: [OpenedAhead]) {
     }
     ends.ends.sort_by { a, b => a.until.cmp(b.until) }
 }
-/// Only those of these columns. Of all others the hours come from elsewhere by now.
-pub fn PlayEnds.keep(mut ends: PlayEnds, columns: Vec<record.file.Column>) { ends.ends.retain { end => columns.any({ own => own == end.column }) } }
+/// Only those of these columns that run out behind this hour. Of all others the hours come from elsewhere by now.
+pub fn PlayEnds.keep(mut ends: PlayEnds, columns: Vec<record.file.Column>, hour: i32) { ends.ends.retain { end => end.until > hour && columns.any({ own => own == end.column }) } }
 pub fn OpenedAhead.nothing() -> OpenedAhead { OpenedAhead { run: 0, revision: .None, epochs: [] } }
 pub fn OpenedAhead.reached(opened: OpenedAhead) -> OpenedAhead { OpenedAhead { run: opened.run, revision: opened.revision, epochs: [ReadOn { column: own.column, kind: own.kind, place: own.place.clone(), eras: [] } for own in opened.epochs] } }
 /// Whether the hour lies in front of the end of any of them.

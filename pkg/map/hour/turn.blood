@@ -84,7 +84,8 @@ pub fn Pair.take_on(mut pair: Pair, move opened: record.hour.OpenedAhead) {
 pub fn Pair.runs_out(pair: Pair) -> record.hour.PlayEnds {
     let out = if pair.shown.lately is .Some(own) { own.runs_out() } else if pair.spare.lately is .Some(own) { own.runs_out() } else { record.hour.PlayEnds.nothing() }
     let from_file: Vec<record.file.Column> = [own.column for own in pair.shown.columns if own.is_read && own.form == .Plane]
-    out.keep(from_file)
+    // A column that nobody asked for at this hour, or that can't be told from an open epoch, says nothing of the next ones.
+    if pair.shown.moment() is .Some(moment) { out.keep(from_file, moment.at.hour) }
     out
 }
 pub fn Pair.hand_on(mut pair: Pair) -> Option<record.hour.Lately> { if pair.spare.lately is .Some(_) { std.mem.replace(mut pair.spare.lately, .None) } else { std.mem.replace(mut pair.shown.lately, .None) } }
