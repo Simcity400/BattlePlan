@@ -19,7 +19,7 @@ pub struct HourColumns {
     lanes: u64
     /// `History.recording` of that one: what the file told of an hour is right for every history of the same file.
     recording: u64 = 0
-    /// Whether a table has its rows as the view counted them, though the history knows them by now (`follow`).
+    /// Whether a table has its rows as the view counted them, though the history knows them by now (`come_over`).
     keeps_rows: bool = false
     shown: Shown
     /// The unpacked sections of the hour that was read from the file last, for whoever follows a hand from hour to hour (`Pair.keep_sections`).
@@ -163,7 +163,7 @@ fn HourColumns.nothing() -> HourColumns { HourColumns { made_for: 0, lanes: 0, s
 /// Room for all columns of `wanted`. The room of the held ones is there from the start, so that no hour has to make any.
 pub fn HourColumns.of(history: History, wanted: Wanted) -> HourColumns {
     let made = HourColumns.laid(wanted)
-    let _ = made.settle(history)
+    made.settle(history, false)
     made
 }
 
@@ -237,20 +237,18 @@ pub fn HourColumns.grow(mut columns: HourColumns, history: History, wanted: Want
     columns = made
 }
 
-/// Looks up where the history has the columns, and what it knows by now the view need not know for itself. Of what was read for the shown hour counts on what is no other in this history: everything where it has only got more columns, and a table
-/// that the file told from end to end, with rows that the view has counted for itself. Answers whether anything does not.
-priv fn HourColumns.settle(mut columns: HourColumns, history: History) -> bool {
-    let (has_grown, is_same_file) = (columns.is_of(history), columns.recording == history.recording)
+/// Looks up where the history has the columns, and what it knows by now the view need not know for itself. `keeps`: of what was read for the shown hour counts on what is no other in this history. That is everything where it has only got more columns,
+/// and a table that the file told from end to end, with rows that the view has counted for itself. Else nothing does.
+priv fn HourColumns.settle(mut columns: HourColumns, history: History, keeps: bool) {
+    let (has_grown, is_same_file) = (keeps && columns.is_of(history), keeps && columns.recording == history.recording)
     columns.made_for = history.stamp
     columns.lanes = history.lanes.len()
     columns.recording = history.recording
     columns.keeps_rows = false
-    let lost = false
     if history.run_reaching(record.file.RunHour { run: columns.own.run, hour: columns.own.through }) is .Some(_) { columns.own = RunHistory.nothing() }
     let most = MostRows {}
     for at in 0..columns.tables.len() {
         let stays = columns.tables[at].is_read && !columns.is_told_in_haste(at) && (has_grown || is_same_file && columns.is_apart(at))
-        lost = lost || columns.tables[at].is_read && !stays
         let knows = history.rows.has(columns.tables[at].table)
         if stays && knows && columns.tables[at].is_own { columns.keeps_rows = true }
         if !stays { columns.forget_table(at) }
@@ -265,7 +263,6 @@ priv fn HourColumns.settle(mut columns: HourColumns, history: History) -> bool {
             if has_grown && columns.columns[place].is_read { columns.columns[place].lane = history.lane_again(columns.columns[place].column, columns.columns[place].lane) } else { columns.columns[place].settle(history, mut most) }
         }
     }
-    lost
 }
 /// Whether the state told something of it, for which whoever asked still waits to have it from the memory.
 priv fn HourColumns.is_told_in_haste(columns: HourColumns, at: u64) -> bool {
@@ -323,10 +320,14 @@ priv fn ColumnHour.settle(mut column: ColumnHour, history: History, mut most: Mo
     if column.codes.len() != rows { column.codes = Vec.filled(rows, 0u16) }
 }
 
-/// Looks the columns up again when the history has got others since, or has put them into another order. Answers whether something of the shown hour has to be read once more for that (`settle`).
+/// The same for an hour that somebody has made and nobody has shown yet: it keeps what is right in this history too (`settle`), or a finished hour would be made twice because a step came in between.
+pub fn HourColumns.come_over(mut columns: HourColumns, history: History) { if !columns.is_of(history) || columns.lanes != history.lanes.len() { columns.settle(history, true) } }
+/// Looks the columns up again when the history has got others since, or has put them into another order. Then nothing counts as read, and the same hour has to be read once more.
+/// Answers whether that is so.
 pub fn HourColumns.follow(mut columns: HourColumns, history: History) -> bool {
     if columns.is_of(history) && columns.lanes == history.lanes.len() { return false }
-    columns.settle(history)
+    columns.settle(history, false)
+    true
 }
 
 /// Whether a lane holds codes by hour in any chapter.

@@ -2589,7 +2589,7 @@ test "an hour that the file told stays whole while the memory fills, and has the
                 steps += 1
                 let before = kept[kept.len() - 1].shown.has(some)
                 for pair in mut kept {
-                    let _ = pair.shown.follow(held.history)
+                    pair.shown.come_over(held.history)
                     let (told, _) = pair.shown.part(some)
                     let cells: u64 = 0
                     assert pair.shown.differences(held.history, on, told, mut cells).all({ one => one.contains("stands differently") })
