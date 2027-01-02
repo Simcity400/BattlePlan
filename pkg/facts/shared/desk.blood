@@ -89,7 +89,7 @@ pub fn Desk.lay(mut desk: Desk, tables: facts.kit.Tables, parts: [DeskPart], at:
 /// For a page that plays, before `lay`: the words go on from the hour that they are of by the rows that are others since, where the table can say which. Charts never ask for words.
 pub fn Desk.go_on_by_words(mut desk: Desk, tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) {
     let place = std.arena.Ordinal.index(DeskPart.Words)
-    if !parts.contains(.Words) || desk.at.run != at.run || desk.held[place] == NOT_LAID || desk.held[place].holds(at.hour) || desk.words.refused is .Some(_) { return }
+    if !parts.any({ part => part == .Words }) || desk.at.run != at.run || desk.held[place] == NOT_LAID || desk.held[place].holds(at.hour) || desk.words.refused is .Some(_) { return }
     let table: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
     if !table.complete() { return }
     let (.Some(spelled), .Some(moved)) = (table.rows_since(LITERAL.column, desk.held[place].from), table.rows_since(facts.kit.LEXICAL_TOKENS.rows().column, desk.held[place].from)) else { return }

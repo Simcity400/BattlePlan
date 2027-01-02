@@ -13,7 +13,9 @@ test "a kept row is made anew when its reason is only worded otherwise" {
         answer.figures[0].units.push(0)
         answer.figures[0].said.push(said)
         let own = draw.marks.Digest.new()
-        RowStamps.of(answer).feed(answer, 0, mut own)
+        // What the row is called is the same in all three.
+        let own_row = RowStamps { told: [1], ..RowStamps.of(answer) }
+        own_row.feed(answer, 0, mut own)
         stamps.push(own.finish())
     }
     assert stamps[0] == stamps[2] && stamps[0] != stamps[1]
