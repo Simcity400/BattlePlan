@@ -100,14 +100,14 @@ pub fn Answers.tables_held(answers: Answers) -> u64 {
 pub enum Stays { Nothing, Steps, Lines, All }
 /// The same where names are others as well. Figures are what they were, so the whole steps of charts stay, and all of those that never go by the game's files.
 pub fn Stays.without_names(own: Stays, dataset: Dataset) -> Stays { if own != .All { own } else if dataset.descriptor().needs_content { .Steps } else { .Lines } }
-/// The recording was opened anew: everything is read and worked out again by the next question. What was given stays until then, and an
+/// The recording was opened anew, or what the answers say besides it: everything is worked out again by the next question. What was given stays until then, and an
 /// answer that shows the same as before keeps its version. `from`: the first hour that may be told otherwise now, or the lowest number there
 /// is; whole steps of charts before it stay. `stays`: what of a dataset says the same all the same: nobody works that out, names it or draws it again.
 /// `has_more`: whether nothing has come for a dataset but more of the same files of the game, and its finding is the one that it was: then a page of a log that was made with nothing lacking stays, and so do the
 /// names of its rows that were given so. With 22 years they are thousands of texts, each of the world of its own hour.
-pub fn Answers.start_anew(mut answers: Answers, from: i32, stays: (Dataset) -> Stays, has_more: (Dataset) -> bool) {
-    answers.hours.clear()
-    answers.desks.clear()
+/// `is_same`: the recording is the one that it was, and only something of the game's files has come: the tables, and the desk that is made of them alone, stay as they are.
+pub fn Answers.start_anew(mut answers: Answers, from: i32, is_same: bool, stays: (Dataset) -> Stays, has_more: (Dataset) -> bool) {
+    if !is_same { answers.hours.clear(); answers.desks.clear() }
     answers.index.clear()
     answers.searches.due.clear()
     answers.searches.found.clear()

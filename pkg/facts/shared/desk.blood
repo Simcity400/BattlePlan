@@ -246,13 +246,15 @@ pub fn SlotCountries.of(countries: SlotCountries, slot: u32) -> Vec<u32> {
     ids
 }
 
-/// The words of the game by their spelling, small and large letters alike: Rust's `Lexicon`. Words are only ever added, so an hour in which
-/// some came costs a look at the table and those that are new; only when one is gone or spelled anew all are taken in again.
+/// The words of the game by their spelling, small and large letters alike: Rust's `Lexicon`. There are some 100,000, and while time plays a few come or go in nearly every hour that is shown: those alone are looked at, where the
+/// table can say which they are.
 pub struct Words {
     spellings: game.values.lexicon.Spellings
     refused: Option<str>
     /// By row: the place in `spellings` of the word that was taken in, or `NO_WORD`.
     places: Vec<u32>
+    /// The hour whose words they are.
+    hour: i32 = 0
 }
 priv const NO_WORD: u32 = 4_294_967_295
 pub fn Words.nothing() -> Words { Words { spellings: game.values.lexicon.Spellings.new(), refused: .None, places: [] } }
@@ -263,6 +265,15 @@ fn Words.follow(mut words: Words, tables: facts.kit.Tables) {
         words.refused = .Some(table.stand.refused("Names are").why)
         return
     }
+    if words.refused is .None && !words.places.is_empty() {
+        let moved = table.rows_since(LITERAL.column, words.hour)
+        if table.rows_since(facts.kit.LEXICAL_TOKENS.rows().column, words.hour) is .Some(others) && moved is .Some(mine) {
+            let own = mine
+            own.append_copy(others)
+            if words.take(table, own) { words.hour = tables.hour; return }
+        }
+    }
+    words.hour = tables.hour
     let rows = table.rows()
     if words.refused is .Some(_) || !words.stand_in(table, rows) {
         words.refused = .None
@@ -283,6 +294,26 @@ fn Words.follow(mut words: Words, tables: facts.kit.Tables) {
         words.places[at] = words.spellings.add(table.key(row).low.to_u32(), literal)
     }
 }
+/// Takes in what stands now in these rows, in which alone something may be another one than before. Answers whether it could; if not, all have to be taken in again.
+fn Words.take(mut words: Words, table: facts.kit.TableAt, move rows: Vec<u32>) -> bool {
+    let moved = rows
+    moved.sort()
+    moved.dedup()
+    // First those that go: a word often goes under one number and comes under another in the same hour, and never has both.
+    for row in moved {
+        let at = row.to_u64()
+        while words.places.len() <= at { words.places.push(NO_WORD) }
+        if words.places[at] == NO_WORD || words_literal(table, row) is .Some(literal) && literal == words.spellings.word(words.places[at]) { continue }
+        if !words.spellings.remove(words.places[at]) { words.places.clear(); words.spellings.clear(); return false }
+        words.places[at] = NO_WORD
+    }
+    for row in moved {
+        let at = row.to_u64()
+        if words.places[at] == NO_WORD && words_literal(table, row) is .Some(literal) { words.places[at] = words.spellings.add(table.key(row).low.to_u32(), literal) }
+    }
+    true
+}
+priv fn words_literal(table: facts.kit.TableAt, row: u32) -> Option<[u8]> from { table } { if table.holds(row) { table.bytes(LITERAL, row) } else { .None } }
 /// Whether every word that was taken in still stands in the table as it did.
 priv fn Words.stand_in(words: Words, table: facts.kit.TableAt, rows: [u32]) -> bool {
     let (taken, same) = (0u64, 0u64)
