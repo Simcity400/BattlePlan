@@ -1320,10 +1320,12 @@ priv fn App.settle_still(mut a: App, with_: RoundGiven, mut parts: map.world.Par
     if a.own.maps.live.is_empty() { return }
     ask_hours(a.own.maps, with_, mut hours, mut asked)
 }
+/// So many seconds of play before a border the memory of the next session is begun.
+priv const BORDER_AHEAD: f64 = 8.0
 /// The first hour of the session that the play is about to enter.
 priv fn App.border_ahead(a: App, line: record.hour.Line, hand: record.file.RunHour) -> Option<record.file.RunHour> {
     let at = line.stretches.find_index({ own => own.run == hand.run && own.first <= hand.hour && hand.hour <= own.last })?
-    let reaches = hand.hour.to_f64() + a.state.playback().speed().hours_per_second() * map.view.PLAYED_FROM_REST
+    let reaches = hand.hour.to_f64() + a.state.playback().speed().hours_per_second() * BORDER_AHEAD
     if at + 1 == line.stretches.len() || line.stretches[at].last.to_f64() >= reaches { return .None }
     .Some(record.file.RunHour { run: line.stretches[at + 1].run, hour: line.stretches[at + 1].first })
 }

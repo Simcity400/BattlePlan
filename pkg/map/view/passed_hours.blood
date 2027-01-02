@@ -177,7 +177,7 @@ fn PassedHours.work(mut own: PassedHours, source: Source, ask: HourAsk, of: Stre
     own.choose(held.history, ask)
     let awaits = held.awaits_columns()
     // Out of the file each hour finds open what the one before it has opened.
-    if !awaits { own.columns[0].goes_on() }
+    own.columns[0].goes_on()
     let hour = of.from_.saturating_add(1)
     while hour <= of.until {
         let now = hour
@@ -267,7 +267,7 @@ fn sees(eye: Option<map.base.Admission>, here: map.base.Admission, basis: map.wo
     if eye is .Some(own) { own.admits(bounds) } else { here.admits(bounds) }
 }
 
-/// Reads the columns of a passed hour. While the recording is still being read only the memory is asked: no picture waits for the file.
+/// Reads the columns of a passed hour. While the recording is still being read the file is asked only for what the memory leaves to it: that never comes.
 priv fn show(source: Source, awaits: bool, at: map.hour.Moment, chosen: map.hour.Chosen, mut out: map.hour.HourColumns) -> bool needs { SlotWork } {
     if !awaits {
         map.hour.show(source.on, source.held.history, source.held.near, at, chosen, mut out)
@@ -275,7 +275,9 @@ priv fn show(source: Source, awaits: bool, at: map.hour.Moment, chosen: map.hour
     }
     out.begin(at)
     source.held.history.at(chosen, mut out)
-    out.has(chosen)
+    if !out.has_what_comes(source.on, source.held.history, chosen) { return false }
+    out.finish(source.on, source.held.history, source.held.near, chosen)
+    true
 }
 
 priv fn PassedHours.choose(mut own: PassedHours, history: map.hour.History, ask: HourAsk) {

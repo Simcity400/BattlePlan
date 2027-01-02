@@ -1059,6 +1059,18 @@ test "the stride of a drag is what lies between its hours, and a jump has none" 
 
 priv fn moment_in(run: record.file.RunDirectory, hour: i32) -> map.hour.Moment { map.hour.Moment { at: record.file.RunHour { run: run.run, hour }, read_from: run.first } }
 
+/// What a play at this speed has read while its hand is at the hour.
+priv fn fill_for_play(mut held: Held, on: record.file.Recording, at: record.file.RunHour, speed: f64) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } {
+    held.tell(at, at, held.heights_now(), false, false)
+    let (none, steps): (Vec<u32>, u64) = ([], 0)
+    let ask = PastAsk { countries: none, at: .Some(at), moves: .Plays, speed }
+    while held.due(on, [ask], true) is .Some(.Step(step)) {
+        let _ = held.take(held.read_if(on, step) { _ => true })
+        steps += 1
+        assert steps < 5_000
+    }
+}
+
 priv fn event_columns(history: map.hour.History) -> map.hour.HourColumns {
     let events = map.hour.Wanted.nothing()
     map.names.quiet_wanted(mut events)
@@ -1096,6 +1108,56 @@ test "of two hours passed over, only the one whose map events were withheld repo
         assert result.told.len() == 1
         assert result.told[0].at == record.file.RunHour { run: 3, hour: 1_002 }
         assert result.told[0].text is .Err(why) && why.contains("events refused")
+    }
+}
+
+/// A session from hour 1,000 on in which nothing happens, in epochs of sixty hours.
+priv fn write_quiet_events(path: str, until: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let short = record.write.CloseRule { times: 1, least_hours: 60, most_hours: 60 }
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.CloseRules { hourly: short, daily: short, rare: short })?
+    defer writer.close()
+    let run = writer.begin_run(3, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(run, record.write.hours.recorded_tables(.Full)[record.tables.Table.MapEvents.id().to_u64()].declared.clone())?
+    let row = writer.runs[run].states[0].born(record.file.Key { high: 0, low: 1 })?
+    for hour in 1_000i32..until {
+        write_quiet_hour(mut writer, run, row, hour, (1, hour - 1, hour.to_i64(), hour.to_i64()))?
+        writer.end_hour(run, hour)?
+    }
+    writer.commit()?
+}
+
+test "behind damaged map events a play passes on the texts of sound hours while most of the campaign is still to be read" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64 } {
+        write_quiet_events("whole", 3_000)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let file = std.sys.Fs.read("whole")?
+        let whole = record.file.Recording.open_runs("whole", .Today, mut unpacker)?
+        defer whole.close()
+        let directory: view record.file.RunDirectory = whole.runs[0].directory
+        let .Some(table) = directory.table(.Recorded(record.tables.Table.MapEvents.id())) else { assert false; return }
+        let .Some(place) = record.tables.Table.MapEvents.columns().find_index({ c => c.name == "first_sequence" }) else { assert false; return }
+        let .Some(column) = table.column(.Value(place.to_u16())) else { assert false; return }
+        let .Some(epoch) = whole.container.epoch_at(column, directory.first, 1_100, mut unpacker)? else { assert false; return }
+        let extent = epoch.parts[0].section.extent
+        let byte = extent.offset + extent.stored.to_u64() / 2
+        file[byte] = file[byte] ^ 0x55
+        let behind = epoch.entry.last + 1
+        std.sys.Fs.write("r", file)?
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 3 }, stretches: [record.hour.Stretch { run: 3, first: 1_000, last: 2_999, read_from: 1_000, began: 1_000 }], joins: [], gaps: [], live: false }
+        let (options, camera, parts) = (shown_options("default"), at_height(100.0f32), map.world.Parts.nothing())
+        let (held, _) = Held.at_first(on, options, camera, CUTOFFS, moment_in(on.runs[0].directory, 1_000))
+        fill_for_play(mut held, on, record.file.RunHour { run: 3, hour: 1_100 }, 24.0)
+        assert !held.has_campaign() && behind + 20 < 1_268
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let passed = PassedHours.new()
+        passed.asked = [options.clone()]
+        passed.lay(event_columns(held.history))
+        let result = passed.work(Source { on, held, line }, HourAsk { options, camera, ground, world: parts.bare() }, Stretch { from_: behind, until: behind + 20 })
+        assert !result.told.is_empty() && result.told.all({ one => one.text is .Ok(_) })
     }
 }
 
@@ -2328,7 +2390,7 @@ test "a jump through NextHour reads unpacked far near-only columns straight from
     }
 }
 
-test "play crosses a damaged table and shows it again behind its broken epoch" {
+test "play crosses a damaged table and shows it again behind its broken epoch, also while most of the campaign is still to be read" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64 } {
         let harmed = record.file.Column { table: .Recorded(200), field: .Value(0) }
@@ -2353,31 +2415,37 @@ test "play crosses a damaged table and shows it again behind its broken epoch" {
         let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
         let own = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
         own.front.add(harmed)
-        let (held, first) = Held.at_first_with(on, options, camera, CUTOFFS, own, moment_in(run, run.first))
-        let slot = HourSlot.new(held.history)
-        slot.begin_with(first, held.history)
-        let _ = held_whole(mut held, on)
-        let source = Source { on, held, line }
-        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
-        let lane = NextLane.new()
-        slot.shown = .Some(ShownHour { line: line.id, hour: run.first, viewer: .None })
-        for hour in [1_500i32, 1_501, epoch.entry.last + 1] {
-            let hand = moment_in(run, hour)
-            let plays = Plays { speed: 10.0, position: hour.to_f64() }
-            let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(own), later: true, is_served: true, fills: true, plays: .Some(plays) }
-            lane.follow(plays)
-            slot.choose_under(held, ask, CUTOFFS, false)
-            let next = NextHour.new(slot, source, hand, ask)
-            next.make_room(source)
-            next.is_made = next.slot.go_ahead(source, hand, ask, CUTOFFS, [], false)
-            assert next.is_made
-            next.slot.layers.recording = held.history.recording
-            next.slot.layers.parts = map.layers.run.PartsSeen.of(ask.world)
-            lane.receive(move next)
-            assert slot.goal_for(mut lane, source, hand, ask, CUTOFFS) == hand
-            assert slot.pair.shown.moment() == .Some(hand)
-            let seen = try slot.pair.shown.look(held.history).table_of(harmed.table)
-            if hour <= epoch.entry.last { assert seen is .Err(why) && why.why.contains(" cannot be read: ") } else { assert seen is .Ok(_) }
+        for is_whole in [true, false] {
+            let (held, first) = Held.at_first_with(on, options, camera, CUTOFFS, own, moment_in(run, run.first))
+            let slot = HourSlot.new(held.history)
+            slot.begin_with(first, held.history)
+            if is_whole { let _ = held_whole(mut held, on) }
+            let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+            let lane = NextLane.new()
+            slot.shown = .Some(ShownHour { line: line.id, hour: run.first, viewer: .None })
+            for hour in [1_500i32, 1_501, epoch.entry.last + 1] {
+                let hand = moment_in(run, hour)
+                let plays = Plays { speed: 10.0, position: hour.to_f64() }
+                if !is_whole {
+                    fill_for_play(mut held, on, hand.at, plays.speed)
+                    assert !held.has_campaign()
+                }
+                let source = Source { on, held, line }
+                let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(own), later: true, is_served: true, fills: true, plays: .Some(plays) }
+                lane.follow(plays)
+                slot.choose_under(held, ask, CUTOFFS, false)
+                let next = NextHour.new(slot, source, hand, ask)
+                next.make_room(source)
+                next.is_made = next.slot.go_ahead(source, hand, ask, CUTOFFS, [], false)
+                assert next.is_made
+                next.slot.layers.recording = held.history.recording
+                next.slot.layers.parts = map.layers.run.PartsSeen.of(ask.world)
+                lane.receive(move next)
+                assert slot.goal_for(mut lane, source, hand, ask, CUTOFFS) == hand
+                assert slot.pair.shown.moment() == .Some(hand)
+                let seen = try slot.pair.shown.look(held.history).table_of(harmed.table)
+                if hour <= epoch.entry.last { assert seen is .Err(why) && why.why.contains(" cannot be read: ") } else { assert seen is .Ok(_) }
+            }
         }
     }
 }

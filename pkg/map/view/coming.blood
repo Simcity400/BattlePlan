@@ -91,7 +91,7 @@ priv fn Coming.ready(mut coming: Coming, given: MapGiven, source: Source, at: ma
         history.at(chosen, mut coming.columns)
         coming.columns.take_held_logs(source.on, history, chosen)
     }
-    if !coming.columns.has(chosen) && (source.held.awaits_columns() || !coming.columns.is_filled_at(history, chosen, at.at.hour)) { return false }
+    if !coming.columns.has(chosen) && !coming.columns.has_what_comes(source.on, history, chosen) && (source.held.awaits_columns() || !coming.columns.is_filled_at(history, chosen, at.at.hour)) { return false }
     let scene = map.layers.run.Scene {
         hour: coming.columns.look(history), world: given.world, options: coming.options
         camera: map.layers.run.Heights { height: camera.height, target: .None }, ground: sight.ground, later: true
