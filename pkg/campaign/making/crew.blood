@@ -135,8 +135,10 @@ priv fn discard_job(move given: (campaign.open.Job, Vec<Named>)) {
 priv fn give(to: sys.called.Called<(campaign.open.Job, Vec<Named>)>, move given: (campaign.open.Job, Vec<Named>)) { if move to.send(move given) is .Some(left) { discard_job(move left) } }
 priv fn Named.share(named: Named) -> Named { Named.of(named.own, named.countries, named.line) }
 /// The next thing that was asked. `waits`: sleeps until there is one, and says `.Stop` when there will be none any more.
-priv fn next_work(work: std.sync.Channel<Work>, waits: bool) -> Option<Work> {
+priv fn next_work(work: std.sync.Channel<Work>, waits: bool) -> Option<Work> needs { sys.heap.Native } {
     if !waits { if move work.try_recv() is .Ok(own) { return .Some(move own) }; return .None }
+    if move work.recv_timeout(sys.heap.RESTS) is .Ok(own) { return .Some(move own) }
+    sys.heap.return_freed()
     if move (try work.recv()) is .Ok(own) { return .Some(move own) }
     .Some(.Stop)
 }
@@ -247,7 +249,6 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
                     missing.rest()
                     say(out, .Settled { asked })
                     on.container.hold_keys(false)
-                    sys.heap.return_freed()
                 }
             }
             .Err(why) => {
@@ -258,7 +259,7 @@ fn lead(on: record.file.Recording, mut missing: campaign.open.Missing, mut names
     }
 }
 /// For whoever has no hand on the file: everybody who asks for charts is told `why`, and the first who asks what is missing ends it, for then the file is tried again. As `make_all` otherwise.
-pub fn refuse_all(why: campaign.open.NotMade, mut missing: campaign.open.Missing, mut names: Vec<Named>, work: std.sync.Channel<Work>, out: std.sync.Channel<Told>) -> Option<campaign.open.Known> {
+pub fn refuse_all(why: campaign.open.NotMade, mut missing: campaign.open.Missing, mut names: Vec<Named>, work: std.sync.Channel<Work>, out: std.sync.Channel<Told>) -> Option<campaign.open.Known> needs { sys.heap.Native } {
     loop {
         let .Some(own) = move next_work(work, true) else { continue }
         match move own {

@@ -1165,7 +1165,14 @@ pub fn keep_installed(orders: std.sync.Channel<InstalledWork>, inbox: Inbox, mov
     let live = Vec.new_linear<LiveFolder>()
     let edition = installed.edition()
     loop {
-        let .Ok(work) = try orders.recv() else { break }
+        let asked: Option<InstalledWork> = match move orders.recv_timeout(sys.heap.RESTS) {
+            .Ok(own) => .Some(move own)
+            .Err(_) => {
+                sys.heap.return_freed()
+                (try orders.recv()).ok()
+            }
+        }
+        let .Some(work) = move asked else { break }
         if work is .Stop || stop.requested() { break }
         match work {
             .Showing(folders) => { show_hours(mut live, folders); continue }
@@ -1197,7 +1204,6 @@ pub fn keep_installed(orders: std.sync.Channel<InstalledWork>, inbox: Inbox, mov
             let before = std.mem.replace(mut own, Vec.new_linear())
             for one in move before { one.close() }
         }
-        if orders.len() == 0 { let _ = std.mem.trim_heap() }
     }
     for one in move live { let LiveFolder { shown, .. } = move one; shown.end() }
     pictures.rest(shades.store, shades.artwork)
