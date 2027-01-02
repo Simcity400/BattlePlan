@@ -836,7 +836,7 @@ fn Tile.show_instead(mut tile: Tile, body: value.body.Body) {
     }
     tile.is_make_due = true
 }
-fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, now: campaign.open.PageHour, stayed: Option<view views.shared.Work> = .None) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
     if tile.lone is .Some(_) { return }
     if tile.is_playing != now.is_playing { tile.is_playing = now.is_playing; tile.is_head_due = true }
     if tile.absent is .Some(_) { tile.say_time(.None); return }
@@ -868,20 +868,20 @@ fn Tile.make(mut tile: Tile, board: campaign.open.Board, mut work: views.shared.
     // The options are lent to the view while the widget takes its picture over, so they go out of it for the call.
     let held = std.mem.replace(mut tile.options, .None)
     let .Some(options) = lent(held) else { return }
-    let done = try tile.remake(at, options, shown, board, mut work, mut ahead, mut stands, around, track, campaign)
+    let done = try tile.remake(at, options, shown, board, mut work, mut ahead, mut stands, around, track, campaign, stayed)
     tile.options = held
     if done is .Err(why) { fail why }
     if tile.follow_kept() { tile.is_ask_due = true }
     tile.take_exact(at, board, mut work, mut stands, track, campaign)?
 }
 /// Its picture at the hour that the board has answered, and at the next one if that shows something else.
-priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, shown: campaign.open.Shown, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, shown: campaign.open.Shown, board: campaign.open.Board, mut work: views.shared.Work, mut ahead: views.shared.Work, mut stands: Vec<Stand>, around: widget.family.Around, track: Track, campaign: campaign.open.Campaign, stayed: Option<view views.shared.Work>) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
     let own = own_hour(tile.drawn.time, track.extent)
     let stand = stand_at(mut stands, track, campaign, if own is .Some(hour) { .Own(hour) } else { .Page }, shown.hour)?
     let .Some(there) = stands[stand].at else { return }
     let .Some(places) = board.place(tile.key()) else { return }
     work.answers.look_at(places.pages, tile.named_until, false)
-    let Remade { made, body, stamp } = tile.make_now(at, options, shown, mut work, stands[stand], there, places, track, campaign)?
+    let Remade { made, body, stamp } = tile.make_now(at, options, shown, mut work, stands[stand], there, places, track, campaign, stayed)?
 
     // The hour after it, where that shows something else. What was read for it is there already. A breakdown goes there by itself and takes
     // no picture of it; if one were made, `made` would keep that and give this hour's away.
@@ -918,9 +918,9 @@ priv fn Tile.body_made(tile: Tile) -> value.body.Body {
 }
 /// What `Tile.remake` made of the hour that is shown.
 priv struct Remade { made: views.shared.Made, body: value.body.Body, stamp: draw.marks.Stamp }
-priv fn Tile.make_now(mut tile: Tile, at: u64, options: views.shared.Options, shown: campaign.open.Shown, mut work: views.shared.Work, stand: Stand, there: record.file.RunHour, places: facts.all.Places, track: Track, campaign: campaign.open.Campaign) -> Remade needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
+priv fn Tile.make_now(mut tile: Tile, at: u64, options: views.shared.Options, shown: campaign.open.Shown, mut work: views.shared.Work, stand: Stand, there: record.file.RunHour, places: facts.all.Places, track: Track, campaign: campaign.open.Campaign, stayed: Option<view views.shared.Work>) -> Remade needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met } fails { record.file.Refused } {
     let view = track.kinds.table.view(at)
-    let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), track, campaign.of_line(track.line).tenures, stand, there, campaign.began(track.line))
+    let on = views.shared.Ground { lent: stayed, ..ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), track, campaign.of_line(track.line).tenures, stand, there, campaign.began(track.line)) }
     if move std.mem.replace(mut tile.made, .None) is .Some(own) { tile.made = .Some(own.with_spares(std.mem.replace(mut tile.bodies.spare, []))) }
     let made = views.shared.made(on, mut work, places, options, std.mem.replace(mut tile.made, .None), { mut asked => try view.make(options, on, mut asked) })?
     tile.use_chosen()

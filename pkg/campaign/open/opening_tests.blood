@@ -870,15 +870,15 @@ test "names that hang on the world of one hour are the same for two widgets that
             }
             if is_apart {
                 let parts: Vec<facts.all.Answers> = [board.given.take_apart(facts.all.Places { pages: [place] }) for place in 0..2u64]
-                for part in mut parts { part.borrow_tables(board.given) }
-                for place in 0..2u64 { let _ = opened.page_names(0, mut parts[place], place, rows[place])? }
+                board.given.show_to_all(facts.all.Places { pages: [0, 1] })
+                for place in 0..2u64 { let _ = facts.all.page_names(opened.recording, opened.held_columns(), opened.held_findings(), mut parts[place], place, rows[place], .Some(board.given))? }
                 // Neither has read a world, for the other one may be waiting for the same.
                 assert late.with({ mut own => own.brought }) == if is_ahead { 1 } else { 0 }
                 // What was named before lacks nothing any more, so no picture is made twice.
                 for part in mut parts { assert part.has_lacked_worlds() != is_ahead }
                 while facts.kit.bring_worlds(opened.recording, opened.held_columns()) {}
                 for place in 0..2u64 {
-                    texts.push(opened.page_names(0, mut parts[place], place, rows[place])?.texts.clone())
+                    texts.push(facts.all.page_names(opened.recording, opened.held_columns(), opened.held_findings(), mut parts[place], place, rows[place], .Some(board.given))?.texts.clone())
                     assert !parts[place].has_lacked_worlds()
                 }
             } else { for place in 0..2u64 { texts.push(opened.page_names(0, mut board.given, place, rows[place])?.texts.clone()) } }

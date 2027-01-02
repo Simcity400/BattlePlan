@@ -86,6 +86,8 @@ pub fn Desk.lay(mut desk: Desk, tables: facts.kit.Tables, parts: [DeskPart], at:
         desk.held[place] = tables.held(part.reads())
     }
 }
+/// Whether these parts are right for an hour.
+pub fn Desk.is_ready(desk: Desk, parts: [DeskPart], at: record.file.RunHour) -> bool { desk.at.run == at.run && parts.all({ part => desk.held[std.arena.Ordinal.index(part)].holds(at.hour) }) }
 /// A desk for one question, for whoever has none to keep.
 pub fn Desk.of(tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) -> Desk {
     let desk = Desk.empty()

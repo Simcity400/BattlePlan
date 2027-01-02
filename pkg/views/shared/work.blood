@@ -16,7 +16,10 @@ pub struct Ground {
     pub own_hours: record.hour.Held
     /// Stands for whatever the names come of that no answer says: which campaign it is, and which of the game's files are there.
     pub naming: draw.marks.Stamp
+    /// Where a picture is made in a task of its own: the work that its answers were taken out of (`Work.apart`). Its tables are looked at there.
+    pub lent: Option<view Work> = .None
 }
+priv fn Ground.lent_answers(on: Ground) -> Option<view facts.all.Answers> from { on } { if on.lent is .Some(own) { .Some(own.answers) } else { .None } }
 pub fn Ground.hour(on: Ground) -> i32 { on.at.hour }
 
 /// Why a view has no picture.
@@ -67,7 +70,7 @@ pub struct Work {
 }
 pub fn Work.nothing() -> Work { Work { answers: facts.all.Answers.nothing(), places: facts.all.Places {}, hour: 0, held: record.hour.Held.EVER, memory: Memory {}, tenancy: [], known: [] } }
 /// The answers at these places with what every view asks for beside them, for a task (`facts.all.Answers.take_apart`).
-pub fn Work.apart(mut work: Work, places: facts.all.Places) -> Work { Work { answers: work.answers.take_apart(places), tenancy: work.tenancy.clone(), known: work.known.clone(), ..Work.nothing() } }
+pub fn Work.apart(mut work: Work, places: facts.all.Places) -> Work { Work { answers: work.answers.take_apart(places), known: work.known.clone(), ..Work.nothing() } }
 pub fn Work.take_back(mut work: Work, move own: Work, places: facts.all.Places) {
     let Work { answers, tenancy, .. } = move own
     work.answers.take_back(move answers, places)
@@ -121,35 +124,35 @@ pub fn Work.columns(work: Work, ask: u64) -> Columns {
 /// The names of some rows. Ask for all that the picture shows at once. A row that was named before costs a look in a map.
 pub fn Work.names(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let place = work.places.rows[ask]
-    let names = facts.all.names(on.recording, on.kept, on.found, mut work.answers, place, rows) catch { why => fail Fault.Rewritten(why) }
+    let names = facts.all.names(on.recording, on.kept, on.found, mut work.answers, place, rows, on.lent_answers()) catch { why => fail Fault.Rewritten(why) }
     work.held = work.held.and(names.held)
     names
 }
 /// The categories of rows of a table of parts, without their names (`facts.all.part_categories`).
 pub fn Work.part_categories(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> Vec<Option<Result<Option<facts.shared.Category>, str>>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let place = work.places.rows[ask]
-    let (told, held) = facts.all.part_categories(on.recording, on.kept, mut work.answers, place, rows) catch { why => fail Fault.Rewritten(why) }
+    let (told, held) = facts.all.part_categories(on.recording, on.kept, mut work.answers, place, rows, on.lent_answers()) catch { why => fail Fault.Rewritten(why) }
     work.held = work.held.and(held)
     told
 }
 /// The same for the rows of a page of a log, counted as in `Page.answer`.
 pub fn Work.page_names(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let place = work.places.pages[ask]
-    let names = facts.all.page_names(on.recording, on.kept, on.found, mut work.answers, place, rows) catch { why => fail Fault.Rewritten(why) }
+    let names = facts.all.page_names(on.recording, on.kept, on.found, mut work.answers, place, rows, on.lent_answers()) catch { why => fail Fault.Rewritten(why) }
     work.held = work.held.and(names.held)
     names
 }
 /// What the part columns of an answer are called.
 pub fn Work.part_names(on: Ground, mut work: Work, ask: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let place = work.places.rows[ask]
-    let names = facts.all.part_names(on.recording, on.kept, on.found, mut work.answers, place) catch { why => fail Fault.Rewritten(why) }
+    let names = facts.all.part_names(on.recording, on.kept, on.found, mut work.answers, place, on.lent_answers()) catch { why => fail Fault.Rewritten(why) }
     work.held = work.held.and(names.held)
     names
 }
 /// The keys of rows, as pages save them.
 pub fn Work.keys(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } fails { Fault } {
     let place = work.places.rows[ask]
-    let keys = facts.all.keys(on.recording, on.kept, on.found, mut work.answers, place, rows) catch { why => fail Fault.Rewritten(why) }
+    let keys = facts.all.keys(on.recording, on.kept, on.found, mut work.answers, place, rows, on.lent_answers()) catch { why => fail Fault.Rewritten(why) }
     work.held = work.held.and(keys.held)
     keys.spelled
 }
@@ -159,6 +162,7 @@ pub fn Work.at_this_hour(mut work: Work) { work.held = work.held.and(record.hour
 pub fn Work.has_countries(mut work: Work, on: Ground) { work.held = work.held.and(on.world.held()) }
 /// Makes the countries of the line ready for this hour (`work.tenancy[0]`). In a frame a look at who held what.
 fn Work.settle_tenancy(mut work: Work, on: Ground) needs { facts.kit.Content } {
+    if work.tenancy.is_empty() && on.lent is .Some(stayed) && !stayed.tenancy.is_empty() { work.tenancy = stayed.tenancy.clone() }
     if work.tenancy.is_empty() || !work.tenancy[0].is_right(on.tenures, on.hour()) { work.tenancy = [Tenancy.of(on.tenures, on.hour())] }
     work.held = work.held.and(work.tenancy[0].held)
 }

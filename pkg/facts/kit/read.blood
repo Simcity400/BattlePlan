@@ -66,6 +66,15 @@ priv fn TableAt.lent(table: TableAt, wanted: [Field]) -> TableAt {
 }
 /// Whether nothing of them is lost: then a table is the same for everybody who reads it, whichever of its columns he reads.
 pub fn Tables.is_whole(tables: Tables) -> bool { tables.lost.is_empty() && tables.unread is .None && tables.damaged is .None }
+/// Whether somebody who reads these columns at an hour can look at them here, as they are: nothing has to be read for him, and nobody else may see them otherwise.
+pub fn Tables.shows(tables: Tables, wanted: [Wanted], at: record.file.RunHour) -> bool {
+    tables.is_of(at) && tables.is_whole() && wanted.all({ own =>
+        let place = tables.place(own.table)
+        place < tables.held.len() && tables.held[place].is_current && tables.held[place].due(own.fields, at.hour) is .None && (!tables.held[place].has_cells() || own.fields.all({ field => tables.held[place].has(field) }))
+    })
+}
+/// Whether all of these are there, in whichever hour.
+pub fn Tables.has_tables(tables: Tables, wanted: [Wanted]) -> bool { wanted.all({ own => tables.place(own.table) < tables.held.len() }) }
 /// Whether they stand at this hour.
 pub fn Tables.is_of(tables: Tables, at: record.file.RunHour) -> bool { tables.run == at.run && tables.hour == at.hour }
 /// Whether some of this run are there, so that `bring` takes them on to its other hours and reads only what is another one there.
