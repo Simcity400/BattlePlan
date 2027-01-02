@@ -298,7 +298,7 @@ pub fn HourColumns.starts_anew(mut columns: HourColumns, history: History, chose
     columns.settle(history, false)
     true
 }
-/// The same for whoever reads at once: these columns and all that the hour had.
+/// The same for whoever reads at once and has the file: these columns and all that the hour had.
 fn HourColumns.anew_with(mut columns: HourColumns, history: History, chosen: Chosen) -> Option<Chosen> {
     if !columns.mixes(history, chosen) { return .None }
     let all = chosen.clone()
@@ -567,7 +567,6 @@ pub fn HourColumns.moment(columns: HourColumns) -> Option<Moment> { if columns.s
 /// for the words of a standing that is new, and once after the history has grown or got more columns. What it does not hold in this
 /// run is left; `HourColumns.left` names it.
 pub fn History.at(history: History, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading } {
-    if out.anew_with(history, chosen) is .Some(all) { return history.at(all, mut out) }
     let .Some((chapter, moment)) = history.ready(chosen, mut out) else { return }
     let opener = Opener.new()
     for at in chosen.columns { history.read_column(chapter, moment, out.tables[out.columns[at].table], mut opener, mut out.columns[at]) }
@@ -576,7 +575,6 @@ pub fn History.at(history: History, chosen: Chosen, mut out: HourColumns) needs 
 
 /// The same on as many threads as there are, for columns that are many.
 pub fn History.at_beside(history: History, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
-    if out.anew_with(history, chosen) is .Some(all) { return history.at_beside(all, mut out) }
     let .Some((chapter, moment)) = history.ready(chosen, mut out) else { return }
     let tables: view Vec<TableHour> = out.tables
     std.tasks.par_for_chunks_mut(mut out.columns, COLUMNS_A_JOB) { index, mut part =>
@@ -591,6 +589,8 @@ pub fn History.at_beside(history: History, chosen: Chosen, mut out: HourColumns)
 /// The chapter of the hour that was begun, once the tables stand as they do then.
 priv fn History.ready(history: History, chosen: Chosen, mut out: HourColumns) -> Option<(u64, Moment)> {
     let _ = out.follow(history)
+    // The memory alone may lack what the hour has, so here nothing of it goes: whoever has the file reads it anew (`anew_with`).
+    if out.mixes(history, chosen) { return .None }
     if out.closings != history.closings {
         for at in 0..out.columns.len() { if out.columns[at].is_read && !out.is_lent(history, at) { out.columns[at].is_read = false } }
         out.closings = history.closings

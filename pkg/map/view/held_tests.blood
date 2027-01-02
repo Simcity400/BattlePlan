@@ -2622,12 +2622,12 @@ test "a pause on an hour that came over to the new memory, and a click that asks
         let run: view record.file.RunDirectory = on.runs[1].directory
         let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
         let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
-        let (state, holder) = (map.hour.number(.Provinces, "state").column, map.hour.number(.Provinces, "controller").column)
+        let (state, fort) = (map.hour.number(.Provinces, "state").column, map.hour.number(.Provinces, "fort_positive").column)
         let usual = OwnReads.nothing()
         let more = OwnReads.nothing()
         usual.beside.add(state)
         more.beside.add(state)
-        more.beside.add(holder)
+        more.beside.add(fort)
         more.version = 2
         let (held, _) = Held.at_first_with(on, options, camera, CUTOFFS, usual, moment_in(on.runs[0].directory, on.runs[0].directory.first))
         held.hold_all()
@@ -2658,7 +2658,12 @@ test "a pause on an hour that came over to the new memory, and a click that asks
         // Pause, and a click.
         let still = HourAsk { plays: .None, fills: false, own: .Some(more), ..ask }
         slot.choose_under(held, still, CUTOFFS, true)
+        assert slot.pair.shown.counts_alone() && !slot.pair.shown.has(slot.pair.shown.choose(more.beside))
+        // A layer that waits tries whether the memory has its columns by now.
+        let _ = slot.pair.go_held(on, held.history, hand, slot.pair.shown.choose(more.beside))
+        assert slot.pair.shown.has(slot.every) && slot.pair.shown.has(slot.pair.shown.choose(usual.beside))
         assert slot.go_later(Source { on, held, line }, hand, hand, still, .Every)? == .Some(hand)
+        held.ask_own(more)
         let _ = held_whole(mut held, on)
         for _ in 0..2 { assert slot.go_later(Source { on, held, line }, hand, hand, still, .Every)? == .Some(hand) }
         let all = slot.pair.shown.choose(more.beside)
