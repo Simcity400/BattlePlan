@@ -2599,13 +2599,71 @@ test "an hour that the file told stays whole while the memory fills, and has the
                 if kept.len() > 3 {
                     let pair = (try kept.remove(0))?
                     let all = pair.shown.choose(held.all)
-                    map.hour.show(on, held.history, held.near, at, all, mut pair.shown)
+                    // Half of the time whoever asks knows what is there, and asks for the rest.
+                    let (_, late) = pair.shown.part(all)
+                    map.hour.show(on, held.history, held.near, at, if steps % 2 == 0 { late } else { all }, mut pair.shown)
                     let cells: u64 = 0
                     assert pair.shown.has(all) && pair.shown.differences(held.history, on, all, mut cells).all({ one => one.contains("stands differently") }) && cells > 0
                 }
             }
             assert stayed > 0
         }
+    }
+}
+
+test "a pause on an hour that came over to the new memory, and a click that asks for more of its tables, lose nothing of the picture" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        write_far_and_near_recording("r", [1, 2])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[1].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let (state, holder) = (map.hour.number(.Provinces, "state").column, map.hour.number(.Provinces, "controller").column)
+        let usual = OwnReads.nothing()
+        let more = OwnReads.nothing()
+        usual.beside.add(state)
+        more.beside.add(state)
+        more.beside.add(holder)
+        more.version = 2
+        let (held, _) = Held.at_first_with(on, options, camera, CUTOFFS, usual, moment_in(on.runs[0].directory, on.runs[0].directory.first))
+        held.hold_all()
+        let (shown, hand) = (moment_in(run, run.first + 10), moment_in(run, run.first + 12))
+        let ground = map.layers.run.Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
+        let plays = Plays { speed: 10.0, position: hand.at.hour.to_f64() }
+        let ask = HourAsk { options, camera, ground, world: parts.bare(), own: .Some(usual), later: true, is_served: true, fills: true, plays: .Some(plays) }
+        let slot = HourSlot.new(held.history)
+        slot.choose_under(held, ask, CUTOFFS, false)
+        go_to(mut slot.pair, Source { on, held, line }, shown.at.hour, .Ok(shown), slot.every)?
+        slot.shown = .Some(ShownHour { line: line.id, hour: shown.at.hour, viewer: .None })
+        let lane = NextLane.new()
+        lane.follow(plays)
+        let next = NextHour.new(slot, Source { on, held, line }, hand, ask)
+        next.make_room(Source { on, held, line })
+        next.is_made = next.slot.go_ahead(Source { on, held, line }, hand, ask, CUTOFFS, [], false)
+        next.slot.layers.recording = held.history.recording
+        next.slot.layers.parts = map.layers.run.PartsSeen.of(ask.world)
+        assert next.is_made
+        lane.receive(move next)
+        // The memory gets the session while the hour waits for its picture.
+        while !(held.history.rows.has(state.table) && held.history.run_reaching(hand.at) is .Some(_)) {
+            let .Some(step) = held.next() else { assert false; return }
+            assert held.take(held.read(on, step)) is .Some(_)
+        }
+        assert slot.goal_for(mut lane, Source { on, held, line }, hand, ask, CUTOFFS) == hand
+        assert slot.pair.shown.has(slot.every) && slot.pair.shown.tables.any({ one => one.is_read && one.is_own })
+        // Pause, and a click.
+        let still = HourAsk { plays: .None, fills: false, own: .Some(more), ..ask }
+        slot.choose_under(held, still, CUTOFFS, true)
+        assert slot.go_later(Source { on, held, line }, hand, hand, still, .Every)? == .Some(hand)
+        let _ = held_whole(mut held, on)
+        for _ in 0..2 { assert slot.go_later(Source { on, held, line }, hand, hand, still, .Every)? == .Some(hand) }
+        let all = slot.pair.shown.choose(more.beside)
+        let cells: u64 = 0
+        assert slot.pair.shown.has(all) && slot.pair.shown.has(slot.every) && slot.pair.shown.differences(held.history, on, all, mut cells).is_empty() && cells > 0
     }
 }
 

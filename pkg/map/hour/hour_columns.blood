@@ -283,24 +283,37 @@ priv fn HourColumns.forget_table(mut columns: HourColumns, at: u64) {
         columns.columns[place].is_of_state = false
     }
 }
-/// Before more is read for the shown hour: a table that counts its rows otherwise than the history is read anew as a whole when a column of it is lacking, or the cells of some columns would stand at the rows of others.
-fn HourColumns.count_alike(mut columns: HourColumns, history: History, chosen: Chosen) {
-    if !columns.keeps_rows { return }
-    columns.keeps_rows = false
-    for at in 0..columns.tables.len() {
-        if !history.rows.has(columns.tables[at].table) { continue }
-        let lacks = false
-        for place in columns.tables[at].from..columns.tables[at].to { if chosen.has[place] && !columns.columns[place].is_read { lacks = true } }
-        if columns.tables[at].is_read && columns.tables[at].is_own {
-            if !lacks {
-                columns.keeps_rows = true
-                continue
-            }
-            columns.forget_table(at)
-            columns.tables[at].is_own = false
-        }
-        columns.tables[at].own_rows = RowsOfTable.nothing(columns.tables[at].table)
+/// Whether a column of these is lacking in a table that counts its rows otherwise than the history does (`come_over`): read beside the others its cells would stand at the rows of others.
+fn HourColumns.mixes(columns: HourColumns, history: History, chosen: Chosen) -> bool {
+    columns.keeps_rows && chosen.columns.any({ at =>
+        let table: view TableHour = columns.tables[columns.columns[at].table]
+        !columns.columns[at].is_read && table.is_read && table.is_own && history.rows.has(table.table)
+    })
+}
+/// Whether some of its tables count their rows otherwise than the history does.
+pub fn HourColumns.counts_alone(columns: HourColumns) -> bool { columns.keeps_rows }
+/// Before more is read for an hour that has come over: then nothing of it counts any more, as behind `follow`, and it is read anew as a whole. Answers whether that is so.
+pub fn HourColumns.starts_anew(mut columns: HourColumns, history: History, chosen: Chosen) -> bool {
+    if !columns.mixes(history, chosen) { return false }
+    columns.settle(history, false)
+    true
+}
+/// The same for whoever reads at once: these columns and all that the hour had.
+fn HourColumns.anew_with(mut columns: HourColumns, history: History, chosen: Chosen) -> Option<Chosen> {
+    if !columns.mixes(history, chosen) { return .None }
+    let all = chosen.clone()
+    let had = Chosen.nothing()
+    had.layout = chosen.layout
+    had.has = Vec.filled(columns.columns.len(), false)
+    for at in 0..columns.tables.len() { if columns.tables[at].is_read { had.tables.push(at) } }
+    for at in 0..columns.columns.len() {
+        if !columns.columns[at].is_read { continue }
+        had.columns.push(at)
+        had.has[at] = true
     }
+    all.add(had)
+    columns.settle(history, false)
+    .Some(all)
 }
 /// The most rows that any chapter has of the table that was asked for last: its columns lie one behind the other, and a long campaign has hundreds of chapters.
 priv struct MostRows { of: Option<record.file.TableId> = .None, rows: u64 = 0 }
@@ -554,6 +567,7 @@ pub fn HourColumns.moment(columns: HourColumns) -> Option<Moment> { if columns.s
 /// for the words of a standing that is new, and once after the history has grown or got more columns. What it does not hold in this
 /// run is left; `HourColumns.left` names it.
 pub fn History.at(history: History, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading } {
+    if out.anew_with(history, chosen) is .Some(all) { return history.at(all, mut out) }
     let .Some((chapter, moment)) = history.ready(chosen, mut out) else { return }
     let opener = Opener.new()
     for at in chosen.columns { history.read_column(chapter, moment, out.tables[out.columns[at].table], mut opener, mut out.columns[at]) }
@@ -562,6 +576,7 @@ pub fn History.at(history: History, chosen: Chosen, mut out: HourColumns) needs 
 
 /// The same on as many threads as there are, for columns that are many.
 pub fn History.at_beside(history: History, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+    if out.anew_with(history, chosen) is .Some(all) { return history.at_beside(all, mut out) }
     let .Some((chapter, moment)) = history.ready(chosen, mut out) else { return }
     let tables: view Vec<TableHour> = out.tables
     std.tasks.par_for_chunks_mut(mut out.columns, COLUMNS_A_JOB) { index, mut part =>
@@ -580,7 +595,6 @@ priv fn History.ready(history: History, chosen: Chosen, mut out: HourColumns) ->
         for at in 0..out.columns.len() { if out.columns[at].is_read && !out.is_lent(history, at) { out.columns[at].is_read = false } }
         out.closings = history.closings
     }
-    out.count_alike(history, chosen)
     let .At(moment) = out.shown else { return .None }
     // Of an hour that the recording has got since, and of a run that nobody has read yet, the file tells.
     let .Some(chapter) = history.chapter_at(moment.at) else { return .None }
