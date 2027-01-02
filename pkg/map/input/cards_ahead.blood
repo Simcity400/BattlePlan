@@ -60,7 +60,7 @@ fn LiveMap.include_card(mut own: LiveMap, shown: Shown, given: map.view.MapGiven
     let still = map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_))
     if !(own.card.foreseen is .Some(was) && was.seek == shown.seek && !is_before(was.still, still)) {
         own.next_ticket += 1
-        let lacks_parts = !given.world.is_compared() || !given.world.parts.awaits(own.card.under[0].steps()).is_empty()
+        let lacks_parts = !given.world.is_compared() || !given.world.parts.awaits_none(own.card.under[0].steps())
         own.card.foreseen = .Some(HoverRead { key: own.next_ticket, seek: shown.seek, still, lacks_parts })
     }
     if own.card.foreseen is .Some(read) && read.exceeded is .None {

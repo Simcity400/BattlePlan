@@ -171,7 +171,7 @@ fn App.hear_maps_beside(mut a: App, events: [window.input.Event]) needs { Drawin
     a.ui.hearing = all
     for at in 0..a.own.maps.beside.len() {
         if a.own.maps.beside[at].box is .None { continue }
-        if a.own.maps.beside[at].live.stands().has_steering && !events.is_empty() { a.own.maps.beside[at].live.steer(events, a.clock.now) }
+        if !events.is_empty() && a.own.maps.beside[at].live.has_steering() { a.own.maps.beside[at].live.steer(events, a.clock.now) }
         if a.own.maps.beside[at].live.take_copy() is .Some(text) { a.copy_text(text) }
         a.tell_changes_beside(at)
     }
@@ -342,7 +342,7 @@ priv fn App.map_beside_first(mut a: App, at: u64, given: map.view.MapGiven, sour
     let before = a.own.maps.beside[at].stood
     if stands.is_view_moving || before is .Some(_) && stood != before { a.own.maps.moved_at = a.clock.now }
     a.own.maps.beside[at].stood = stood
-    a.own.maps.next = sooner(a.own.maps.next, wide(stands.next_due))
+    a.own.maps.next = sooner(a.own.maps.next, wide(a.own.maps.beside[at].live.next_due()))
     a.tell_changes_beside(at)
 }
 /// None while the app has no map, or the widget is not on the page that is shown.
@@ -377,7 +377,7 @@ fn App.maps_beside_second(mut a: App, still: MapStill) needs { Drawing } {
         if a.own.maps.beside[at].needs_draw && still.given_for(a.own.maps.beside[at].key) is .Some((given, source)) {
             a.own.maps.beside[at].needs_draw = false
             if draw_beside(mut a.own.maps, at, given, source, mut a.own.screen[0]) is .Err(fault) { return a.map_fault(fault) }
-            a.own.maps.next = sooner(a.own.maps.next, wide(a.own.maps.beside[at].live.stands().next_due))
+            a.own.maps.next = sooner(a.own.maps.next, wide(a.own.maps.beside[at].live.next_due()))
         }
         write_over_beside(mut a.own.maps.beside[at], over_look(a.dress, a.design, a.drawings), a.clock.now)
     }

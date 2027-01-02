@@ -120,6 +120,7 @@ pub linear struct LiveMap {
     lacks_parts_alone: bool = false
     is_seen_whole: bool = false
     is_shown_whole: bool = false
+    visible_parts: Option<map.world.VisibleParts> = .None
     /// Whether a film's picture still lacks what the scripts say of its hour. Anywhere else that comes into a map that is seen.
     lacks_scripts: bool = false
     is_reduced: bool = false
@@ -272,7 +273,7 @@ pub fn LiveMap.tell_again(mut own: LiveMap) {
 ///
 /// Under 1 us each; a pointer that moves is worked out once a picture, by `go`.
 pub fn LiveMap.hear(mut own: LiveMap, what: ui.route.Inner, area: draw.marks.Rect, seconds: f64) -> bool { own.take_told(what, area, seconds) }
-/// Every event of the round as the window told it, while the map has the keyboard (`MapStands.has_steering`): the router tells of no key that goes up and of no pull at a pointer that is
+/// Every event of the round as the window told it, while the map has the keyboard (`LiveMap.has_steering`): the router tells of no key that goes up and of no pull at a pointer that is
 /// held, and walking, flying and panning live on them. 0.1 us each.
 pub fn LiveMap.steer(mut own: LiveMap, events: [window.input.Event], seconds: f64) { own.steering.hear(events, seconds) }
 /// It can't have the pointer that it wants for looking around.

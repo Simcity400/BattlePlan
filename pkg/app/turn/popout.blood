@@ -258,7 +258,7 @@ priv fn App.is_popped_shortcut(mut a: App, event: window.input.Event) -> bool ne
         return true
     }
     if !a.own.popped[0].shape.focused || a.ui.popped.surfaces.is_any_open(.None) || a.state.input().grab() == .Some(.Map(1)) { return false }
-    if !a.own.maps.live.is_empty() && a.own.maps.live[0].stands().keeps_play_keys { return false }
+    if !a.own.maps.live.is_empty() && a.own.maps.live[0].keeps_play_keys() { return false }
     let .Some(action) = a.state.keymap().action([.Playback], chord) else { return false }
     if !repeat && played_by(action) is .Some(wanted) { let _ = a.act(wanted) }
     true

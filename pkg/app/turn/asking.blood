@@ -62,25 +62,30 @@ priv fn App.read_one(mut a: App, at: u64, asking: Asking, moment: dash.page.Mome
     if a.state.followed(role).selection() is .Some(pick) { follow = .Country(pick.to_owned()) }
     if a.own.held[at].follow != follow { a.own.held[at].follow = follow }
     let lanes = (!a.own.held[at].reached.is_empty(), a.own.held[at].draws_beside())
-    let has_hand = asking.has_page && asking.offset is .Some(_) && a.has_hand(at) && !moment.is_exact
     if a.own.held[at].is_away() {
         // What it needs of the campaign is with whoever makes its pictures: this turn lays in what is ready, and windows of this campaign keep their hour until the next one.
         if asking.has_page { a.page.show_played(track_of(a.state, a.kinds, a.own.held[at], asking, shown, lanes), moment) }
         if !(a.clock.drawn_for is .Motion) || asking.has_page && a.page.is_waiting() { a.own.held[at].is_awaited = true }
         return
     }
+    let has_hand = asking.has_page && asking.offset is .Some(_) && !moment.is_exact && a.has_hand(at)
     let has_news = asking.has_page && a.follow_sight(at, false)
-    let track = track_of(a.state, a.kinds, a.own.held[at], asking, shown, lanes)
-    // While the hour is pulled every picture is of another one, and what a turn has no time for waits its turn (`Board.is_behind`).
-    let is_beside = has_hand && (moment.is_playing || !a.is_hour_moving() && a.page.lacks_thought(track, a.own.held[at].campaign, moment))
-    let given = details_given(a.state, a.ui.bars, a.shell, a.clock, a.head)
-    let shows_hidden = a.state.settings().value().show_hidden
-    let is_rewritten = false
     if !a.own.held[at].telling.is_empty() && asking.offset is .Some(by) { a.own.held[at].telling[0].stand_at(moment.hour().saturating_add(by)) }
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } {
-        is_rewritten = read_held(a.own.held[at], mut a.page, mut a.own.windows, track, given, Asking { line: asking.line, has_page: asking.has_page && !is_beside, other: asking.other }, moment, shows_hidden)
-    } }
-    if is_rewritten { return a.is_rewritten(at) }
+    let is_beside = has_hand && moment.is_playing
+    let has_windows = !a.state.details().windows().is_empty()
+    if asking.has_page && !is_beside || has_windows {
+        let track = track_of(a.state, a.kinds, a.own.held[at], asking, shown, lanes)
+        // At rest a worker can also take a page that still needs answers.
+        if has_hand && !is_beside && !a.is_hour_moving() { is_beside = a.page.lacks_thought(track, a.own.held[at].campaign, moment) }
+        if !is_beside || has_windows {
+            let given = details_given(a.state, a.ui.bars, a.shell, a.clock, a.head)
+            let shows_hidden = a.state.settings().value().show_hidden
+            let is_rewritten = provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { draw.text.Plain.Glyphs(a.own.text, a.choice) } {
+                read_held(a.own.held[at], mut a.page, mut a.own.windows, track, given, Asking { line: asking.line, has_page: asking.has_page && !is_beside, other: asking.other }, moment, shows_hidden)
+            } }
+            if is_rewritten { return a.is_rewritten(at) }
+        }
+    }
     if asking.has_page && !is_beside && a.page.has_asked(role) && a.follow_sight(at, true) { has_news = true }
     // Behind the answers: what is let go of here has been read for the last time. Only while time plays are the hours in front of it held as columns, a page that stands reads its own hour and no other.
     if asking.has_page && asking.offset is .Some(by) {

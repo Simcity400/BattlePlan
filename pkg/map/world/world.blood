@@ -64,7 +64,10 @@ fn World.missing(world: World, step: Step) -> map.hour.Withheld {
 }
 
 /// Which of the steps are still being read. A picture that needs one of them waits; one that failed is not waited for.
-pub fn Parts.awaits(parts: Parts, steps: [Step]) -> Vec<Step> { [step for step in steps if !parts.holds(step) && parts.faults[step.index()] is .None] }
+pub fn Parts.awaits(parts: Parts, steps: [Step]) -> Vec<Step> { [step for step in steps if parts.awaits_step(step)] }
+priv fn Parts.awaits_step(parts: Parts, step: Step) -> bool { !parts.holds(step) && parts.faults[step.index()] is .None }
+/// A picture can proceed as soon as every requested part has arrived or failed.
+pub fn Parts.awaits_none(parts: Parts, steps: [Step]) -> bool { !std.slice.any(steps, { step => parts.awaits_step(step) }) }
 
 pub struct InterfaceRevision {
     pub files: Option<map.gui.files.Interface> = .None

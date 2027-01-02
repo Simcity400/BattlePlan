@@ -215,7 +215,12 @@ fn App.follow_dev_session(mut a: App) needs { Drawing } {
         a.dev[0].has_shown = true
         Errands.send(.DevTell("$ABOUT_DEV_SESSION: window shown ${(a.clock.now * 1000.0).to_u64()} ms after start"))
     }
-    let now = a.dev_held()
+    // A pending restore still needs to see every frame. Otherwise wait until
+    // the session can be saved before copying its path and page state.
+    let sample = a.state.sample()
+    let is_early = a.clock.now - a.dev[0].written_at < PLAYING_EVERY && sample is .Some(own) && own.playing
+    if is_early && a.dev[0].wanted.is_empty() { return }
+    let now = a.dev_held(sample)
     if !a.dev[0].wanted.is_empty() {
         let is_open = now.recording is .Some(_) && now.hour is .Some(_)
         if !is_open { return }
@@ -231,21 +236,19 @@ fn App.follow_dev_session(mut a: App) needs { Drawing } {
         let missed: str = if left.is_empty() { "" } else { ", without ${std.text.join(left, ", ")}" }
         Errands.send(.DevTell("$ABOUT_DEV_SESSION: restored at hour ${if now.hour is .Some(hour) { "$hour" } else { "none" }}$missed ${(a.clock.now * 1000.0).to_u64()} ms after start"))
     }
-    let is_same = !a.dev[0].written.is_empty() && a.dev[0].written[0] == now
-    if is_same || (now.playing && a.clock.now - a.dev[0].written_at < PLAYING_EVERY) { return }
+    if is_early || !a.dev[0].written.is_empty() && a.dev[0].written[0] == now { return }
     let path = a.dev[0].ask.session.clone() ?? ""
     a.dev[0].written = [now.clone()]
     a.dev[0].written_at = a.clock.now
     Errands.send(.DevKeep { path, held: Box.new(now) })
 }
-priv fn App.dev_held(a: App) -> DevHeld {
+priv fn App.dev_held(a: App, sample: Option<game.time.Sample>) -> DevHeld {
     let (recording, branch): (Option<settings.paths.Path>, Option<u64>) = (.None, .None)
     if a.state.campaigns().shown() is .Some(shown) {
         recording = .Some(shown.recording.path.clone())
         branch = .Some(shown.branch.id)
     }
     let menu: Option<(settings.pages.PlacementId, settings.app.Popover)> = if a.state.frames().state() is .Open { placement, popover } { .Some((placement, popover)) } else { .None }
-    let sample = a.state.sample()
     DevHeld {
         recording, branch, hour: if sample is .Some(own) { .Some(own.hour()) } else { .None }, playing: sample is .Some(own) && own.playing, location: .Some(a.state.location()), scroll: a.page.offset() / a.dress.scale, menu
         camera: a.state.map().kept().place

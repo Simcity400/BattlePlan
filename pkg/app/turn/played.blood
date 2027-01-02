@@ -268,4 +268,4 @@ fn App.has_played(mut a: App, move done: PlayDone, mut queue: Vec<settings.app.A
     for piece in move std.mem.replace(mut a.own.awaiting, Vec.new_linear()) { a.take_piece(move piece, mut queue) }
 }
 /// The hand is there before somebody clicks a page. Not before the map that somebody waits for stands: its files are read first.
-fn App.follow_play(mut a: App, at: u64) needs { Drawing } { if !a.own.held[at].is_away() && (a.is_page_shown() || !a.waits_for_map()) { let _ = a.has_hand(at) } }
+fn App.follow_play(mut a: App, at: u64) needs { Drawing } { if a.is_page_shown() || !a.waits_for_map() { let _ = a.has_hand(at) } }

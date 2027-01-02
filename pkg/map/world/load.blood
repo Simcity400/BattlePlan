@@ -141,7 +141,31 @@ pub linear struct Arrival {
 /// The parts that a picture with these options from this height needs. Every other part may come later. In doubt a part is needed: one
 /// too many costs time, one too few leaves something out.
 pub fn needed(basis: Basis, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, interface: bool) -> Vec<Step> {
-    needed_at(options, camera, basis.limits, basis.camera.tree_fade[1] + map.base.WATER_HEIGHT, interface)
+    needed_at(options, camera, basis.limits, basis.trees_until(), interface)
+}
+priv fn Basis.trees_until(basis: Basis) -> f32 { basis.camera.tree_fade[1] + map.base.WATER_HEIGHT }
+
+/// The layer plan depends on the camera and the mod stack, but not on the hour,
+/// which parts have arrived, or what the pointer and open windows ask for.
+pub struct VisibleParts {
+    options: map.layers.run.MapOptions
+    camera: map.layers.run.Heights
+    limits: map.layers.run.Limits
+    trees_until: f32
+    interface: bool
+    pub steps: Vec<Step>
+}
+pub fn VisibleParts.of(basis: Basis, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, interface: bool) -> VisibleParts {
+    VisibleParts {
+        options: options.clone(), camera, limits: basis.limits.clone(), trees_until: basis.trees_until(), interface
+        steps: needed(basis, options, camera, interface)
+    }
+}
+pub fn VisibleParts.matches(own: VisibleParts, basis: Basis, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, interface: bool) -> bool {
+    own.matches_at(options, camera, basis.limits, basis.trees_until(), interface)
+}
+fn VisibleParts.matches_at(own: VisibleParts, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, limits: map.layers.run.Limits, trees_until: f32, interface: bool) -> bool {
+    own.camera == camera && own.interface == interface && own.trees_until == trees_until && own.limits == limits && own.options == options
 }
 
 /// The same from the numbers themselves. Trees have faded out at the height `trees_until`.

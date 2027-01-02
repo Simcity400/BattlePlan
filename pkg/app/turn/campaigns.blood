@@ -283,7 +283,7 @@ priv fn App.put_in_place(mut a: App, move under: Underway, move own: campaign.op
     a.own.held[now].named_line = line
     a.own.held[now].shows_hidden = a.state.settings().value().show_hidden
     // What the pages want stands before the first piece of the game's files comes: a dataset that nobody named as waiting for them would be made without.
-    a.follow_wants(now)
+    a.follow_wants(now, a.page_wants_key())
     a.own.held[now].make_missing()
     for piece in move early {
         let Piece { what, .. } = move piece
@@ -865,13 +865,15 @@ fn App.line_shown(a: App, at: u64) -> Option<u64> {
 /// Follows the histories that are shown, the pages and the hour: a history that is another one gets its names, a page that is another one its findings, and a recording that is still written
 /// is looked at. Some comparisons for each campaign that is open.
 fn App.follow_campaigns(mut a: App) needs { Drawing } {
+    let wants: Option<u64> = .None
     for at in 0..a.own.held.len() {
-        a.follow_play(at)
         if a.own.held[at].is_away() { continue }
+        if wants is .None { wants = .Some(a.page_wants_key()) }
+        a.follow_play(at)
         a.follow_line(at)
         a.follow_hidden(at)
         a.follow_years(at)
-        a.follow_wants(at)
+        if wants is .Some(key) { a.follow_wants(at, key) }
         a.follow_scripts(at, [])
         a.follow_compare(at, [])
         a.look_at_file(at)
@@ -940,10 +942,11 @@ priv fn App.ask_names(mut a: App, at: u64, line: u64) {
 }
 /// Which files hold the years before this one is known once the folder has been read, and may be news whenever the list is.
 priv fn App.follow_years(mut a: App, at: u64) {
-    let (edition, path): (u64, str) = (a.state.library().edition(), a.own.held[at].campaign.recording.container.path.clone())
-    if a.own.held[at].years_at == .Some((edition, path.clone())) { return }
-    a.own.held[at].years_at = .Some((edition, path.clone()))
+    let edition = a.state.library().edition()
+    let path: view str = a.own.held[at].campaign.recording.container.path
+    if a.own.held[at].years_at is .Some(known) && known.0 == edition && known.1 == path { return }
     let before = a.years_before(path)
+    a.own.held[at].years_at = .Some((edition, path.to_owned()))
     if !a.own.held[at].campaign.goes_on_from(if before is .Some(own) { .Some(own) } else { .None }) { return }
     a.own.held[at].is_settled = false
     a.own.held[at].make_missing()
@@ -1002,12 +1005,25 @@ fn App.hear_of_room(mut a: App, is_short: bool) needs { Errands } {
     // makes one: a computer that is short every other second would read all of it again and again.
     for at in 0..a.own.held.len() { if !a.own.held[at].is_away() && a.own.held[at].campaign.hold_unshown(!is_short) && is_short { a.own.held[at].make_missing() } }
 }
-/// Which findings the pages need. Worked out when the pages, the place or the shown campaign are others, and when a map that somebody waited for stands.
-priv fn App.follow_wants(mut a: App, at: u64) needs { Drawing } {
+/// All campaigns on the page share these inputs, including which windows read another campaign.
+priv fn App.page_wants_key(a: App) -> u64 {
     // Which windows are open, and whose. The export may have other widgets whenever anything of the state is another.
     let exporting: u64 = if a.state.export().configuring() is .Some(_) { a.state.changes() } else { 0 }
-    let windows: Vec<(str, Option<u16>)> = [(window.endpoint.clone(), if window.shown.other is .Some(other) { .Some(other.number) } else { .None }) for window in a.state.details().windows()]
-    let key = draw.marks.Stamp.of((windows, ((a.state.pages().edition(), a.waits_for_map(), exporting), a.state.page() is .Analytics, (a.state.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }).number, a.state.pages().shown().text.clone()))).bits
+    let key = draw.marks.Digest.new()
+    key.u64(a.state.details().windows().len())
+    for window in a.state.details().windows() {
+        key.text(window.endpoint)
+        let role: Option<u16> = if window.shown.other is .Some(other) { .Some(other.number) } else { .None }
+        draw.marks.Keyed.feed(role, mut key)
+    }
+    draw.marks.Keyed.feed((a.state.pages().edition(), a.waits_for_map(), exporting), mut key)
+    draw.marks.Keyed.feed(a.state.page() is .Analytics, mut key)
+    key.u16((a.state.campaigns().shown_role() ?? settings.campaigns.Role { number: 0 }).number)
+    key.text(a.state.pages().shown().text)
+    key.finish()
+}
+/// Which findings the pages need. Worked out when the pages, the place or the shown campaign are others, and when a map that somebody waited for stands.
+priv fn App.follow_wants(mut a: App, at: u64, key: u64) needs { Drawing } {
     if a.own.held[at].wants_at == .Some(key) { return }
     a.own.held[at].wants_at = .Some(key)
     let _ = a.own.held[at].campaign.hold_unshown(!a.said.is_short)

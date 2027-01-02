@@ -574,16 +574,16 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     if is_seen && !a.exits { a.choose_hour(still) } else { a.stand_with_clock() }
     let stamp = a.stamp_now()
     if a.exits { return Shown { drew: .Same, stamp, exits: true } }
+    a.follow_campaigns()
     if !is_seen {
-        a.follow_campaigns()
         a.quieten()
         a.clock.is_due = false
         a.counted.hidden += 1
         return Shown { drew: .Hidden, stamp, next: a.next_unseen() }
     }
-    a.follow_campaigns()
-    let is_new_hour = stamp != a.clock.shown || a.is_part_of_hour_new()
-    if should_rest_turn(is_new_hour, a.clock.is_due || a.clock.is_withheld, a.next_visual()) { return a.rests(stamp, a.next_due()) }
+    let is_new_hour = a.is_part_of_hour_new() || stamp != a.clock.shown
+    let visual = a.next_visual()
+    if should_rest_turn(is_new_hour, a.clock.is_due || a.clock.is_withheld, visual) { return a.rests(stamp, a.with_background(visual)) }
     if (draws || a.is_windowed) && !(waits_for_row && a.holds_picture() != 0) { if a.tick(still, stamp, is_untouched) is .Some(shown) { return shown } }
     a.clock.drawn_for = if a.is_answering() { .Content } else if is_new_hour { if a.is_playing() { .Clock } else { .Content } } else { .Motion }
     let before_moves: Vec<str> = if a.clock.is_measured && a.clock.drawn_for is .Motion { a.what_moves() } else { [] }
@@ -637,9 +637,8 @@ pub fn App.turn(mut a: App, move turn: Turn, still: MapStill) -> Shown needs { D
     }
     // Nobody spins for a card: it comes through the inbox.
     if drew is .NoCard { return Shown { drew, stamp, next: a.next_unseen(), exits: a.exits } }
-    if a.next_seen() is .Some(left) { a.clock.due_at = .Some(a.clock.now + left) }
-    a.lets_ticks_follow()
-    Shown { drew, stamp, next: a.next_due(), exits: a.exits }
+    let next = a.after_picture()
+    Shown { drew, stamp, next, exits: a.exits }
 }
 /// Whether the main window (or a pop-out) is seen on this turn. A headless run honours `hide` from its first turn; a real window paints its first frame before the desktop shows it.
 fn is_window_seen(is_windowed: bool, has_begun: bool, shell_seen: bool, shows_popped: bool) -> bool { (is_windowed && !has_begun) || shell_seen || shows_popped }
@@ -720,19 +719,36 @@ fn should_rest_turn(is_new_hour: bool, is_due: bool, visual: Option<f64>) -> boo
 /// When something visible looks different by itself, excluding background polls (`next_unseen` / `next_shared_look`).
 fn App.next_visual(a: App) -> Option<f64> {
     if a.clock.is_due || a.clock.is_withheld || a.is_moving() { return .Some(0.0) }
-    let next = a.next_seen()
+    let next = a.next_seen(a.next_of_the_window())
     if a.clock.due_at is .Some(at) { sooner(next, .Some((at - a.clock.now).max(0.0))) } else { next }
 }
 /// In how many seconds something looks different by itself, 0 for the next picture; nothing: only when something comes.
 fn App.next_due(a: App) -> Option<f64> {
     if !a.shell.is_told_seen { return a.next_unseen() }
-    if a.clock.is_due || a.clock.is_withheld || a.is_moving() { return .Some(0.0) }
-    let next = sooner(sooner(a.next_unseen(), a.next_shared_look()), a.next_seen())
-    if a.clock.due_at is .Some(at) { sooner(next, .Some((at - a.clock.now).max(0.0))) } else { next }
+    a.with_background(a.next_visual())
+}
+priv fn App.with_background(a: App, visual: Option<f64>) -> Option<f64> {
+    if visual == .Some(0.0) { return visual }
+    sooner(sooner(a.next_unseen(), a.next_shared_look()), visual)
+}
+/// Ask each owner once. Keep the visual deadline for a pause. During play the next
+/// frame is already due and cannot be a map-only tick.
+priv fn App.after_picture(mut a: App) -> Option<f64> {
+    let window = a.next_of_the_window()
+    let visual = a.next_seen(window)
+    if visual is .Some(left) { a.clock.due_at = .Some(a.clock.now + left) }
+    if a.is_playing() {
+        a.clock.may_tick = false
+        return .Some(0.0)
+    }
+    let background = sooner(a.next_unseen(), a.next_shared_look())
+    a.lets_ticks_follow(sooner(background, window))
+    if a.clock.is_due || a.clock.is_withheld || a.is_gliding() { return .Some(0.0) }
+    sooner(background, visual)
 }
 /// What the owners say of it. Right behind a picture; later `Clock.due_at` has it.
-priv fn App.next_seen(a: App) -> Option<f64> {
-    let next = sooner(a.next_of_the_window(), a.own.maps.next)
+priv fn App.next_seen(a: App, window: Option<f64>) -> Option<f64> {
+    let next = sooner(window, a.own.maps.next)
     if a.own.maps.comes_from is .Some(_) { next = sooner(next, .Some(MAP_LOOKS)) }
     next
 }

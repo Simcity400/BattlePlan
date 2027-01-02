@@ -82,7 +82,7 @@ fn LiveMap.look_under_pointer(mut own: LiveMap, given: map.view.MapGiven, source
 fn LiveMap.ask_at_pointer(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
     if own.at_pointer.press.is_empty() || !own.has_room_ahead || !own.rests || !own.is_shown_whole || own.is_asked(.AtPointer) { return .None }
     if own.awaits_window || own.awaits_click(true) || own.at_pointer.press[0].shown != question.shown { return .None }
-    if !given.world.is_compared() || !given.world.parts.awaits(steps_of_a_state()).is_empty() { return .None }
+    if !given.world.is_compared() || !given.world.parts.awaits_none(steps_of_a_state()) { return .None }
     let selection: Option<map.reads.combat.Selection> = match own.at_pointer.press[0].on {
         .Battle(battle) => .Some(battle)
         .Ground(ask) => {
@@ -98,7 +98,7 @@ fn LiveMap.ask_at_pointer(mut own: LiveMap, given: map.view.MapGiven, source: ma
     let .Some(opens) = selection else { return .None }
     let steps: Vec<map.world.Step> = []
     add_selection_steps(opens, mut steps)
-    if !given.world.parts.awaits(steps).is_empty() { return .None }
+    if !given.world.parts.awaits_none(steps) { return .None }
     let slot = window_of(opens)
     // It is written again as long as pictures come for it, as a window ahead is, and when those of the card at the pointer have come behind it: once it is open it would be written anew for them, and the press would wait for that.
     let still = map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_))

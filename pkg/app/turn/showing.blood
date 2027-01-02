@@ -5,7 +5,6 @@ namespace app.turn
 
 /// Steps 5 to 9 in one go. After it nothing changes the hour, and `App.draw` only has to send what was built.
 fn App.show_all(mut a: App, still: MapStill) needs { Drawing } {
-    a.follow_campaigns()
     a.meet_gaps()
     a.follow_head()
     a.follow_state()

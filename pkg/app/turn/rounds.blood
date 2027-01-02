@@ -206,9 +206,9 @@ pub fn MapStill.none() -> MapStill { MapStill {} }
 /// For which options and own columns of the map the hours are held.
 struct HoursAsked { options: Vec<map.layers.run.MapOptions>, reads: u64 }
 /// Through which countries the maps look, the window's and those of films.
-fn App.looking(a: App) -> Vec<u32> {
+priv fn App.looking(a: App, films: [app.film.FilmLook]) -> Vec<u32> {
     let out: Vec<u32> = []
-    for look in a.own.films.looks() { if look.viewer is .Some(slot) && !out.contains(slot) { out.push(slot) } }
+    for look in films { if look.viewer is .Some(slot) && !out.contains(slot) { out.push(slot) } }
     if !a.own.maps.live.is_empty() && a.own.maps.live[0].stands().viewer is .Some(slot) && !out.contains(slot) { out.push(slot) }
     for at in 0..a.own.maps.beside.len() { if a.own.maps.beside[at].key is .None && a.own.maps.beside[at].live.stands().viewer is .Some(slot) && !out.contains(slot) { out.push(slot) } }
     out
@@ -941,8 +941,10 @@ priv fn read_step(move due: HoursStep, given: map.view.MapGiven, source: map.vie
 priv fn App.hours_looked_at(a: App, line: record.hour.Line) -> Vec<PastDue> {
     let (looks, out): (Vec<(i32, map.view.PastMoves, f64)>, Vec<PastDue>) = ([], [])
     if !a.own.maps.live.is_empty() && a.state.map_sample() is .Some(playhead) && looked_at(a.map_box(), playhead) is .Some(sample) { looks.push((sample.hour(), if sample.playing { .Plays } else { .Rests }, sample.hours_per_second)) }
-    for look in a.own.films.looks() { looks.push((look.hour, .Stands, 0.0)) }
-    let countries = a.looking()
+    let films = a.own.films.looks()
+    for look in films { looks.push((look.hour, .Stands, 0.0)) }
+    if looks.is_empty() { return [] }
+    let countries = a.looking(films)
     for (hour, moves, speed) in looks { if (try map.hour.Moment.of(line, hour)) is .Ok(moment) && !out.any({ own => own.at == moment.at && own.moves == moves }) { out.push(PastDue { at: moment.at, countries: countries.clone(), moves, speed }) } }
     out
 }
@@ -1044,7 +1046,7 @@ fn may_begin_hours(due: map.view.HeldDue, may_hold: bool, is_scrub_moving: bool,
 }
 /// The next step of the hours: none before the map has shown a picture, for a round lasts as long as its step. A newer state of the recording comes before all others (`Held.due`).
 priv fn App.next_hours(a: App, hours: StillHours, parts: map.world.Parts, first: [map.world.Step], given: map.view.MapGiven, signs: MapSigns) -> Option<HoursStep> {
-    if !a.has_picture_to_keep() || !parts.awaits(first).is_empty() { return .None }
+    if !a.has_picture_to_keep() || !parts.awaits_none(first) { return .None }
     let wants_steps = a.wants_held_steps()
     if wants_steps {
         if hours.held.is_holding_deferred() { hours.held.resume_holding() }
@@ -1114,7 +1116,7 @@ fn App.begin_hours_step(mut a: App, still: MapStill) {
     if a.is_touched() || a.gives_hours_back() || a.lacks_on_screen(lent.given.world) { still.let_step_give_way() }
     if a.goes_elsewhere(source) { source.leave() }
     if wants_steps || fills is .Some(_) { a.own.maps.holds_for_play = true }
-    if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.next_news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) { return }
+    if a.own.maps.is_ending || (a.own.maps.is_parked && !a.own.maps.is_for_films) || signs.is_reading() || signs.news.len() != 0 || signs.next_news.len() != 0 || signs.newer.len() != 0 || !a.has_picture_to_keep() || !(still.first is .Some(first) && lent.given.world.parts.awaits_none(first.view_of())) { return }
     if a.is_play_beginning() || a.has_ground_alone() { return }
     let looks = a.hours_looked_at(source.line)
     let asks: Vec<map.view.PastAsk> = [own.ask(lent.given, source.line) for own in looks]
@@ -1513,7 +1515,7 @@ priv fn App.has_news_for_still(a: App, still: MapStill, signs: MapSigns) -> bool
     if still.source is .Some(source) && a.place_of_map() is .Some(at) {
         if a.goes_on_from(source.on.container.revision()) {
             // As `next_hours` decides it, or a round would end for a step that the next one can't take.
-            let may_go_on = source.held.may_read_newer() && a.has_picture_to_keep() && still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())
+            let may_go_on = source.held.may_read_newer() && a.has_picture_to_keep() && still.first is .Some(first) && lent.given.world.parts.awaits_none(first.view_of())
             if may_go_on && a.clock.now >= a.own.maps.newer_from { return true }
         } else if a.line_shown(at) is .Some(line) && a.own.held[at].campaign.lines[line].id != source.line.id { return true }
     }
@@ -1523,14 +1525,12 @@ priv fn App.has_news_for_still(a: App, still: MapStill, signs: MapSigns) -> bool
     if a.map_beside_to_open() is .Some(_) { return true }
     for at in 0..a.own.maps.beside.len() { if a.own.maps.beside[at].live.has_to_teach() { return true } }
     if !a.own.maps.beside.is_empty() && a.own.maps.portraits is .None && still.queue is .Some(_) && map.input.still_waits(lent.given.world) { return true }
-    if a.own.maps.live.is_empty() { return !a.own.screen.is_empty() && a.state.map_place() is .Some(_) && a.own.maps.is_wanted() && !a.own.maps.is_opening && a.box_to_open() is .Some(_) && (still.first is .Some(first) && lent.given.world.awaits_none(first.view_of())) }
+    if a.own.maps.live.is_empty() { return !a.own.screen.is_empty() && a.state.map_place() is .Some(_) && a.own.maps.is_wanted() && !a.own.maps.is_opening && a.box_to_open() is .Some(_) && (still.first is .Some(first) && lent.given.world.parts.awaits_none(first.view_of())) }
     let live: view map.input.LiveMap = a.own.maps.live[0]
     if live.has_to_teach() || (a.own.maps.portraits is .None && still.queue is .Some(_) && map.input.still_waits(lent.given.world)) { return true }
     let .Some(asked) = still.asked else { return false }
     !a.own.maps.is_asked_alike(asked.options, asked.reads)
 }
-/// Whether no part of these is still being read.
-priv fn map.world.World.awaits_none(world: map.world.World, steps: [map.world.Step]) -> bool { world.parts.awaits(steps).is_empty() }
 /// Asked by `App.turns` behind each turn: true ends them. A round that is to end closes its queue first, and its turns go on until the lanes are idle.
 fn App.leaves_round(mut a: App, still: MapStill) -> bool {
     if still.signs is .Some(signs) { return a.leaves_lent(still, signs) }

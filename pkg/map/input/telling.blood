@@ -73,13 +73,22 @@ fn LiveMap.stand(own: LiveMap) -> MapStands {
     let view_: view map.view.View = own.view_[0]
     let is_typing = own.over[0].controls.is_typing()
     let shown: Option<MapShown> = if view_.slot.shown is .Some(shown_hour) { .Some(MapShown { branch: shown_hour.line, hour: shown_hour.hour, is_stale: own.hour_refused is .Some(_) || view_.slot.is_behind }) } else { .None }
-    let ring: Option<draw.marks.Rect> = .None
-    if own.has_ring && own.focus.stop(own.stops) is .Some(at) { ring = .Some(own.in_window(own.stops[at].rect)) }
     MapStands {
-        shown, is_loading: !own.is_shown_whole, is_whole: own.is_whole, is_seen_whole: own.is_seen_whole, is_new: own.is_new, next_due: own.next_due(), viewer: if view_.slot.shown is .Some(shown_hour) { shown_hour.viewer } else { .None }, place: own.eye.place()
-        drawn_from: if own.eye.map.is_empty() { .None } else { place_of(own.eye.map[0].placement()) }, is_view_moving: own.eye.is_view_moving(), holds_pointer: own.steering.is_captured(), has_steering: own.eye.is_free() || own.steering.is_active() || own.focus.focused() is .None
-        has_keys: own.focus.focused() is .Some(_), is_typing, keeps_play_keys: own.focus.focused() is .Some(_) || is_typing || own.steering.is_captured() || own.eye.mode == .Walk, ring, caret: .None
+        shown, is_loading: !own.is_shown_whole, is_whole: own.is_whole, is_seen_whole: own.is_seen_whole, is_new: own.is_new, viewer: if view_.slot.shown is .Some(shown_hour) { shown_hour.viewer } else { .None }
+        drawn_from: if own.eye.map.is_empty() { .None } else { place_of(own.eye.map[0].placement()) }, is_view_moving: own.eye.is_view_moving(), holds_pointer: own.steering.is_captured(), is_typing
     }
+}
+/// Where the user put the camera, for the app's report.
+pub fn LiveMap.manual_place(own: LiveMap) -> Option<settings.map.Place> { own.eye.place() }
+/// Whether held keys steer this map.
+pub fn LiveMap.has_steering(own: LiveMap) -> bool { own.eye.is_free() || own.steering.is_active() || own.focus.focused() is .None }
+/// Whether Space and the digits belong to the map.
+pub fn LiveMap.keeps_play_keys(own: LiveMap) -> bool { own.focus.focused() is .Some(_) || own.over[0].controls.is_typing() || own.steering.is_captured() || own.eye.mode == .Walk }
+/// The control reached by keyboard, in points of the window.
+pub fn LiveMap.focus_ring(own: LiveMap) -> Option<draw.marks.Rect> {
+    if !own.has_ring { return .None }
+    let at = own.focus.stop(own.stops)?
+    .Some(own.in_window(own.stops[at].rect))
 }
 /// A rectangle of the interface in points of the window.
 fn LiveMap.in_window(own: LiveMap, rect: [f32; 4]) -> draw.marks.Rect {
@@ -92,8 +101,8 @@ fn LiveMap.is_busy(own: LiveMap) -> bool {
         // The place where the camera has come to rest is told a turn later.
         || own.resting is .Some(_) && own.resting != own.placed
 }
-/// In how many seconds it looks different by itself: the ground, the camera, windows, and the tooltip that comes or goes.
-fn LiveMap.next_due(own: LiveMap) -> Option<f32> {
+/// Seconds until the map changes by itself. Asked after `go` and again after `draw`, when the deadline can change.
+pub fn LiveMap.next_due(own: LiveMap) -> Option<f32> {
     if own.is_busy() { return .Some(0.0f32) }
     let due = own.view_[0].next_due()
     if own.look_of_pointer() is .Game { next: .Some(left), .. } {
@@ -140,13 +149,26 @@ fn LiveMap.has_all(mut own: LiveMap, world: map.world.World, first: [map.world.S
     }
     let has_models = own.is_refused(.Models) || own.view_[0].asks() is .None
     own.lacks_parts_alone = has_pictures && has_models && !own.lacks_scripts && own.is_ground_whole(world) && !own.over[0].loading_hour() && !own.over[0].loading_art() && !own.has_outdated_window(world, has_scripts) && (own.clicked is .None || own.awaits_offers())
-    let awaited = if world.has_basis() { own.needed_steps(world.basis()) } else { map.world.later([]) }
-    own.lacks_parts_alone && parts.awaits(awaited).is_empty()
+    own.is_seen_whole = false
+    if !own.lacks_parts_alone { return false }
+    if !world.has_basis() {
+        own.is_seen_whole = parts.awaits_none(map.world.later([]))
+        return own.is_seen_whole
+    }
+    let basis = world.basis()
+    let (camera, interface) = own.part_view()
+    if !(own.visible_parts is .Some(plan) && plan.matches(basis, own.choices.options, camera, interface)) {
+        own.visible_parts = .Some(map.world.VisibleParts.of(basis, own.choices.options, camera, interface))
+    }
+    own.is_seen_whole = own.visible_parts is .Some(plan) && own.sees_all(world, plan.steps)
+    if !own.is_seen_whole { return false }
+    let asked: Vec<map.world.Step> = []
+    own.add_asked_steps(mut asked)
+    parts.awaits_none(asked)
 }
 /// Behind each `has_all`. Parts that nothing asks for are not read at start; once what is needed for what is shown, hovered, clicked or opened is there, the map is whole.
 fn LiveMap.note_whole(mut own: LiveMap, given: map.view.MapGiven, first: [map.world.Step]) {
     own.is_whole = own.has_all(given.world, first, given.facts is .Some(_))
-    own.is_seen_whole = own.is_whole || own.lacks_parts_alone && own.sees_all(given.world, own.shown_steps(given.world.basis()))
 }
 /// Whether an open window was read before a part, a picture or the scripts came that it takes something from: the next answer brings it up to date. One whose reading is refused stays as it is.
 fn LiveMap.has_outdated_window(own: LiveMap, world: map.world.World, has_scripts: bool) -> bool {
@@ -157,7 +179,7 @@ fn LiveMap.has_outdated_window(own: LiveMap, world: map.world.World, has_scripts
     }
     false
 }
-fn LiveMap.sees_all(own: LiveMap, world: map.world.World, shown: [map.world.Step]) -> bool { own.lacks_parts_alone && world.parts.awaits(shown).is_empty() }
+fn LiveMap.sees_all(own: LiveMap, world: map.world.World, shown: [map.world.Step]) -> bool { own.lacks_parts_alone && world.parts.awaits_none(shown) }
 /// Whether the ground is drawn in the shape that is wanted, with the passes of all that has arrived and with every layer: a camera that moves may leave some for the next pictures. A view that
 /// lacks its passes draws nothing, or no ground, and says so nowhere else.
 fn LiveMap.is_ground_whole(own: LiveMap, world: map.world.World) -> bool {
@@ -175,7 +197,7 @@ pub fn LiveMap.is_whole_at(own: LiveMap, hour: i32) -> bool {
 }
 /// Whether it would lie under its loading cover if it were drawn now: its first picture still lacks a part.
 pub fn LiveMap.is_covered(own: LiveMap, world: map.world.World) -> bool { !own.is_shown_whole && !(world.has_basis() && has_pictures(world.parts) && own.has_first(world, own.first_steps(world.basis()))) }
-priv fn has_pictures(parts: map.world.Parts) -> bool { if parts.sprites.is_empty() { parts.awaits([map.world.Step.Sprites]).is_empty() } else { !parts.sprites[0].is_waiting() } }
+priv fn has_pictures(parts: map.world.Parts) -> bool { if parts.sprites.is_empty() { parts.awaits_none([map.world.Step.Sprites]) } else { !parts.sprites[0].is_waiting() } }
 /// Whether models that this hour shows are still being read: drawn now, the map would stand without them for some pictures.
 pub fn LiveMap.lacks_models(own: LiveMap) -> bool { !own.is_refused(.Models) && (own.view_[0].asks() is .Some(_) || std.slice.any(own.under_way, { held => held.asked == .Models })) }
 /// The parts that have arrived and that the view has no passes for. What the card refused is said in words, and nobody waits for it.
@@ -189,11 +211,16 @@ fn LiveMap.has_first(own: LiveMap, world: map.world.World, first: [map.world.Ste
 }
 /// The parts that the cover waits for from where the camera stands now.
 fn LiveMap.first_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> { map.world.before_picture(own.shown_steps(basis)) }
-/// All parts that the camera shows from there.
-fn LiveMap.shown_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> {
+priv fn LiveMap.part_view(own: LiveMap) -> (map.layers.run.Heights, bool) {
     let target: Option<f32> = if own.eye.motion.target() is .Some(place) { .Some(place.height) } else { .None }
     let has_interface = !(own.at is .Film(_)) && (!own.eye.is_free() || own.eye.has_overlays)
-    map.world.needed(basis, own.choices.options, map.layers.run.Heights { height: own.view_[0].camera.height, target }, has_interface)
+    (map.layers.run.Heights { height: own.view_[0].camera.height, target }, has_interface)
+}
+/// The loader can ask before the next picture has refreshed the plan.
+fn LiveMap.shown_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> {
+    let (camera, interface) = own.part_view()
+    if own.visible_parts is .Some(plan) && plan.matches(basis, own.choices.options, camera, interface) { return plan.steps.clone() }
+    map.world.needed(basis, own.choices.options, camera, interface)
 }
 /// All parts that what is shown, hovered or opened needs. Parts that nothing asks for are not read.
 pub fn LiveMap.needed_steps(own: LiveMap, basis: map.world.Basis) -> Vec<map.world.Step> {
@@ -242,7 +269,7 @@ pub fn LiveMap.wants_compare(own: LiveMap) -> bool {
     own.ear.at is .Some(_) || !own.card.wanted.is_empty() || !own.card.asked.is_empty() || own.clicked is .Some(_) || own.over[0].any_open() || own.limits.is_wanted || own.wants_proof
 }
 /// A part that could not be read has come as well.
-fn has_come(parts: map.world.Parts, first: [map.world.Step], without_passes: [map.world.Step]) -> bool { parts.awaits(first).is_empty() && !std.slice.any(without_passes, { step => std.slice.any(first, { own => own == step }) }) }
+fn has_come(parts: map.world.Parts, first: [map.world.Step], without_passes: [map.world.Step]) -> bool { parts.awaits_none(first) && !std.slice.any(without_passes, { step => std.slice.any(first, { own => own == step }) }) }
 
 fn LiveMap.look_of_pointer(own: LiveMap) -> PointerLook from { own } { own.look_of_pointer_at(own.seconds) }
 fn LiveMap.look_of_pointer_at(own: LiveMap, seconds: f64) -> PointerLook from { own } {

@@ -7,7 +7,7 @@
 /// ```blood
 /// // step 3 of a turn: what the router says for the map's place, an `ui.route.Sense.INNER`
 /// for own in told { if own is .Into { key, what } && key == MAP { let is_used = live.hear(what, area, seconds) } }
-/// if live.stands().has_steering { live.steer(events, seconds) }
+/// if live.has_steering() { live.steer(events, seconds) }
 /// // step 6
 /// let gone = live.go(given, source, now, wants, mut card, mut ring)?
 /// while live.next_change() is .Some(change) { app.act(.Map(place, .Changed(settings.map.Changed { token, generation, change }))) }
@@ -108,15 +108,11 @@ pub struct MapShown { pub branch: u64, pub hour: i32, pub is_stale: bool }
 /// How the map stands after `go`. Copied: ask it as often as you like.
 ///
 /// `is_loading`: the first picture lacks something that it waits for, and the cover lies over the map. `is_whole`: everything that belongs to this hour is in the picture, so that a report,
-/// a script or a film may take it. `is_seen_whole`: the same but for parts of the still map that this camera doesn't show and that are still to be read. `is_new`: the picture differs from the one that was sent last, so its whole box is news for `draw.card.News`. `next_due`: in how many seconds it looks
-/// different although nobody does anything, 0 for the next picture; behind `draw` it is another one than behind `go`.
+/// a script or a film may take it. `is_seen_whole`: the same but for parts of the still map that this camera doesn't show and that are still to be read. `is_new`: the picture differs from the one that was sent last, so its whole box is news for `draw.card.News`.
 ///
-/// `viewer`: the slot of the country that looks at this hour, for `map.view.PastAsk.countries`. `place`: where the user has put the camera, for what is kept; none while nobody has moved it or it walks. `drawn_from`: where the map's own camera stands, also while somebody flies or walks and the picture is drawn from elsewhere. `is_view_moving`: the picture is seen from another place or to another side than the one before, whoever leads the camera.
+/// `viewer`: the slot of the country that looks at this hour, for `map.view.PastAsk.countries`. `drawn_from`: where the map's own camera stands, also while somebody flies or walks and the picture is drawn from elsewhere. `is_view_moving`: the picture is seen from another place or to another side than the one before, whoever leads the camera.
 ///
-/// `holds_pointer`: it wants the whole pointer (`window.Ask.Hold`), for looking around. `has_steering`: keys that are held down mean something in it, so it wants `steer`. `has_keys`: the
-/// keyboard rests on one of its controls: ask it after `Inner.Tab`, and let the router go on (`Router.leave`) if not. `is_typing`: letters go into its search, with the caret at `caret`,
-/// for `window.Ask.Write`. `keeps_play_keys`: Space and the digits are its own now. `ring`: the control that has the keyboard, if it was led there by keys. Both boxes are in points of the
-/// window.
+/// `holds_pointer`: it wants the whole pointer (`window.Ask.Hold`), for looking around. `is_typing`: letters go into its search.
 @derive(Copy, Eq)
 pub struct MapStands {
     pub shown: Option<MapShown> = .None
@@ -124,18 +120,11 @@ pub struct MapStands {
     pub is_whole: bool = false
     pub is_seen_whole: bool = false
     pub is_new: bool = false
-    pub next_due: Option<f32> = .None
     pub viewer: Option<u32> = .None
-    pub place: Option<settings.map.Place> = .None
     pub drawn_from: Option<settings.map.Place> = .None
     pub is_view_moving: bool = false
     pub holds_pointer: bool = false
-    pub has_steering: bool = false
-    pub has_keys: bool = false
     pub is_typing: bool = false
-    pub keeps_play_keys: bool = false
-    pub ring: Option<draw.marks.Rect> = .None
-    pub caret: Option<draw.marks.Rect> = .None
 }
 
 /// How the pointer looks over the map: one of the system's, or one of the game's own with its hot spot, which some change by themselves in `next` seconds. The Rust app works the game's
