@@ -515,7 +515,7 @@ priv fn write_short_epochs(path: str, hours: i32) needs { record.write.Writing }
     let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.CloseRules { hourly: short, daily: short, rare: short })?
     defer writer.close()
     let run = begin(mut writer, 0, BEGAN)?
-    write_hours(mut writer, run, BEGAN, BEGAN + hours, std.i32.MAX)?
+    write_hours(mut writer, run, BEGAN, BEGAN + hours, std.i32.MAX, 60)?
     writer.finish_run(0, [])?
     writer.commit()?
 }
@@ -524,6 +524,8 @@ priv fn write_short_epochs(path: str, hours: i32) needs { record.write.Writing }
 priv fn fill_for_play(mut history: History, mut plan: FillPlan, on: record.file.Recording, asked: record.file.RunHour, until: i32, most: u64) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     let near = PieceNear { asked, direction: 1, until: .Some(until) }
     for _ in 0..most {
+        // As slow as a disk and a computer can be: each piece has one section, or a few.
+        for _ in 0..12 { plan.halve() }
         if plan.is_done() || !plan.is_due_at_rest(asked, .None, until) { return true }
         let piece = plan.next_piece_near(history, on, record.write.Stop.new(), Wanted.nothing(), near)
         if !history.take_piece(mut plan, piece) { return false }
@@ -551,7 +553,6 @@ test "a play that gets slower at the same hour still gets all it comes to, and t
             let history = History.fill(on, Wanted.nothing(), all, FAR_SHARE)
             let plan = history.plan_fill(on, [Need { wanted: first.clone(), share: FAR_SHARE }, Need { wanted: all.clone(), share: NEAR_SHARE }], asked, 1)
             assert history.begin_fill(mut plan)
-            for _ in 0..12 { plan.halve() }
             // So many pieces for a fast play, then for a slow one.
             let _ = fill_for_play(mut history, mut plan, on, asked, BEGAN + 2_000, taken)
             assert fill_for_play(mut history, mut plan, on, asked, BEGAN + 300, 2_000)
