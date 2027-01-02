@@ -253,6 +253,7 @@ pub fn answers_among(on: record.file.Recording, kept: record.hour.Kept, found: [
         out.hours[hour].turn_to(out.known.of[known].tables)
         let earlier = hours.find_index({ at => ask.looks_back_to(at) }) ?? hours.len()
         if earlier < hours.len() { out.hours[earlier].turn_to(out.known.of[known].tables) }
+        out.desks[hour].go_on_by_words(out.hours[hour], out.known.of[known].desk, ask.at)
         out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, ask.at)
         let kept = out.take_kept(place, ask, found)
         let next = if earlier < hours.len() { answer_of(out.hours[hour], out.desks[hour], out.known.of[known].figures, found, entries, of_line, ask, .Some(out.hours[earlier]), mut kept) } else { answer_of(out.hours[hour], out.desks[hour], out.known.of[known].figures, found, entries, of_line, ask, .None, mut kept) }
@@ -281,6 +282,7 @@ priv fn Answers.work_side_by_side(mut out: Answers, found: [Found], entries: [En
         }
         if !asked { continue }
         out.hours[hour].turn_to(facts.kit.wanted(fields))
+        out.desks[hour].go_on_by_words(out.hours[hour], parts, hours[hour])
         out.desks[hour].lay(out.hours[hour], parts, hours[hour])
     }
     let cells = Vec.new_linear<std.sync.Mutex<AnswerKept>>()
@@ -804,6 +806,7 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             book = facts.kit.NameBook.new()
             fail why
         } }
+        desk.go_on_by_words(tables, known.of[own].desk, answer.at)
         desk.lay(tables, known.of[own].desk, answer.at)
         let names = named(tables, desk, found, dataset, answer, unnamed)
         // Texts that follow from the state of the world wait for it.
@@ -926,6 +929,7 @@ pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
     if look is .None {
         out.borrow_hour(lent, hour)
         out.hours[hour].bring(on, kept, out.known.of[known].names, at)?
+        out.desks[hour].go_on_by_words(out.hours[hour], out.known.of[known].desk, at)
         out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, at)
     }
     let (tables, desk): (view facts.kit.Tables, view facts.shared.Desk) = if look is .Some(own) { (own.tables, own.desk) } else { (out.hours[hour], out.desks[hour]) }
@@ -953,6 +957,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
     if look is .None {
         out.borrow_hour(lent, hour)
         out.hours[hour].bring(on, kept, out.known.of[known].keys, at)?
+        out.desks[hour].go_on_by_words(out.hours[hour], out.known.of[known].desk, at)
         out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, at)
     }
     let (tables, desk): (view facts.kit.Tables, view facts.shared.Desk) = if look is .Some(own) { (own.tables, own.desk) } else { (out.hours[hour], out.desks[hour]) }

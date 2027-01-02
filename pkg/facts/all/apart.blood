@@ -38,6 +38,7 @@ pub fn Answers.bring_names(mut out: Answers, on: record.file.Recording, kept: re
         out.hours[hour].bring(on, kept, read, own)?
         let parts: Vec<facts.shared.DeskPart> = []
         for place in places.rows { if out.of[place].hour == hour { let known = out.known.place(out.of[place].dataset); for part in out.known.of[known].desk { if !parts.contains(part) { parts.push(part) } } } }
+        out.desks[hour].go_on_by_words(out.hours[hour], parts, own)
         out.desks[hour].lay(out.hours[hour], parts, own)
     }
 }
@@ -65,7 +66,7 @@ struct Look { tables: view facts.kit.Tables, desk: view facts.shared.Desk }
 /// What a task looks at for these columns and parts: that of the answers that stayed (`lent`), if it is all there.
 fn look_at_lent(lent: Option<view Answers>, hour: u64, at: record.file.RunHour, wanted: [facts.kit.Wanted], parts: [facts.shared.DeskPart]) -> Option<Look> from { lent } {
     let .Some(stayed) = lent else { return .None }
-    if hour >= stayed.hours.len() || hour >= stayed.desks.len() || !stayed.hours[hour].shows(wanted, at) || !stayed.desks[hour].is_ready(parts, at) { return .None }
+    if hour >= stayed.hours.len() || hour >= stayed.desks.len() || !stayed.hours[hour].can_be_looked_at(wanted, at) || !stayed.desks[hour].is_ready(parts, at) { return .None }
     .Some(Look { tables: stayed.hours[hour], desk: stayed.desks[hour] })
 }
 /// Takes what this task names by at an hour for itself, once.

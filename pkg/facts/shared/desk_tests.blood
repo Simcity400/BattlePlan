@@ -36,7 +36,7 @@ test "words that come, go and are spelled otherwise are found as in a list that 
         let table = facts.kit.made_table([LITERAL], .Complete, made)
         for row in 0..rows.len() { if rows[row].is_empty() { table = facts.kit.without(move table, row) } }
         let tables = facts.kit.standing(at.to_i32(), [LITERAL], [table])
-        if at > 0 && words.take(tables.at(facts.kit.LEXICAL_TOKENS), hours[at].1.to_vec()) { taken += 1 } else { words.follow(tables) }
+        if at > 0 && words.go_on_by(tables.at(facts.kit.LEXICAL_TOKENS), hours[at].1.to_vec()) { taken += 1 } else { words.follow(tables) }
         let fresh = Words.nothing()
         fresh.follow(tables)
         for name in ["gun", "tank", "ship", "ship_2", "plane"] {
