@@ -69,7 +69,8 @@ fn commanders(options: views.shared.Options, on: views.shared.Ground, mut work: 
     lacks_of(options, work.answer(0)?.population, "commander", "commanders", "placed", mut table)
     table.spec.empty = .Some(widget.table.NoRows { message: "No Commanders" })
     let wanted = wanted_slots(options, on)
-    let stamps = views.shared.begin_rows(on, options, [0], mut work, mut table)?
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(0)?.keys.len()]
+    let stamps = views.shared.begin_rows(on, options, [(0, every)], mut work, mut table)?
     let has_battles = work.answer_or_why(1) is .Ok(_)
     if work.answer_or_why(1) is .Err(missing) { stamps.add(missing.why.text()) }
     let careers = views.shared.RowStamps.of(work.given(1).answer)

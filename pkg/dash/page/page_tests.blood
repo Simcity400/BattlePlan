@@ -190,6 +190,26 @@ test "a completed table with no rows still has its picture" {
     bodies.tables.push(move table)
     assert bodies.refused() is .None
 }
+/// A table with one row, which says this.
+priv fn one_row(hour: i32, count: i64) -> widget.table.Model {
+    let table = widget.table.Builder.new(hour)
+    let losses = table.figures("losses", "Losses", .Integer)
+    let line = widget.table.Line.new("own")
+    line.stamp = count.to_u64()
+    line.amount(losses, .Known(value.number.Fixed.integer(count)))
+    table.push(move line)
+    table.build() catch { _ => { assert false; return widget.table.Model.empty() } }
+}
+test "a table that another one replaced before it was drawn lends its rows to the next one" {
+    let bodies = Bodies.new([])
+    for hour in 1..5i32 {
+        bodies.take(.Table(Box.new(one_row(hour, hour.to_i64()))), false)
+        assert [model.hour for model in bodies.spare] == (if hour == 1 { Vec<i32>.new() } else if hour == 2 { [1] } else { [hour - 2, hour - 1] })
+    }
+    // The hour that stood behind it comes before it was drawn as well.
+    bodies.take(.Table(Box.new(one_row(5, 5))), true)
+    assert bodies.step_on() && [model.hour for model in bodies.spare] == [3i32, 4]
+}
 test "a card carried to another hour keeps its meters at the same hour as a fresh card" {
     let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Progress" } }
     let gauge = widget.card.Gauge { figure: widget.family.counted(2), max: widget.family.counted(10) }

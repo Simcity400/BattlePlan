@@ -16,7 +16,7 @@ pub struct Source { pub model: Model, pub next: Option<Model> = .None, pub aroun
 pub fn Source.nothing() -> Source { Source { model: Model.empty() } }
 /// `shown`: what is on the sheet. `coming`: what the next build puts there, if `has_other`. `number` counts the sources; at 0 there is none
 /// yet. `shown_number` is that of the one on the sheet. `is_next_other`: only what `shown` says of the next hour is another thing than on the sheet. `foot`: what was said last below it, and for which stamp.
-pub struct Table { pub role: u16 = 0, pub widget: widget.core.Widget, pub laid: Option<Laid>, pub state: TableState, priv shown: Source, priv coming: Source, priv has_other: bool, priv is_next_other: bool, priv number: u64, priv shown_number: u64, priv serial: u64, priv foot: Option<(draw.marks.Stamp, widget.core.Foot)> }
+pub struct Table { pub role: u16 = 0, pub widget: widget.core.Widget, pub laid: Option<Laid>, pub state: TableState, priv shown: Source, priv coming: Source, priv has_other: bool, priv is_next_other: bool, priv number: u64, priv shown_number: u64, priv serial: u64, priv foot: Option<(draw.marks.Stamp, widget.core.Foot)>, pub undrawn: Vec<Model> = [] }
 pub fn Table.new() -> Table { Table { widget: widget.core.Widget.new(), laid: .None, state: TableState {}, shown: Source.nothing(), coming: Source.nothing(), has_other: false, is_next_other: false, number: 0, shown_number: 0, serial: 0, foot: .None } }
 
 /// Lets go of the rows, layout and sheet while keeping what the user scrolled, sorted or filtered (`state`).
@@ -30,12 +30,14 @@ pub fn Table.let_go(mut table: Table) {
     table.number = 0
     table.shown_number = 0
     table.foot = .None
+    table.undrawn = []
 }
 
-/// Shows this from the next build on.
+/// Shows this from the next build on. One that no build came for lends its rows to the next model like one that was seen (`undrawn`).
 pub fn Table.show(mut table: Table, move source: Source) {
     table.number += 1
-    table.coming = move source
+    let Source { model: before, .. } = std.mem.replace(mut table.coming, source)
+    if table.has_other && before.lends_rows() { table.undrawn = [before] }
     table.coming.list_designs(table.role)
     table.has_other = true
 }

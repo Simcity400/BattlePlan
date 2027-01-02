@@ -101,6 +101,13 @@ fn rows_keyed(keys: [str], tag: str) -> Vec<u64> {
 }
 /// Which rows are shown, and the tags that have none of their own.
 priv struct ShownRows { places: Vec<u64>, missing: Vec<str> }
+/// Where a source has the countries that the table shows.
+priv fn rows_shown(rows: [BoardRow], picked: ShownRows, source: BoardSource) -> Vec<u32> {
+    let own: Vec<u32> = []
+    for place in picked.places { if source.rows.get_cloned(rows[place].key) is .Some(at) { own.push(at.to_u32()) } }
+    own
+}
+
 priv fn shown_board(options: views.shared.Options, rows: [BoardRow], keys: [str]) -> ShownRows {
     let chosen = options.countries(views.shared.COUNTRIES)
     let wanted = chosen.to_vec()
@@ -175,16 +182,16 @@ fn scoreboard_table(options: views.shared.Options, on: views.shared.Ground, mut 
 
     let has_f = factories.refused is .None
     let has_c = casualties.refused is .None
-    let live: Vec<u64> = [0]
+    let picked = shown_board(options, rows, keys)
+    let live: Vec<(u64, Vec<u32>)> = [(0, rows_shown(rows, picked, board))]
     let f_at: u64 = 1
-    if has_f { live.push(1) }
+    if has_f { live.push((1, rows_shown(rows, picked, factories))) }
     let c_at: u64 = live.len()
-    if has_c { live.push(2) }
+    if has_c { live.push((2, rows_shown(rows, picked, casualties))) }
     let stamps = views.shared.begin_rows(on, options, live, mut work, mut table)?
     if factories.refused is .Some(why) { stamps.add("1:$why") }
     if casualties.refused is .Some(why) { stamps.add("2:$why") }
 
-    let picked = shown_board(options, rows, keys)
     let need0: Vec<u32> = []
     let need1: Vec<u32> = []
     let need2: Vec<u32> = []

@@ -275,13 +275,16 @@ priv fn family_part(answer: facts.kit.Answer, names: facts.kit.PartNames, at: u6
 
 /// What a picture of before leaves for the next one of the same widget: the summed steps of a chart and of lanes, and older models of a table, whose rows the next one takes over. Only the builders in
 /// `views.shared` look into it. Each stands in a list, so that it is never copied.
-pub struct Memory { charts: Vec<ChartMemory> = [], lanes: Vec<LanesMemory> = [], order: Vec<LaneOrder> = [], tables: Vec<widget.table.Model> = [] }
+pub struct Memory { charts: Vec<ChartMemory> = [], lanes: Vec<LanesMemory> = [], order: Vec<LaneOrder> = [], tables: Vec<widget.table.Model> = [], names: Vec<RowNames> = [] }
 /// Nobody looks at the widget for now.
-pub fn Made.without_spares(move given: Made) -> Made { let made = given; made.memory.tables = []; made }
-/// Models of a table that were shown and are not any more: the next one takes over their rows (`begin_rows`). Two are enough, for the hour and the one after it.
+pub fn Made.without_spares(move given: Made) -> Made { let made = given; made.memory.tables = []; made.memory.names = []; made }
+/// Models of a table that were shown and are not any more: the next one takes over their rows (`begin_rows`). Two are enough, for the hour and the one after it: the newest, whose rows say most of what the next one says.
 pub fn Made.with_spares(move given: Made, move models: Vec<widget.table.Model>) -> Made {
     let made = given
-    for model in move models { if made.memory.tables.len() < 2 { made.memory.tables.push(model) } }
+    for model in move models {
+        if made.memory.tables.len() == 2 { let _ = made.memory.tables.try_remove(0) }
+        made.memory.tables.push(model)
+    }
     made
 }
 

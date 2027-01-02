@@ -1,7 +1,7 @@
 /// Rows of a table that stay from hour to hour. A table over all countries has thousands of them, and an hour changes a few: only those are named and written anew.
 ///
 ///     table.sort(..)                                                            // behind the last column
-///     let stamps = views.shared.begin_rows(on, options, [0], mut work, mut table)?
+///     let stamps = views.shared.begin_rows(on, options, [(0, every)], mut work, mut table)?
 ///     for row in .. {
 ///         let into = stamps.row()
 ///         stamps.of[0].feed(work.answer(0)?, row, mut into)                       // everything that the row is made of
@@ -11,26 +11,48 @@
 /// The names are the dear part, so a view goes through its rows twice: once to see which have changed, then `Work.names` for these alone, and once to put all in.
 namespace views.shared
 
-/// What stands for one answer's rows. `words`, `sayings`: a number for each text that its rows point at, because an answer an hour later may have them at other places.
-pub struct RowStamps { words: Vec<u64>, sayings: Vec<u64> }
+/// What stands for one answer's rows. `words`, `sayings`: a number for each text that its rows point at, because an answer an hour later may have them at other places. `told`: by row what its names are made from and
+/// what they say, 0 for a row that nobody asked to be named.
+pub struct RowStamps { words: Vec<u64>, sayings: Vec<u64>, told: Vec<u64> }
 /// `all`: what all rows of the table rest on, `of`: by question of the view.
 pub struct TableStamps { all: draw.marks.Digest, pub of: Vec<RowStamps> }
+/// What the names of a question's rows say, by what they are made from (`RowStamps.ids`), and for how long that is known. Behind that hour each is looked at once more: somebody in the world got another name, and hardly ever one of these.
+struct RowNames { ask: u64, naming: draw.marks.Stamp, run: u32, held: record.hour.Held, said: Map<u64, u64> }
 
-/// Gives the table the rows of an older one of the same widget. `asks`: the questions whose rows and names are shown. What the whole table rests on goes into every row's number: the options, where the
-/// names come from, what countries are called, and in which hours the names are right. Not for a dataset with names that are right for one hour only (`facts.kit.Names.only_now`): that is not known before they are made.
-pub fn begin_rows(on: Ground, options: Options, asks: [u64], mut work: Work, mut table: widget.table.Builder) -> TableStamps needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+/// Gives the table the rows of an older one of the same widget. `asks`: the questions whose names are shown, each with the rows that the table is made of. What the whole table rests on goes into every row's number: the options, where the
+/// names come from, and what countries are called. What a row is called goes into that row's alone.
+pub fn begin_rows(on: Ground, options: Options, asks: [(u64, Vec<u32>)], mut work: Work, mut table: widget.table.Builder) -> TableStamps needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
     let all = draw.marks.Digest.new()
     all.u64(options.stamp().bits)
     all.u64(on.naming.bits)
     all.u32(on.at.run)
     draw.marks.Keyed.feed(on.world.held().from, mut all)
     let stamps = TableStamps { all, of: [] }
-    for ask in asks {
-        let names = Work.names(on, mut work, ask, [])?
-        draw.marks.Keyed.feed(names.held.from, mut stamps.all)
-        stamps.of.push(RowStamps.of(work.given(ask).answer))
-    }
+    for own in asks { stamps.of.push(named_rows(on, own.0, own.1, mut work)?) }
     if move work.memory.tables.try_pop() is .Some(older) { table.go_on_from(older) }
+    stamps
+}
+priv fn named_rows(on: Ground, ask: u64, rows: [u32], mut work: Work) -> RowStamps needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let stamps = RowStamps.of(work.given(ask).answer)
+    let ids: Vec<u64> = [stamps.ids(work.given(ask).answer, row.to_u64()) for row in rows]
+    let known = RowNames { ask, naming: on.naming, run: on.at.run, held: record.hour.Held.EVER, said: Map.new() }
+    let at = work.memory.names.find_index({ own => own.ask == ask }) ?? work.memory.names.len()
+    if move (try work.memory.names.remove(at)) is .Ok(before) {
+        if before.naming == on.naming && before.run == on.at.run && before.held.holds(on.at.hour) { known = before }
+    }
+    let (fresh, unnamed): (Vec<u64>, Vec<u32>) = ([], [])
+    for place in 0..rows.len() { if !known.said.contains(ids[place]) { fresh.push(ids[place]); unnamed.push(rows[place]) } }
+    let names = Work.names(on, mut work, ask, unnamed)?
+    known.held = known.held.and(names.held)
+    for place in 0..fresh.len() { known.said.insert(fresh[place], names.mark_at(place)) }
+    stamps.told = Vec.filled(work.given(ask).answer.keys.len(), 0u64)
+    for place in 0..rows.len() {
+        let into = draw.marks.Digest.new()
+        into.u64(ids[place])
+        into.u64(known.said.get_cloned(ids[place]) ?? 0)
+        stamps.told[rows[place].to_u64()] = std.num.max(into.finish(), 1)
+    }
+    work.memory.names.push(known)
     stamps
 }
 /// The number of a row, to be fed with what it is made of.
@@ -45,13 +67,11 @@ priv fn number_of(text: str, kind: u64) -> u64 {
     own.finish()
 }
 pub fn RowStamps.of(answer: facts.kit.Answer) -> RowStamps {
-    RowStamps { words: [number_of(word, 0) for word in answer.words], sayings: [number_of(saying.reason.text(), std.arena.Ordinal.index(saying.remark) * 2 + (if saying.reason.wording() == .Label { 1 } else { 2 })) for saying in answer.sayings] }
+    RowStamps { words: [number_of(word, 0) for word in answer.words], sayings: [number_of(saying.reason.text(), std.arena.Ordinal.index(saying.remark) * 2 + (if saying.reason.wording() == .Label { 1 } else { 2 })) for saying in answer.sayings], told: [] }
 }
-/// Everything that the answer says of a row: its key, its figures and what its names are made from.
-pub fn RowStamps.feed(stamps: RowStamps, answer: facts.kit.Answer, row: u64, mut into: draw.marks.Digest) {
-    into.u64(answer.keys[row].high)
-    into.u64(answer.keys[row].low)
-    for column in 0..answer.figures.len() { stamps.figure(answer, column, row, mut into) }
+/// What the names of a row are made from.
+priv fn RowStamps.ids(stamps: RowStamps, answer: facts.kit.Answer, row: u64) -> u64 {
+    let into = draw.marks.Digest.new()
     let ids = answer.ids.len() / answer.keys.len()
     for at in row * ids..(row + 1) * ids {
         match answer.ids[at] {
@@ -61,6 +81,15 @@ pub fn RowStamps.feed(stamps: RowStamps, answer: facts.kit.Answer, row: u64, mut
             .Said(said) => { into.u64(3); into.u64(stamps.sayings[said.to_u64() - 1]) }
         }
     }
+    into.finish()
+}
+/// Everything that the answer says of a row: its key, its figures, what its names are made from and what they say. One of the rows that `begin_rows` was given.
+pub fn RowStamps.feed(stamps: RowStamps, answer: facts.kit.Answer, row: u64, mut into: draw.marks.Digest) {
+    into.u64(answer.keys[row].high)
+    into.u64(answer.keys[row].low)
+    for column in 0..answer.figures.len() { stamps.figure(answer, column, row, mut into) }
+    assert stamps.told[row] != 0
+    into.u64(stamps.told[row])
     let first = answer.loose.view_of().partition_point({ own => own.row.to_u64() < row })
     for at in first..answer.loose.len() {
         let own = answer.loose[at]
