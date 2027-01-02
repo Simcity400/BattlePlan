@@ -203,12 +203,16 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
     let largest: u64 = 0
     loop {
         let at = next.fetch_add(1, .Relaxed)
-        if at >= jobs.len() || stop.is_asked() { return (out, unpacked) }
+        if at >= jobs.len() || stop.is_asked() {
+            if lately is .Some(shelf) { walker.hand_over(shelf, mut unpacked) }
+            return (out, unpacked)
+        }
         // The jobs grow smaller and what is held more: what larger ones asked for goes back.
         let weight: u64 = 0
         for number in jobs[at] { weight = std.num.max(weight, found.epochs[due[number.to_u64()].to_u64()].place.entry.changes.to_u64()) }
         if 2 * weight < largest {
             largest = weight
+            if lately is .Some(shelf) { walker.hand_over(shelf, mut unpacked) }
             walker.let_go()
             room = Room.new()
             sides = SidesHeard.new()
@@ -218,10 +222,8 @@ priv fn read_jobs(container: record.file.Container, found: Inputs, rules: Rules,
             let epoch: view Epoch = found.epochs[due[number.to_u64()].to_u64()]
             let wanted = found.wanted[epoch.input]
             let (first, last) = (epoch.place.entry.first, epoch.place.entry.last)
-            let extent = epoch.place.parts[0].section.extent
-            if lately is .Some(shelf) { walker.begin_on(extent, shelf) }
+            if lately is .Some(shelf) { walker.begin_on(epoch.place.parts[0].section.extent, shelf, mut unpacked) }
             let made = try read_epoch(container, epoch.place, epoch.chunks, wanted, rules, only, mut walker, mut room, mut sides)
-            if lately is .Some(shelf) { walker.note(extent, shelf, mut unpacked) }
             match move made {
                 .Ok(parts) => {
                     let part: u64 = 0

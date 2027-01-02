@@ -808,13 +808,13 @@ priv const GIVE_BACK_EVERY: f64 = 1.0
 priv const GIVE_BACK_EVERY_NS: u64 = 1_000_000_000
 /// So long, in seconds, the map's camera has to have stood: the next notch of the wheel comes sooner.
 const CAMERA_RESTS: f64 = 0.5
-/// Whether it goes back now. Windows' heap is locked meanwhile, and whoever allocates waits, up to 19 ms with 300 MB held: so never while something glides or a button is down, as at the timeline, nor while the map's camera glides or has only just come to rest. While the campaign plays only
+/// Whether it goes back now. Windows' heap is locked meanwhile, and whoever allocates waits, up to 19 ms with 300 MB held: so never while something glides or a button is down, as at the timeline, nor while the map's camera glides or has only just come to rest, nor while somebody who sees the map waits for an hour on it. While the campaign plays only
 /// behind a turn that made no picture: behind one that did the next one is made at once.
 fn App.gives_back(mut a: App) -> bool needs { std.sys.Clock } {
     let wall = std.sys.Clock.now()
     let by_clock = a.clock.now - a.clock.gave_back >= GIVE_BACK_EVERY
     let by_wall = !a.is_windowed && wall.saturating_sub(a.clock.gave_back_wall) >= GIVE_BACK_EVERY_NS
-    if !(by_clock || by_wall) || a.shell.is_down || (a.is_windowed && a.is_gliding()) || (a.is_playing() && a.clock.has_drawn) || a.clock.now - a.own.maps.moved_at < CAMERA_RESTS { return false }
+    if !(by_clock || by_wall) || a.shell.is_down || (a.is_windowed && a.is_gliding()) || (a.is_playing() && a.clock.has_drawn) || a.clock.now - a.own.maps.moved_at < CAMERA_RESTS || (a.shell.is_told_seen && a.expects_sought()) { return false }
     a.clock.gave_back = a.clock.now
     a.clock.gave_back_wall = wall
     true

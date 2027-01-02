@@ -468,3 +468,27 @@ test "a page of epochs that could not be read is read again when the epochs are 
         assert read(on, Kept.nothing(), [stock(.All)], at)[0].standing == .Complete
     }
 }
+
+test "who reads hour after hour keeps every section that he has unpacked, and unpacks none of them for the same hour again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        // All columns of the run: many share a section, and its threads go from a large one to a small one.
+        let wishes: Vec<Wish> = [Wish { table: table.table, fields: [column.field for column in table.columns if column.field is .Value(_)], rows: .All } for table in run.tables if table.shape == .State]
+        let shelf = record.file.Shelf.empty()
+        for hour in [run.first + 700, run.first + 701, run.first + 1_500] {
+            let at = [record.file.RunHour { run: run.run, hour }]
+            let right = read(on, Kept.nothing(), wishes, at)
+            let (first, told) = read_near(on, Kept.nothing(), wishes, at, .Some(shelf), .None)
+            let used = told.used.clone()
+            shelf.follow(move told)
+            assert !used.is_empty() && used.all({ extent => shelf.holds(extent) }) && shelf.raw_bytes() > 0
+            let (again, rest) = read_near(on, Kept.nothing(), wishes, at, .Some(shelf), .None)
+            assert rest.read.raw_bytes() == 0
+            for i in 0..wishes.len() { assert first[i].standing == right[i].standing && same_cells(first[i], right[i]) && same_cells(again[i], right[i]) }
+        }
+    }
+}

@@ -203,9 +203,11 @@ pub fn Walker.let_go(mut walker: Walker) {
     walker.trace = Trace.new()
 }
 
-/// Goes to a section that `shelf` holds, so that the walk doesn't read it. Behind the walk `note` says what it has read itself.
-pub fn Walker.begin_on(mut walker: Walker, extent: Extent, shelf: Shelf) {
+/// Before the walk reads an epoch of this section, for whoever keeps the sections of an hour for the next one: hands over the one before, and takes this one from `shelf` if that holds it. Behind the last one `hand_over`.
+pub fn Walker.begin_on(mut walker: Walker, extent: Extent, shelf: Shelf, mut unpacked: Unpacked) {
     if walker.opened.at == .Some(extent) { return }
+    walker.hand_over(shelf, mut unpacked)
+    unpacked.used.push(extent)
     let .Some(raw) = shelf.bytes_of(extent) else { return }
     walker.opened.at = .Some(extent)
     walker.opened.size = raw.len()
@@ -215,10 +217,14 @@ pub fn Walker.begin_on(mut walker: Walker, extent: Extent, shelf: Shelf) {
     }
     walker.shared = .None
 }
-pub fn Walker.note(walker: Walker, extent: Extent, shelf: Shelf, mut unpacked: Unpacked) {
-    if !unpacked.used.is_empty() && unpacked.used[unpacked.used.len() - 1] == extent { return }
-    unpacked.used.push(extent)
-    if walker.opened.at == .Some(extent) && !shelf.holds(extent) && !unpacked.read.holds(extent) { unpacked.read.take(extent, walker.opened.raw().to_vec()) }
+/// The section at hand goes to `unpacked` as it lies there, if the walk has read it itself. Nothing is copied.
+pub fn Walker.hand_over(mut walker: Walker, shelf: Shelf, mut unpacked: Unpacked) {
+    let .Some(extent) = walker.opened.at else { return }
+    if shelf.holds(extent) { return }
+    let Opened { room, size, .. } = std.mem.replace(mut walker.opened, Opened.nothing())
+    room.truncate(size)
+    unpacked.read.take(extent, room)
+    walker.shared = .None
 }
 
 /// Takes `raw` for the section at `extent`, which the first part of an epoch lies in, or a later one. This is how the walk is tried

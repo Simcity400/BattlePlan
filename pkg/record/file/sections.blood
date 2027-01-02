@@ -204,9 +204,11 @@ priv fn Shelf.push(mut shelf: Shelf, extent: Extent, move section: Section) {
 }
 
 fn Shelf.take(mut shelf: Shelf, extent: Extent, move raw: Vec<u8>) {
-    let more = Shelf.empty()
-    more.push(extent, .Raw(move raw))
-    shelf.join(move more)
+    if shelf.holds(extent) { return }
+    let at = shelf.extents.view_of().partition_point({ own => own.offset < extent.offset || own.offset == extent.offset && own.stored < extent.stored })
+    // No place lies behind the end.
+    let _ = try shelf.extents.insert(at, extent)
+    let _ = try shelf.held.insert(at, .Raw(move raw))
 }
 
 /// Takes in the sections of another one. Nothing is read or copied.
