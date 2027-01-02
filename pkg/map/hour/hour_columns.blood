@@ -292,6 +292,8 @@ fn HourColumns.mixes(columns: HourColumns, history: History, chosen: Chosen) -> 
 }
 /// Whether some of its tables count their rows otherwise than the history does.
 pub fn HourColumns.counts_alone(columns: HourColumns) -> bool { columns.keeps_rows }
+/// Before its room takes another hour, or the same one again: what came over is for the one picture that it was made for.
+fn HourColumns.gives_room(mut columns: HourColumns, history: History) { if columns.keeps_rows { columns.settle(history, false) } }
 /// Before more is read for an hour that has come over: then nothing of it counts any more, as behind `follow`, and it is read anew as a whole. Answers whether that is so.
 pub fn HourColumns.starts_anew(mut columns: HourColumns, history: History, chosen: Chosen) -> bool {
     if !columns.mixes(history, chosen) { return false }
