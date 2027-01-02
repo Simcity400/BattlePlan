@@ -96,6 +96,8 @@ pub struct FillPlan {
     pub is_whole_campaign: bool = false
     /// `PieceNear.around` of the last piece, by which the sections stand too.
     around: Option<i64> = .None
+    /// `PieceNear.until` of the last piece: sections that it left out stand behind all others.
+    until: Option<i32> = .None
     /// The hours around the asked one, in all runs, of which nothing is left to be read. None while something near is.
     rests: Option<(i32, i32)> = .None
     pace: FillPace
@@ -114,8 +116,13 @@ pub struct PieceNear {
     pub around: Option<i64> = .None
     /// The hour that a picture shows. What it is made of stays, wherever the hand is.
     pub shown: Option<record.file.RunHour> = .None
+    /// Up to which hour a play has anything read, from the asked one on. None: on both sides. A rest has the time, so its pieces bring along what lies beside the hours that it is for, and the play that begins there finds it.
+    pub until: Option<i32> = .None
 }
-priv fn PieceNear.has(near: PieceNear, first: i32, last: i32) -> bool { near.has_within(near.around, first, last) }
+priv fn PieceNear.has(near: PieceNear, first: i32, last: i32) -> bool {
+    if near.until is .Some(until) && (last < near.asked.hour || until < first) { return false }
+    near.has_within(near.around, first, last)
+}
 priv fn PieceNear.has_within(near: PieceNear, hours: Option<i64>, first: i32, last: i32) -> bool {
     let .Some(own) = hours else { return true }
     let hour = near.asked.hour.to_i64()
@@ -123,7 +130,7 @@ priv fn PieceNear.has_within(near: PieceNear, hours: Option<i64>, first: i32, la
 }
 /// What is held goes once it is half as far again from the hand as what is read, so that a hand that goes to and fro reads nothing twice.
 priv fn PieceNear.keeps(near: PieceNear, first: i32, last: i32) -> bool { if near.around is .Some(hours) { near.has_within(.Some(hours + hours / 2), first, last) } else { true } }
-fn FillPlan.near_now(plan: FillPlan) -> PieceNear { PieceNear { asked: plan.asked, direction: plan.direction, around: plan.around } }
+fn FillPlan.near_now(plan: FillPlan) -> PieceNear { PieceNear { asked: plan.asked, direction: plan.direction, around: plan.around, until: plan.until } }
 /// Whether a piece of it is due while time stands at `asked` and the memory is wanted up to the hour `until`: only what a piece also takes, which goes no farther than `around` (`PieceNear.has`). Else the same step would be due for ever.
 pub fn FillPlan.is_due_at_rest(plan: FillPlan, asked: record.file.RunHour, around: Option<i64>, until: i32) -> bool {
     if plan.is_done() { return true }
@@ -167,6 +174,7 @@ pub struct FillPiece {
     asked: record.file.RunHour
     direction: i32
     around: Option<i64> = .None
+    until: Option<i32> = .None
     rests: Option<(i32, i32)> = .None
     /// Chapters far from the hand of which this plan gives up what it has. Their sections are in `left` again.
     leaves: Vec<u64> = []
@@ -617,9 +625,9 @@ pub fn FillPlan.next_piece_near_if(plan: FillPlan, history: History, on: record.
     let near = PieceNear { around: plan.around_for(raw_near.around), ..raw_near }
     let turned: Option<FillOrder> = if plan.order.first == first { .None } else { .Some(plan.order_for(first)) }
     let order = plan.order_now(turned)
-    let stands = plan.is_sorted && plan.asked == near.asked && (plan.direction >= 0) == (near.direction >= 0) && plan.around == near.around
+    let stands = plan.is_sorted && plan.asked == near.asked && (plan.direction >= 0) == (near.direction >= 0) && plan.around == near.around && plan.until == near.until
     let left: Vec<u32> = if stands && turned is .None { plan.left.clone() } else { plan.sorted_left(order, near) }
-    let piece = FillPiece { made_for: history.stamp, lanes: [], given_up: [], untold: [], unheld: [], left, looks: plan.looks.clone(), look_hours: plan.look_hours, asked: near.asked, direction: near.direction, around: near.around, order: .None, pace: plan.pace, epochs: 0 }
+    let piece = FillPiece { made_for: history.stamp, lanes: [], given_up: [], untold: [], unheld: [], left, looks: plan.looks.clone(), look_hours: plan.look_hours, asked: near.asked, direction: near.direction, around: near.around, until: near.until, order: .None, pace: plan.pace, epochs: 0 }
     if plan.is_done() { return piece }
     let found: Vec<(Use, record.held.Era)> = if plan.looks_next_near(order, history, piece.left, near) is .Some(at) { plan.read_looks(history, on, stop, rests, at, near, mut piece, fits) } else { plan.read_sections(order, history, on, stop, rests, near, mut piece, fits) }
     found.sort_by { a, b => a.0.chapter.cmp(b.0.chapter).then(a.0.lane.cmp(b.0.lane)) }
@@ -904,7 +912,7 @@ priv fn FillPlan.part_of(plan: FillPlan, history: History, one: LookHours, near:
         last = std.num.min(last, near.asked.hour.to_i64() + hours)
     }
     let is_asked = history.runs[one.run].run == near.asked.run
-    let hour = std.num.min(std.num.max(if is_asked || near.around is .Some(_) { near.asked.hour.to_i64() } else { first }, first), last)
+    let hour = std.num.min(std.num.max(if is_asked || near.around is .Some(_) || near.until is .Some(_) { near.asked.hour.to_i64() } else { first }, first), last)
     if hour == last && hour > first { return (std.num.max(first, last - length).to_i32(), last.to_i32()) }
     if near.direction < 0 && hour > first { return (std.num.max(first, hour - length).to_i32(), hour.to_i32()) }
     (hour.to_i32(), std.num.min(last, hour + length).to_i32())
@@ -949,7 +957,8 @@ priv fn FillPlan.read_looks(plan: FillPlan, history: History, on: record.file.Re
         .Err(why) => .Err(why)
     }
     let is_every = if told is .Ok(looks) { looks.first < begins || ends < looks.through } else { true }
-    let takes: Vec<bool> = [!is_every || near.has(history.chapters[chapter].first, history.chapters[chapter].through) && plan.looks.any({ own => own.run == run && own.first <= history.chapters[chapter].through && history.chapters[chapter].first <= own.last }) for chapter in from..to]
+    // Saved ones are read as a whole, so a play keeps those behind its hours too: nobody reads them again.
+    let takes: Vec<bool> = [!is_every || near.has_within(near.around, history.chapters[chapter].first, history.chapters[chapter].through) && plan.looks.any({ own => own.run == run && own.first <= history.chapters[chapter].through && history.chapters[chapter].first <= own.last }) for chapter in from..to]
     if !is_every { piece.looks = without_hours(plan.looks, run, begins, ends) } else if near.around is .None { piece.looks = [other for other in plan.looks if other.run != run] } else {
         for chapter in from..to { if takes[chapter - from] { piece.looks = without_hours(piece.looks, run, history.chapters[chapter].first, history.chapters[chapter].through) } }
     }
@@ -1092,6 +1101,7 @@ pub fn History.promote(mut history: History, mut plan: FillPlan) {
     if plan.is_whole_campaign { return }
     plan.is_whole_campaign = true
     plan.around = .None
+    plan.until = .None
     plan.rests = .None
     plan.is_sorted = false
     for own in mut history.resting {
@@ -1106,7 +1116,7 @@ pub fn History.promote(mut history: History, mut plan: FillPlan) {
 /// no, and changes nothing, when the history is not the one that the piece was read for.
 pub fn History.take_piece(mut history: History, mut plan: FillPlan, move piece: FillPiece) -> bool {
     if history.filling is .None || piece.made_for != history.stamp { return false }
-    let FillPiece { lanes, given_up, untold, unheld, left, looks, look_hours, asked, direction, around, rests, leaves, order: turned, pace, is_littered, .. } = move piece
+    let FillPiece { lanes, given_up, untold, unheld, left, looks, look_hours, asked, direction, around, until, rests, leaves, order: turned, pace, is_littered, .. } = move piece
     history.is_littered = history.is_littered || is_littered
     if move turned is .Some(own) { plan.order = own }
     plan.left = left
@@ -1116,6 +1126,7 @@ pub fn History.take_piece(mut history: History, mut plan: FillPlan, move piece: 
     let (kept_around, kept_rests) = if plan.is_whole_campaign { (Option<i64>.None, Option<(i32, i32)>.None) } else { (around, rests) }
     plan.is_sorted = plan.asked == asked && (plan.direction >= 0) == (direction >= 0) && leaves.is_empty() && kept_around == around
     plan.around = kept_around
+    plan.until = until
     plan.rests = kept_rests
     for own in mut history.resting { if own.from == plan.first_lane { own.hours = kept_rests; own.has_rested = !plan.is_whole_campaign && (own.has_rested || kept_rests is .Some(_)) } }
     let width = history.lanes.len()

@@ -412,7 +412,8 @@ fn HourSlot.go_ahead(mut slot: HourSlot, source: Source, at: map.hour.Moment, as
         if !fill_ahead(mut slot.pair, source, at, ask, every) { return false }
         slot.was_read = true
     }
-    if (!awaits || ask.jumps) && (!is_held || !slot.pair.shown.has(every)) { if !comes_to(mut slot.pair, source, at, every) { return false } }
+    // What the memory leaves to the file in this hour never comes, however much of the campaign it still lacks: a play would stand without it.
+    if (!awaits || ask.jumps || is_held && ask.fills) && (!is_held || !slot.pair.shown.has(every)) { if !comes_to(mut slot.pair, source, at, every) { return false } }
     // A layer without its columns is not built, and none that needs it.
     slot.layers.note_lacks(if awaits && !ask.jumps || ask.grounds { .Some(slot.pair.shown) } else { .None })
     true

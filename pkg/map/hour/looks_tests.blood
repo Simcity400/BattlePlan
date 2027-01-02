@@ -508,3 +508,63 @@ test "live recording: the hour that somebody jumps to while the map still loads 
         for hour in [BEGAN, BEGAN + 2_000, through - 1] { assert pair.go_held(on, history, moment(0, hour), chosen) && pair.shown.came_from_memory(chosen) }
     }
 }
+
+/// A finished run of them in which every epoch has sixty hours.
+priv fn write_short_epochs(path: str, hours: i32) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
+    let short = record.write.CloseRule { times: 1, least_hours: 60, most_hours: 60 }
+    let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.CloseRules { hourly: short, daily: short, rare: short })?
+    defer writer.close()
+    let run = begin(mut writer, 0, BEGAN)?
+    write_hours(mut writer, run, BEGAN, BEGAN + hours, std.i32.MAX, 60)?
+    writer.finish_run(0, [])?
+    writer.commit()?
+}
+
+/// Fills what a play comes to until nothing of it is due. Answers whether that came to an end.
+priv fn fill_for_play(mut history: History, mut plan: FillPlan, on: record.file.Recording, asked: record.file.RunHour, until: i32, most: u64) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+    let near = PieceNear { asked, direction: 1, until: .Some(until) }
+    for _ in 0..most {
+        // As slow as a disk and a computer can be: each piece has one section, or a few.
+        for _ in 0..12 { plan.halve() }
+        if plan.is_done() || !plan.is_due_at_rest(asked, .None, until) { return true }
+        let piece = plan.next_piece_near(history, on, record.write.Stop.new(), Wanted.nothing(), near)
+        if !history.take_piece(mut plan, piece) { return false }
+    }
+    false
+}
+
+test "a play that gets slower at the same hour still gets all it comes to, and the looks that were saved with a run stay for the hours behind it" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_short_epochs("r", 2_400)?
+        assert record.write.add_looks_to_copy("r", RULES, record.write.Stop.new())? == 1
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (first, looks) = (Wanted.nothing(), Wanted.nothing())
+        first.add(column(.DivisionStatus, "supply_ratio"))
+        looks.look(.Crate, RULES)
+        let all = first.clone()
+        all.add(column(.DivisionStatus, "supply_ratio_exact"))
+        all.add_all(looks)
+        let asked = record.file.RunHour { run: 0, hour: BEGAN + 100 }
+        for taken in 0..6u64 {
+            let history = History.fill(on, Wanted.nothing(), all, FAR_SHARE)
+            let plan = history.plan_fill(on, [Need { wanted: first.clone(), share: FAR_SHARE }, Need { wanted: all.clone(), share: NEAR_SHARE }], asked, 1)
+            assert history.begin_fill(mut plan)
+            // So many pieces for a fast play, then for a slow one.
+            let _ = fill_for_play(mut history, mut plan, on, asked, BEGAN + 2_000, taken)
+            assert fill_for_play(mut history, mut plan, on, asked, BEGAN + 300, 2_000)
+            assert !plan.is_done()
+            assert fill_for_play(mut history, mut plan, on, record.file.RunHour { run: 0, hour: BEGAN }, std.i32.MAX, 4_000)
+            assert plan.is_done()
+            let pair = Pair.of(history, all)
+            let chosen = pair.shown.choose(all)
+            for hour in [BEGAN + 150, BEGAN + 1_200, BEGAN + 2_390] {
+                assert pair.go_held(on, history, Moment { at: record.file.RunHour { run: 0, hour }, read_from: BEGAN }, chosen)
+                assert pair.shown.has(chosen) && pair.shown.came_from_memory(chosen)
+            }
+        }
+    }
+}

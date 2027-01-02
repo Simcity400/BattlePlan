@@ -50,6 +50,8 @@ pub struct Held {
     is_deferred: std.sync.Atomic<bool>
     /// `Held.fill_at_rest`: up to which hour, or `NO_HOUR`.
     rests_until: std.sync.Atomic<i64>
+    /// While time plays: for so many hours behind the hand the memory is filled, and no farther (`Held.due`). 0 while nobody plays.
+    plays_ahead: std.sync.Atomic<i64>
     /// Whether the step at hand is one of a rest, for hours that nobody has asked for yet.
     is_of_rest: std.sync.Atomic<bool>
     /// Whether somebody waits for something else than the step at hand (`leave`). Pictures that lack their hour don't say that: while time plays they do all the time, and this step brings it.
@@ -337,7 +339,7 @@ priv fn Held.begun(move history: map.hour.History, at: record.file.RunHour, came
     Held {
         history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
         left: [.Ahead, .Runs, .Columns], first_run: at.run, first_hour: at.hour, asked_hour: std.sync.Atomic.new(packed(at)), asked_heights: std.sync.Atomic.new(packed_heights(camera)), is_missed: record.write.Stop.new(), lacks_hour: std.sync.Atomic.new(false)
-        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false), rests_until: std.sync.Atomic.new(NO_HOUR), is_of_rest: std.sync.Atomic.new(false), is_left_for: std.sync.Atomic.new(false), is_round_due: std.sync.Atomic.new(false)
+        told_hour: at.hour, told_heights: camera, limits: limits.clone(), own: OwnReads.nothing(), holds_all: std.sync.Atomic.new(false), is_deferred: std.sync.Atomic.new(false), rests_until: std.sync.Atomic.new(NO_HOUR), plays_ahead: std.sync.Atomic.new(0i64), is_of_rest: std.sync.Atomic.new(false), is_left_for: std.sync.Atomic.new(false), is_round_due: std.sync.Atomic.new(false)
         shown_hour: std.sync.Atomic.new(packed(at)), stride: std.sync.Atomic.new(0u64), moved_at: std.sync.Atomic.new(0u64), begun_at: std.sync.Atomic.new(0u64)
         works_from: std.sync.Atomic.new(0u64), works_to: std.sync.Atomic.new(ANY_HOUR), is_left: std.sync.Atomic.new(false), creeps: std.sync.Atomic.new(false), goes_back: std.sync.Atomic.new(false), followers: std.sync.Atomic.new(0u64)
     }
@@ -391,9 +393,25 @@ fn Held.ends_here(held: Held, has_got_on: bool) -> bool { held.is_left_for.load(
 /// Whether time stands, and at another hour: then nobody waits for this one any more.
 fn Held.stands_elsewhere(held: Held, at: record.file.RunHour) -> bool { held.is_holding_deferred() && held.asked_now() != at }
 priv const NO_HOUR: i64 = std.i64.MIN
-priv fn Held.next_at_rest(held: Held) -> Option<HoldStep> {
-    let until = held.rests_until.load(.Acquire)
-    if until == NO_HOUR || held.is_put_off { return .None }
+/// Up to which hour the memory is wanted, while time stands or plays. None: all around the hand, as for one that drags.
+priv fn Held.wanted_until(held: Held) -> Option<i64> {
+    if held.is_holding_deferred() { return .Some(held.rests_until.load(.Acquire)) }
+    let ahead = held.plays_ahead.load(.Acquire)
+    if ahead == 0 || held.holds_all.load(.Acquire) { .None } else { .Some(std.num.min(held.asked_now().hour.to_i64() + ahead, std.i32.MAX.to_i64())) }
+}
+/// So many seconds of play the memory has at a rest, for whoever presses Play.
+pub const PLAYED_FROM_REST: f64 = 4.0
+/// A play has a quarter more: then nothing is left to be filled when it is stopped, while somebody goes back by single steps.
+priv const PLAYED_ON: f64 = 1.25 * PLAYED_FROM_REST
+/// How far the memory is filled from now on, by who looks: a play needs what it comes to soon, and nothing that lies behind it or a year ahead.
+priv fn Held.follow_play(held: Held, asks: [PastAsk]) {
+    let ahead: u64 = 0
+    for ask in asks { if ask.moves == .Plays { ahead = std.num.max(ahead, std.num.max((ask.speed * PLAYED_ON).clamp(0.0, 1.0e6).to_u64(), LEAST_AHEAD)) } }
+    held.plays_ahead.store(ahead.to_i64(), .Release)
+}
+priv fn Held.next_until(held: Held, until: i64) -> Option<HoldStep> {
+    // A rest waits until there is memory for it again. A play asks on, for it stands without its hours.
+    if until == NO_HOUR || held.is_put_off && held.is_holding_deferred() { return .None }
     let near = held.near_now()
     if held.plans.any({ plan => plan.is_due_at_rest(near.asked, near.around, until.to_i32()) }) { return .Some(.Columns) }
     if held.left.is_empty() { return .None }
@@ -403,8 +421,7 @@ priv fn Held.next_at_rest(held: Held) -> Option<HoldStep> {
 }
 /// Whether the next piece may come from this plan: while time stands only when the hours need it that the rest is to have. One that is finished goes with the step in which none is left.
 priv fn Held.takes_from(held: Held, plan: map.hour.FillPlan, near: map.hour.PieceNear) -> bool {
-    let until = held.rests_until.load(.Acquire)
-    if held.is_holding_deferred() && until != NO_HOUR { !plan.is_done() && plan.is_due_at_rest(near.asked, near.around, until.to_i32()) } else { plan.wants(near.asked, near.around) }
+    if held.wanted_until() is .Some(until) && until != NO_HOUR { !plan.is_done() && plan.is_due_at_rest(near.asked, near.around, until.to_i32()) } else { plan.wants(near.asked, near.around) }
 }
 /// The session that is followed: of several the one in which somebody is. All of them where the whole campaign is held (`hold_all`).
 priv fn Held.session(held: Held, on: record.file.Recording) -> Option<u32> { if on.runs.len() > 1 && !held.follows_all && !held.holds_all.load(.Acquire) { .Some(held.asked_now().run) } else { .None } }
@@ -414,7 +431,7 @@ pub fn Held.is_left_behind(held: Held) -> bool { held.history.leaves_out(held.as
 pub fn Held.is_holding_deferred(held: Held) -> bool { held.is_deferred.load(.Acquire) }
 priv fn Held.near_now(held: Held) -> map.hour.PieceNear {
     let asked = held.asked_now()
-    map.hour.PieceNear { asked, direction: held.way_now(asked), around: if held.holds_all.load(.Acquire) { .None } else { held.holds_around }, shown: .Some(unpacked(held.shown_hour.load(.Acquire))) }
+    map.hour.PieceNear { asked, direction: held.way_now(asked), around: if held.holds_all.load(.Acquire) { .None } else { held.holds_around }, shown: .Some(unpacked(held.shown_hour.load(.Acquire))), until: if held.is_holding_deferred() { .None } else if held.wanted_until() is .Some(until) { .Some(until.to_i32()) } else { .None } }
 }
 /// Whether these are among the options that it was asked for last.
 fn Held.knows(held: Held, options: map.layers.run.MapOptions) -> bool { held.asked.any({ own => own == options }) }
@@ -564,7 +581,10 @@ priv fn Held.way_now(held: Held, asked: record.file.RunHour) -> i32 { if asked.h
 
 /// The next step that is missing. None: every hour comes out of memory, and what is near lies open there.
 pub fn Held.next(held: Held) -> Option<HoldStep> {
-    if held.is_holding_deferred() { return held.next_at_rest() }
+    if held.wanted_until() is .Some(until) {
+        let own = held.next_until(until)
+        return if own is .None && held.wants_open() { .Some(.Open) } else { own }
+    }
     // While a plan is under way nobody else may change the history. A save waits for it, and its hours with it. One that rests goes on when the hand comes near the end of what it has.
     let next: Option<HoldStep> = if held.has_piece_due() { .Some(.Columns) } else if held.left.is_empty() { .None } else { .Some(held.left[0]) }
     // An hour that nobody has read keeps the picture waiting, whatever lies open.
@@ -923,6 +943,7 @@ pub fn Held.lacks_soon(held: Held, on: record.file.Recording, ask: PastAsk) -> b
 /// What is read next, for whoever looks at these hours, those that matter most first. What lies packed near the hand comes before all, then what an hour lacks that somebody looks at, then the hours themselves, and behind everything
 /// else what the hand comes to later. `owes_step`: the last thing that was read is what the hours before tell. While time plays there is always an hour that lacks something, so the hours themselves have their turn between two of those.
 pub fn Held.due(held: Held, on: record.file.Recording, asks: [PastAsk], owes_step: bool) -> Option<HeldDue> {
+    held.follow_play(asks)
     let next = held.next()
     if held.first_step(asks, next) is .Some(step) { return .Some(.Step(step)) }
     if !(owes_step && next is .Some(_)) && !held.wants_open() && held.lacks_first(on, asks) is .Some(place) { return .Some(.Past(place)) }
@@ -935,6 +956,7 @@ pub fn Held.due(held: Held, on: record.file.Recording, asks: [PastAsk], owes_ste
 /// something else, or only passes these hours, so nothing begins that is not of the hour itself. What lies packed around it is opened later, for a view that has jumped opens its one hour itself.
 /// `owes_step` as for `due`, but only a hand on its way always has another hour that lacks something.
 pub fn Held.due_now(held: Held, on: record.file.Recording, asks: [PastAsk], gives_way: bool, owes_step: bool = false) -> Option<HeldDue> {
+    held.follow_play(asks)
     if held.first_step(asks, held.next()) is .Some(step) { return .Some(.Step(step)) }
     let has_turn = owes_step && held.only_passes(asks) && held.next() is .Some(own) && !(gives_way && own == .Open)
     if !has_turn && held.lacks_first(on, asks) is .Some(place) { return .Some(.Past(place)) }
