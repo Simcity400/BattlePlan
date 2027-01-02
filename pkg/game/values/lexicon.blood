@@ -115,6 +115,11 @@ pub fn Spellings.token_of(spellings: Spellings, name: [u8]) -> Option<u32> fails
     if spellings.slots.is_empty() { return .None }
     let .Some(place) = spellings.find(name).1 else { return .None }
     if spellings.gone.contains(place) { return .None }
-    if spellings.shared.get_view(place) is .Some(others) { fail game.Refused { why: "${std.text.from_utf8_lossy(spellings.word(others[others.len() - 1]))} names several lexer tokens" } }
+    if spellings.shared.get_view(place) is .Some(others) {
+        // The one with the highest number is named, in whichever order they came.
+        let last = place
+        for other in others { if spellings.tokens[other.to_u64()] > spellings.tokens[last.to_u64()] { last = other } }
+        fail game.Refused { why: "${std.text.from_utf8_lossy(spellings.word(last))} names several lexer tokens" }
+    }
     .Some(spellings.tokens[place.to_u64()])
 }

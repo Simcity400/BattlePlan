@@ -26,7 +26,7 @@ test "words that come, go and are spelled otherwise are found as in a list that 
     // By hour the words in their rows, where an empty one is not there, and the rows that are others than an hour before.
     let hours: [([str], [u32])] = [
         (["gun", "tank", "ship"], []), (["gun", "", "ship"], [1]), (["gun", "tank", "ship"], [1]), (["gun", "ship_2", "ship"], [1]), (["", "ship_2", "", "gun"], [0, 2, 3])
-        (["Gun", "ship_2", "", "gun"], [0]), (["", "ship_2", "", "gun"], [0]), (["", "ship_2", "tank", "gun"], [2]), (["ship_2", "", "tank", "gun"], [0, 1])
+        (["Gun", "ship_2", "", "gun"], [0]), (["", "ship_2", "", "gun"], [0]), (["", "ship_2", "tank", "gun"], [2]), (["old", "ship_2", "tank", "gun"], [0]), (["Gun", "ship_2", "tank", "gun"], [0]), (["ship_2", "", "tank", "gun"], [0, 1])
     ]
     let words = Words.nothing()
     let taken: u64 = 0
@@ -41,7 +41,7 @@ test "words that come, go and are spelled otherwise are found as in a list that 
         fresh.follow(tables)
         for name in ["gun", "tank", "ship", "ship_2", "plane"] {
             let (own, its): (Result<Option<u32>, game.Refused>, Result<Option<u32>, game.Refused>) = (try words.number(name), try fresh.number(name))
-            assert match own { .Ok(number) => its == .Ok(number), .Err(_) => its is .Err(_) }
+            assert match own { .Ok(number) => its == .Ok(number), .Err(why) => if its is .Err(other) { why.why == other.why } else { false } }
         }
     }
     assert taken == hours.len() - 1
