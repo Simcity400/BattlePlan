@@ -230,7 +230,7 @@ fn LiveMap.ask_next(mut own: LiveMap, given: map.view.MapGiven, source: map.view
 fn LiveMap.ask_ahead(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, question: Question) -> Option<MapJob> {
     if own.ahead.is_empty() || !own.has_room_ahead || own.at is .Film(_) || !own.rests || !own.is_shown_whole || own.is_asked(.Ahead) { return .None }
     if own.awaits_window || own.awaits_click(true) || own.over[0].any_open() || own.lacks_pictures(given) { return .None }
-    if !given.world.is_compared() || !given.world.parts.awaits(own.ahead[0].steps()).is_empty() { return .None }
+    if !given.world.is_compared() || !given.world.parts.awaits_none(own.ahead[0].steps()) { return .None }
     let .Some(seen) = own.seen(source) else { return .None }
     let still = map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_))
     // Written again as long as pictures come for it. What no file gives is not waited for.
@@ -365,7 +365,7 @@ fn LiveMap.ask_behind_click(mut own: LiveMap, given: map.view.MapGiven, source: 
     let .Some(click) = own.opens_behind else { return .None }
     own.opens_behind = .None
     if !own.under_way.any({ held => held.ticket == click }) || own.is_asked(.Behind) || !own.designs.is_empty() || own.lacks_design_files(given) { return .None }
-    if !given.world.is_compared() || !given.world.parts.awaits(steps_of_a_state()).is_empty() { return .None }
+    if !given.world.is_compared() || !given.world.parts.awaits_none(steps_of_a_state()) { return .None }
     let (.Some(screen), .Some(seen)) = (own.limits.on_screen, own.seen(source)) else { return .None }
     if screen.at != question.shown.at || screen.seek != question.shown.seek { return .None }
     let (asks, open): (Vec<map.windows.land_combat.host.WindowAsk>, Vec<Option<map.reads.combat.Selection>>) = ([], [])
@@ -488,7 +488,7 @@ fn LiveMap.ask_for_card(mut own: LiveMap, given: map.view.MapGiven, source: map.
         own.card.wanted.clear()
         let at = seen.moment.at
         let job = own.input_job(.Card, question, .Card { ask: ask.clone(), seen: move seen })
-        let lacks_parts = !given.world.is_compared() || !given.world.parts.awaits(ask.steps()).is_empty()
+        let lacks_parts = !given.world.is_compared() || !given.world.parts.awaits_none(ask.steps())
         own.card.asked = [CardAsked { ask, at, ticket: job.ticket, still: map.windows.land_combat.host.StillStamp.of(given.world, given.facts is .Some(_)), lacks_parts }]
         return .Some(move job)
     }

@@ -419,7 +419,7 @@ pub fn WindowRoom.read(mut room: WindowRoom, given: WindowGiven, scripts: Result
     let at = given.moment.at
     let made = WindowHour { ask: ask.clone(), at, held: record.hour.Held.at(at.hour), read: .Close, viewer: given.viewer.ours, still: StillStamp.of(given.world, scripts is .Ok(_)) }
     // What the window of a state is written from, besides the pictures. The rules of straits come with those of units.
-    let has_parts = given.world.parts.awaits([.Regions, .Cards, .UnitRules]).is_empty()
+    let has_parts = given.world.parts.awaits_none([.Regions, .Cards, .UnitRules])
     if ask.strict && given.viewer.resolution is .Absent(country) {
         made.read = .Refused("$country is not in the recording at hour ${at.hour}, so the game shows it no battle window")
         return made

@@ -364,23 +364,28 @@ fn Tile.take_coming(mut tile: Tile, move coming: Coming, around: widget.family.A
         tile.is_head_due = true
     }
 }
-/// Those of the pictures that wait whose hour has come, all of them (`come_by`). Whether there was one.
-priv fn Tile.take_all(mut tile: Tile, hour: i32, extent: game.time.Extent, around: widget.family.Around, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) -> bool {
-    let (count, left): (u64, Vec<Coming>) = (tile.come_by(hour), [])
+/// Apply the prefix found by `come_by` in order. Usually just one picture has arrived.
+priv fn Tile.take_all(mut tile: Tile, count: u64, hour: i32, extent: game.time.Extent, around: widget.family.Around, kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue) {
+    if count == 0 { return }
+    if tile.coming.len() == 1 && tile.coming.try_pop() is .Some(one) {
+        tile.take_coming(move one, around, kinds, catalogue)
+        tile.date_older(hour, extent)
+        return
+    }
+    let left: Vec<Coming> = []
     let at: u64 = 0
     for one in move std.mem.replace(mut tile.coming, []) {
         if at < count { tile.take_coming(move one, around, kinds, catalogue) } else { left.push(move one) }
         at += 1
     }
     tile.coming = left
-    if count > 0 { tile.date_older(hour, extent) }
-    count > 0
+    tile.date_older(hour, extent)
 }
 /// How many of the pictures that wait are to be laid in at an hour: up to the last one whose hour has come, for each goes on from the one before it. A job behind a slow one is sent for a nearer hour than that, and what the slow one
 /// made for later must not hold it up.
 priv fn Tile.come_by(tile: Tile, hour: i32) -> u64 {
-    let count: u64 = 0
-    for at in 0..tile.coming.len() { if tile.coming[at].told.hour <= hour { count = at + 1 } }
+    let count = tile.coming.len()
+    while count > 0 && tile.coming[count - 1].told.hour > hour { count -= 1 }
     count
 }
 /// The half that thinks comes home: from here on `read` thinks for the widget in the turn.
@@ -495,56 +500,53 @@ priv fn Tile.drop_words(mut tile: Tile) { if tile.lacks_picture() { tile.say_bod
 /// The halves that think set out, each with all that was thought before.
 priv fn Page.set_out(mut page: Page, at: u64, track: Track, moment: Moment, ticket: u64, hour: campaign.open.PageHour) -> PlayJob {
     let own = page.at
-    let field = std.mem.replace(mut page.leaves[own].fields[at], Field.new(track.role, track.era, track.line))
-    let minds: Vec<Tile> = []
-    let before = std.mem.replace(mut field.minds, [])
+    let shell = page.leaves[own].fields[at].while_away(track, moment, ticket)
+    let field = std.mem.replace(mut page.leaves[own].fields[at], move shell)
+    // The same widgets usually leave in the same order. Keep their storage in place.
+    // Only a change in view or layout needs a search among the remaining widgets.
+    let minds = std.mem.replace(mut field.minds, [])
+    let used: u64 = 0
     for tile in mut page.leaves[own].tiles {
         if tile.role != .Some(track.role) || tile.is_hidden { continue }
         tile.last_requests = field.board.asked(tile.key(), tile.last_requests)
-        let known: Option<Tile> = .None
-        let held = before.find_index({ mind => mind.id == tile.id })
-        // Also one that is thrown away goes out of the list here: what is left there has gone out of sight, and a widget that was taken for one of those would be thought about anew for ever, and never get a picture.
-        if held is .Some(i) && before.try_remove(i) is .Some(mind) { if !tile.is_touched() { known = .Some(mind) } }
-        // What was made is with the half that is thrown away here. One that comes into sight may be one that nobody has thought about yet, and the others are not looked through for it (`Tile.present`).
-        if known is .None { if held is .Some(_) { tile.think_anew() } else { tile.wants_options = true } }
-        let mind = move known ?? tile.think()
-        mind.listen(mut tile)
-        minds.push(move mind)
+        let found = used
+        while found < minds.len() && minds[found].id != tile.id { found += 1 }
+        if found == minds.len() {
+            tile.wants_options = true
+            minds.push(tile.think())
+        } else if tile.is_touched() {
+            tile.think_anew()
+            minds[found] = tile.think()
+        }
+        if found != used { minds.swap(used, found) }
+        minds[used].listen(mut tile)
+        used += 1
     }
     // Those that went out of sight take their pictures up where they stand when they come back.
-    for mind in move before { if page.leaves[own].tiles.find_index({ tile => tile.id == mind.id }) is .Some(i) { page.leaves[own].tiles[i].think_anew() } }
+    let next: u64 = 0
+    for mind in minds.view_of()[used..] { if page.leaves[own].find_returning(mind.id, mut next) is .Some(i) { page.leaves[own].tiles[i].think_anew() } }
+    minds.truncate(used)
     field.minds = minds
     // As `read` says it: what goes through the whole campaign, and names of logs, are for others also on a page that no turn has read yet.
     if track.searches_beside { field.board.search_beside() }
     if track.lines_beside { field.board.lines_beside() }
     if field.given.is_empty() || !field.has_seen(track) || field.given[0].edition != track.edition || field.given[0].naming != track.naming || field.is_due { field.given = [TrackKept.of(track)]; field.is_due = true }
-    let shell = Field.new(track.role, track.era, track.line)
-    shell.branch = field.branch
-    shell.naming = field.naming
-    shell.called = field.called
-    shell.is_read = true
-    shell.is_turned_to = false
-    shell.is_first = false
-    shell.is_due = false
-    shell.is_open = field.is_open
-    // What the job goes by: the user may choose another country while it is away (`mark_kept`).
-    shell.seen = .Some(seen_of(track))
-    shell.did = field.did
-    // For which hours that is right is found out by the job.
-    shell.said_for = record.hour.Held.EVER
-    if field.search is .Busy(held) { shell.search = .Busy(held) }
-    shell.drawing = field.drawing
-    shell.asked_hour = field.asked_hour
-    shell.laid = field.laid
-    shell.away = .Some(ticket)
-    shell.sent = moment.position
-    shell.jumps = moment.jumps
-    shell.board = field.board.counts_alone()
-    page.leaves[own].fields[at] = move shell
     // Somebody has just clicked the page and nothing of this hour stands on it: each widget comes as soon as it is there, also while time plays.
     let is_empty = field.is_first && page.leaves[own].tiles.any({ tile => tile.role == .Some(track.role) && !tile.is_hidden && tile.lone is .None && tile.given.body is .Loading { .. } })
     let way: Way = if track.lines_beside && (!moment.is_playing || is_empty) { .InParts } else { .Whole }
     PlayJob { way, field, around: page.leaves[own].around.clone(), nobody: views.shared.World.nobody(), ticket, role: track.role, is_rewritten: false, hour, line: track.line }
+}
+/// What the page can still read or change while the job owns the board. The job
+/// finds out which hours its answers cover. The page can already change country.
+priv fn Field.while_away(field: Field, track: Track, moment: Moment, ticket: u64) -> Field {
+    Field {
+        role: track.role, era: track.era, line: track.line, branch: field.branch, naming: field.naming, called: field.called
+        board: field.board.counts_alone(), work: views.shared.Work.nothing(), ahead: views.shared.Work.nothing()
+        is_read: true, is_turned_to: false, is_first: false, is_due: false, is_open: field.is_open
+        seen: .Some(seen_of(track)), did: field.did, said_for: record.hour.Held.EVER
+        search: if field.search is .Busy(held) { .Busy(held) } else { .Empty }, drawing: field.drawing
+        asked_hour: field.asked_hour, laid: field.laid, away: .Some(ticket), sent: moment.position, jumps: moment.jumps
+    }
 }
 /// Says of what stands on the page, in sight or not, that it is kept from before: of a widget whose country or options are others by now, in its header and by its state, and of one that shows another hour, by its state; both as `read` does, and
 /// before anything new is laid in beside it. What was made for the options of before goes, and so do words that stood in place of a picture. Nothing on a page that shows nothing yet. Compares in place where nothing has changed.
@@ -703,14 +705,16 @@ fn Leaf.lay_in(mut leaf: Leaf, at: u64, hour: i32, track: Track) {
     let (first, spent, is_first): (u64, u64, bool) = (leaf.fields[at].laid, 0, true)
     for step in 0..count {
         let i = (first + step) % count
-        if leaf.tiles[i].role != .Some(track.role) || leaf.tiles[i].come_by(hour) == 0 { continue }
+        if leaf.tiles[i].role != .Some(track.role) { continue }
+        let ready = leaf.tiles[i].come_by(hour)
+        if ready == 0 { continue }
         if leaf.tiles[i].is_touched() { leaf.tiles[i].coming = []; continue }
         // What is laid out beside the turns costs this one nothing.
         let cost = if leaf.lays_beside { 0 } else { leaf.tiles[i].cost }
         if !is_first && spent + cost > LAYING_OUT { leaf.fields[at].laid = i; return }
         is_first = false
         spent += cost
-        let _ = leaf.tiles[i].take_all(hour, track.extent, leaf.around, track.kinds, track.catalogue)
+        leaf.tiles[i].take_all(ready, hour, track.extent, leaf.around, track.kinds, track.catalogue)
     }
 }
 
@@ -739,7 +743,7 @@ pub fn Page.played(mut page: Page, move job: PlayJob, campaign: campaign.open.Ca
         if page.leaves[n].fields[at].naming != shell.naming {
             page.leaves[n].fields[at].name_anew(shell.naming)
             page.leaves[n].forget_minds(at)
-        } else { page.leaves[n].tell_deeds(at, made_for.hour) }
+        } else if n == page.at { page.leaves[n].tell_deeds(at, made_for.hour) }
         for late in move shell.late {
             match move late {
                 .Drew { ticket: of, drawn } => page.drew(role, of, campaign, move drawn)
@@ -756,19 +760,33 @@ pub fn Page.played(mut page: Page, move job: PlayJob, campaign: campaign.open.Ca
     }
     .Rested
 }
+/// The job took widgets in page order. Only wrap the search when the layout
+/// changed while it was away.
+priv fn Leaf.find_returning(leaf: Leaf, id: settings.pages.PlacementId, mut next: u64) -> Option<u64> {
+    for i in next..leaf.tiles.len() {
+        if leaf.tiles[i].id == id { next = i + 1; return .Some(i) }
+    }
+    for i in 0..next {
+        if leaf.tiles[i].id == id { next = i + 1; return .Some(i) }
+    }
+    .None
+}
 priv fn Leaf.tell_deeds(mut leaf: Leaf, at: u64, hour: i32) {
     let minds = std.mem.replace(mut leaf.fields[at].minds, [])
+    let next: u64 = 0
     for mind in mut minds {
-        let .Some(i) = leaf.tiles.find_index({ tile => tile.id == mind.id }) else { continue }
+        let .Some(i) = leaf.find_returning(mind.id, mut next) else { continue }
+        if leaf.tiles[i].is_touched() { continue }
         let has_options = mind.stamp != leaf.tiles[i].stamp || !leaf.tiles[i].coming.is_empty()
         let coming = mind.tell_deeds(hour, has_options)
-        if !leaf.tiles[i].is_touched() { leaf.tiles[i].coming.push(move coming) }
+        leaf.tiles[i].coming.push(move coming)
     }
     leaf.fields[at].minds = minds
 }
 /// The halves that think are thrown away with what they have made.
 fn Leaf.forget_minds(mut leaf: Leaf, at: u64) {
-    for mind in move std.mem.replace(mut leaf.fields[at].minds, []) { if leaf.tiles.find_index({ tile => tile.id == mind.id }) is .Some(i) { leaf.tiles[i].think_anew() } }
+    let next: u64 = 0
+    for mind in move std.mem.replace(mut leaf.fields[at].minds, []) { if leaf.find_returning(mind.id, mut next) is .Some(i) { leaf.tiles[i].think_anew() } }
     leaf.fields[at].stands = []
     leaf.fields[at].given = []
 }
@@ -783,10 +801,12 @@ fn Leaf.leave_play(mut leaf: Leaf) {
 /// Before a turn reads for itself: every widget gets its other half back, with all pictures up to the hour. `hour`: that of the turn. A picture of a later hour is not for it, and is made once more when its time comes.
 fn Leaf.end_play(mut leaf: Leaf, at: u64, hour: i32, track: Track) {
     if leaf.fields[at].minds.is_empty() { return }
+    let next: u64 = 0
     for mind in move std.mem.replace(mut leaf.fields[at].minds, []) {
-        let .Some(i) = leaf.tiles.find_index({ tile => tile.id == mind.id }) else { continue }
+        let .Some(i) = leaf.find_returning(mind.id, mut next) else { continue }
         if leaf.tiles[i].is_touched() { leaf.tiles[i].think_anew(); continue }
-        let _ = leaf.tiles[i].take_all(hour, track.extent, leaf.around, track.kinds, track.catalogue)
+        let ready = leaf.tiles[i].come_by(hour)
+        leaf.tiles[i].take_all(ready, hour, track.extent, leaf.around, track.kinds, track.catalogue)
         if !leaf.tiles[i].coming.is_empty() { leaf.tiles[i].think_anew(); continue }
         leaf.tiles[i].come_home(move mind)
     }

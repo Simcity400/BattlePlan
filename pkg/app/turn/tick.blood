@@ -24,7 +24,7 @@ fn App.tick(mut a: App, still: MapStill, stamp: Option<HourStamp>, is_untouched:
         .Ok(.Some(_)) => return a.takes_a_whole_turn()
         .Ok(.None) => {
             a.own.maps.drawn_at = a.clock.now
-            a.own.maps.next = wide(a.own.maps.live[0].stands().next_due)
+            a.own.maps.next = wide(a.own.maps.live[0].next_due())
             a.let_map_sound(lent.given)
         }
     }
@@ -75,8 +75,7 @@ priv fn App.needs_more_than_a_tick(a: App, stamp: Option<HourStamp>, is_untouche
     .None
 }
 /// Behind a whole turn: until when beats may be ticks. A moment and no wait, for only a whole turn lets the waits of the window grow shorter: a bar that is to slide away in a quarter of a second would stay for as long as ticks follow one another.
-fn App.lets_ticks_follow(mut a: App) {
-    let left = sooner(sooner(a.next_unseen(), a.next_shared_look()), a.next_of_the_window())
+fn App.lets_ticks_follow(mut a: App, left: Option<f64>) {
     a.clock.ticks_until = if left is .Some(own) { .Some(a.clock.now + own) } else { .None }
     a.clock.may_tick = true
 }

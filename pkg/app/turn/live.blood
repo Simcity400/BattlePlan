@@ -564,7 +564,7 @@ fn LiveThere.close(move there: LiveThere) needs { wgpu.Gpu, glyph.shape.HarfBuzz
 fn App.live_ask(mut a: App, with_: RoundGiven, parts: map.world.Parts, hours: StillHours, others: [OtherHours]) -> Option<LiveAsk> needs { glyph.fonts.Folders, std.sys.Fs } {
     // On a page that has only maps of other campaigns the app's own has no place, and isn't opened for it.
     if !a.own.maps.live.is_empty() || a.state.map_place() is .None { return a.beside_ask(with_, hours, others) }
-    if !a.own.maps.live.is_empty() || a.own.maps.is_opening || a.own.maps.wanted.is_empty() || a.own.screen.is_empty() || !parts.awaits(with_.first.view_of()).is_empty() { return .None }
+    if a.own.maps.is_opening || a.own.maps.wanted.is_empty() || a.own.screen.is_empty() || !parts.awaits_none(with_.first.view_of()) { return .None }
     let ask = a.live_ask_now(with_.basis, hours, .None)?
     a.own.maps.is_opening = true
     .Some(ask)
@@ -1121,7 +1121,7 @@ fn App.tell_map(mut a: App, what: ui.route.Inner) -> bool {
 /// The keys that are held down while somebody walks or flies, and what he has copied out of the list of limitations.
 fn App.steer_map(mut a: App, events: [window.input.Event]) needs { Drawing } {
     if a.own.maps.live.is_empty() { return }
-    if a.own.maps.live[0].stands().has_steering && !events.is_empty() { a.own.maps.live[0].steer(events, a.clock.now) }
+    if !events.is_empty() && a.own.maps.live[0].has_steering() { a.own.maps.live[0].steer(events, a.clock.now) }
     if a.own.maps.live[0].take_copy() is .Some(text) { a.copy_text(text) }
 }
 priv fn zoomed(what: ui.route.Inner, zoom: f32) -> ui.route.Inner {
@@ -1223,7 +1223,7 @@ priv fn App.own_map_first(mut a: App, still: MapStill) needs { Drawing } {
     if !stands.is_loading && !a.own.maps.is_behind && a.says_map_loading() { a.clock.is_due = true }
     let stood: Option<[f32; 3]> = if stands.drawn_from is .Some(from) { .Some([from.x, from.z, from.height]) } else { .None }
     a.own.maps.follow_camera(a.clock.now, stood, stands.is_view_moving)
-    a.own.maps.next = wide(stands.next_due)
+    a.own.maps.next = wide(a.own.maps.live[0].next_due())
     a.tell_map_changes()
     // What was clicked is answered and asked for before anything is drawn.
     if !a.own.maps.live.is_empty() { a.own.maps.live[0].answer_click(lent.given, source) }
@@ -1538,7 +1538,7 @@ priv fn App.lay_out_map(mut a: App, still: MapStill) needs { Drawing } {
     a.clock.laps.join(mut a.own.maps.live[0].laps)
     if drawn is .Err(fault) { return a.map_fault(fault) }
     // What this picture has begun or still awaits only it knows: a mode that waits for its columns, a fade. Where water and figures stand nothing else asks for the next one.
-    a.own.maps.next = sooner(a.own.maps.next, wide(a.own.maps.live[0].stands().next_due))
+    a.own.maps.next = sooner(a.own.maps.next, wide(a.own.maps.live[0].next_due()))
 }
 priv fn draw_live(mut live: map.input.LiveMap, given: map.view.MapGiven, source: map.view.Source, mut screen: Screen) -> Result<(), wgpu.CardFault> needs { Drawing } { try live.draw(given, source, screen.card, mut screen.ring) }
 
@@ -1724,7 +1724,7 @@ fn App.point_window(a: App, id: window.Id, cursor: window.Cursor) needs { Drawin
 /// Where the map says its ring is it counts in points of the system.
 fn App.map_ring(a: App) -> Option<draw.marks.Rect> {
     if a.own.maps.live.is_empty() || a.own.maps.wanted.is_empty() { return .None }
-    let ring = a.own.maps.live[0].stands().ring?
+    let ring = a.own.maps.live[0].focus_ring()?
     .Some(shrunk(ring, settings.choices.interface_zoom(a.state.interface_scale())))
 }
 /// It belongs to the bars of the window that the map is in.
@@ -1758,7 +1758,7 @@ fn App.map_seen(a: App, still: MapStill, with_report: bool) -> app.agent.MapSeen
     let live: view map.input.LiveMap = a.own.maps.live[0]
     let stands = live.stands()
     let seen = app.agent.MapSeen {
-        is_open, is_on_page, is_loading: is_awaited && (stands.is_loading || a.own.maps.is_behind), refused: refused.clone(), camera: stands.place, mode: live.mode_shown(), is_card_awaited: live.awaits_card(), is_report_ready: stands.is_whole && !a.own.maps.is_behind && !a.shows_map_loading()
+        is_open, is_on_page, is_loading: is_awaited && (stands.is_loading || a.own.maps.is_behind), refused: refused.clone(), camera: live.manual_place(), mode: live.mode_shown(), is_card_awaited: live.awaits_card(), is_report_ready: stands.is_whole && !a.own.maps.is_behind && !a.shows_map_loading()
         hour: if stands.shown is .Some(own) { .Some(own.hour) } else { .None }, is_stale: stands.shown is .Some(own) && (own.is_stale || a.own.maps.is_behind)
     }
     if refused is .None && live.clock_refused() is .Some(why) { seen.refused = .Some(why.to_owned()) }
