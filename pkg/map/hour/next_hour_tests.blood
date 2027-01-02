@@ -126,3 +126,46 @@ test "what one room has read of a run that the history lacks the next room needn
         assert !second.spare.lacks(on, history, second.spare.left(chosen)).is_empty()
     }
 }
+
+test "back at an hour that came over to a newer memory, by way of the one beside it and with one column more, each cell is at its own row" {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        write_states()?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = Wanted.nothing()
+        for column in on.runs[0].directory.tables[0].columns { wanted.add(record.file.Column { table: .Recorded(record.tables.Table.States.id()), field: column.field }) }
+        let few = Wanted.nothing()
+        few.table(.States)
+        let seldom = record.file.Column { table: .Recorded(record.tables.Table.States.id()), field: .Value((record.tables.Table.States.columns().len() - 1).to_u16()) }
+        let history = History.before_first(on, wanted)
+        history.cut_weight = 1_000
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run: 0, first: FIRST_WRITTEN, last: FIRST_WRITTEN + HOURS_WRITTEN - 1, read_from: FIRST_WRITTEN, began: FIRST_WRITTEN }], joins: [], gaps: [], live: false }
+        // Each was read before the memory knew the run.
+        let pairs: Vec<Pair> = []
+        for hour in FIRST_WRITTEN + 100..FIRST_WRITTEN + HOURS_WRITTEN - 1 {
+            let pair = Pair.of(history, wanted)
+            pair.go(on, history, Near.nothing(), line, hour, pair.shown.choose(few))?
+            pairs.push(pair)
+        }
+        assert history.take(history.follow(on)) && history.chapters.len() > 1
+        let came_over: u64 = 0
+        for pair in mut pairs {
+            let .Some(there) = pair.shown.moment() else { assert false; return }
+            pair.shown.come_over(history)
+            if pair.shown.counts_alone() { came_over += 1 }
+            // One that changes seldom: what stands at both hours is taken from the one beside it.
+            let more = few.clone()
+            more.add(seldom)
+            let chosen = pair.shown.choose(more)
+            for hour in [there.at.hour + 1, there.at.hour] {
+                pair.go(on, history, Near.nothing(), line, hour, chosen)?
+                let cells: u64 = 0
+                assert pair.shown.has(chosen) && pair.shown.differences(history, on, chosen, mut cells) == []
+            }
+        }
+        assert came_over > 200
+    }
+}

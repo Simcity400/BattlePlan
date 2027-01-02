@@ -111,6 +111,7 @@ pub fn History.at_first_ahead(on: record.file.Recording, every: Wanted, moment: 
     history.reach = .Some(Around.of(Hand.resting(moment.at, 1)))
     history.around = history.reach
     shown.made_for = history.stamp
+    shown.recording = history.recording
     shown.lanes = history.lanes.len()
     for table in mut shown.tables { if table.is_read && !table.is_log { table.has_rows = (try history.rows.in_chapter(table.table, 0, moment.at.run)) is .Ok(.Some(_)) } }
     (history, shown, planes)
