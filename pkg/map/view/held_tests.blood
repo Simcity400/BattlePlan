@@ -2450,6 +2450,59 @@ test "play crosses a damaged table and shows it again behind its broken epoch, a
     }
 }
 
+priv const PLAYED_WHOLE_MAP: map.base.MapSize = map.base.MapSize { width: 5632, height: 2048 }
+priv const PLAYED_CAMERA_RULES: map.base.MapDefines = map.base.MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [900.0f32, 500.0f32, 300.0f32], moon: [800.0f32, 250.0f32], second_latitude: [600.0f32, 700.0f32]
+    gradient_borders: [1.0f32, 2.0f32, 3.0f32, 4.0f32], shadows: [320.0f32, 100.0f32], fog: [400.0f32, 200.0f32], tree_fade: [0.0f32, 0.0f32], ambient: [[0.0f32, 0.0f32, 0.0f32]; 6]
+    sun_diffuse: [1.0f32, 1.0f32, 1.0f32, 2.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 3.0f32], raid_icons: [10.0f32, 600.0f32], raid_icons_raid_mode: 1500.0f32, sun_specular: 5.0f32, cubemap: 6.0f32
+    country_names_cutoff: 260.0f32, gradient_field: NO_FIELD_RULES, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 220.0f32, map_objects_cutoff: 350.0f32
+    railway_cutoff: 300.0f32, railway_cutoff_speed: 1.0f32, projection: .FitHeight
+}
+
+test "a mode that is chosen in a play behind a damaged table has its columns in the picture that changes over" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory } {
+        let harmed = record.file.Column { table: .Recorded(200), field: .Value(0) }
+        std.sys.Fs.write("whole", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let whole = record.file.Recording.open_runs("whole", .Today, mut unpacker)?
+        defer whole.close()
+        let directory: view record.file.RunDirectory = whole.runs[0].directory
+        let .Some(table) = directory.table(harmed.table) else { assert false; return }
+        let .Some(column) = table.column(harmed.field) else { assert false; return }
+        let .Some(epoch) = whole.container.epoch_at(column, directory.first, 1_500, mut unpacker)? else { assert false; return }
+        let extent = epoch.parts[0].section.extent
+        let byte = extent.offset + extent.stored.to_u64() / 2
+        file[byte] = file[byte] ^ 0x55
+        std.sys.Fs.write("r", file)?
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let run: view record.file.RunDirectory = on.runs[0].directory
+        let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: run.run }, stretches: [record.hour.Stretch { run: run.run, first: run.first, last: run.through, read_from: run.first, began: run.first }], joins: [], gaps: [], live: false }
+        let (options, camera, parts) = (shown_options("default"), at_height(1800.0f32), map.world.Parts.nothing())
+        let own = OwnReads.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }, 1)
+        own.front.add(harmed)
+        let (held, _) = Held.at_first_with(on, options, camera, CUTOFFS, own, moment_in(run, run.first))
+        // The play meets the damage, then goes on behind it.
+        for hour in [1_500i32, epoch.entry.last + 1] { fill_for_play(mut held, on, record.file.RunHour { run: run.run, hour }, 10.0) }
+        assert !held.has_campaign()
+        let room = map.hour.Wanted.nothing()
+        room.add(harmed)
+        let columns = map.hour.HourColumns.of(held.history, room)
+        let chosen = columns.choose(room)
+        let none = OwnReads.nothing()
+        let coming = Coming { options: options.clone(), own: OwnFor.of(options, Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_guns: [], pointed_bases: [] }), reads: none, room, all: chosen, columns, names: map.layers.run.Layers.nothing() }
+        let (passes, shaders) = (shade.Passes.open(), shade.Store.open(.None))
+        defer passes.close()
+        defer shaders.close()
+        let eye = map.base.Placement.over([2816.0f32, 1024.0f32], 1800.0f32).on(PLAYED_WHOLE_MAP, PLAYED_CAMERA_RULES)
+        assert coming.ready(MapGiven { world: parts.bare(), passes, shaders }, Source { on, held, line }, moment_in(run, epoch.entry.last + 1), Sight.of(eye, [1920, 1080]), eye)
+        assert coming.columns.has(coming.all)
+    }
+}
+
 test "a play keeps the whole picture when the memory changes between making the next hour and showing it" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native, sys.maths.C, sys.maths.C64 } {
         write_far_and_near_recording("r")?

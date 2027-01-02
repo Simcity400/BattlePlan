@@ -81,7 +81,7 @@ fn HourSlot.hour_for_options(slot: HourSlot, line: u64, hand: map.hour.Moment, p
 }
 
 /// Use the hour on screen for both the new columns and their names.
-priv fn Coming.ready(mut coming: Coming, given: MapGiven, source: Source, at: map.hour.Moment, sight: Sight, camera: map.base.Camera) -> bool needs { SlotWork } {
+fn Coming.ready(mut coming: Coming, given: MapGiven, source: Source, at: map.hour.Moment, sight: Sight, camera: map.base.Camera) -> bool needs { SlotWork } {
     if source.held.awaits_columns() && coming.looked == .Some((source.held.taken, at)) { return false }
     coming.looked = .Some((source.held.taken, at))
     let history: view map.hour.History = source.held.history
@@ -91,7 +91,11 @@ priv fn Coming.ready(mut coming: Coming, given: MapGiven, source: Source, at: ma
         history.at(chosen, mut coming.columns)
         coming.columns.take_held_logs(source.on, history, chosen)
     }
-    if !coming.columns.has(chosen) && !coming.columns.has_what_comes(source.on, history, chosen) && (source.held.awaits_columns() || !coming.columns.is_filled_at(history, chosen, at.at.hour)) { return false }
+    if !coming.columns.has(chosen) {
+        if !coming.columns.has_what_comes(source.on, history, chosen) && (source.held.awaits_columns() || !coming.columns.is_filled_at(history, chosen, at.at.hour)) { return false }
+        // What the memory leaves to the file is read now: the picture that changes over shows it.
+        coming.columns.finish(source.on, history, source.held.near, chosen)
+    }
     let scene = map.layers.run.Scene {
         hour: coming.columns.look(history), world: given.world, options: coming.options
         camera: map.layers.run.Heights { height: camera.height, target: .None }, ground: sight.ground, later: true
