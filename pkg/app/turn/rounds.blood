@@ -1207,7 +1207,7 @@ fn awaits_figures(is_pulled: bool, is_moving: bool, lacks_hour: bool) -> bool { 
 /// wait for each other.
 priv fn App.goes_elsewhere(a: App, source: map.view.Source) -> bool { source.is_elsewhere() && !a.has_ground_alone() && !a.expects_sought() }
 /// Of the large map, and while somebody sees it: without pictures none would end it.
-priv fn App.expects_sought(a: App) -> bool { a.own.maps.stands() is .Some(_) && a.own.maps.live[0].expects_sought() }
+fn App.expects_sought(a: App) -> bool { a.own.maps.stands() is .Some(_) && a.own.maps.live[0].expects_sought() }
 /// Whether the hour to which somebody has gone is being worked out.
 priv fn App.awaits_sought(a: App) -> bool { !a.own.maps.live.is_empty() && a.own.maps.live[0].awaits_sought() }
 /// What somebody clicks ends the work for other hours, and none begins until it is there: on the map, or on the time line, where the hour itself is what he waits for. Nothing of it is lost: a step gives what it has.

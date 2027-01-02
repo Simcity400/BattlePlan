@@ -518,7 +518,10 @@ priv fn read_jobs(container: record.file.Container, plans: Vec<Plan>, needs_of: 
     let unpacked = record.file.Unpacked.nothing()
     loop {
         let job = next.fetch_add(1, .Relaxed)
-        if job >= jobs.len() { return (out, unpacked) }
+        if job >= jobs.len() {
+            if lately is .Some(shelf) { walker.hand_over(shelf, mut unpacked) }
+            return (out, unpacked)
+        }
         for at in jobs[job] {
             let need = needs_of[at.to_u64()]
             let .Epoch(place) = plans[need.plan].sources[need.source] else { continue }
@@ -527,10 +530,8 @@ priv fn read_jobs(container: record.file.Container, plans: Vec<Plan>, needs_of: 
                 out.push((at, .Ok(plane)))
                 continue
             }
-            let extent = place.parts[0].section.extent
-            if lately is .Some(shelf) { walker.begin_on(extent, shelf) }
+            if lately is .Some(shelf) { walker.begin_on(place.parts[0].section.extent, shelf, mut unpacked) }
             let read = try read_need(container, plans[need.plan], need.source, later, mut walker)
-            if lately is .Some(shelf) { walker.note(extent, shelf, mut unpacked) }
             out.push((at, move read))
         }
     }
