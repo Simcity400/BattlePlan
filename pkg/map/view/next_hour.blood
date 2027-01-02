@@ -708,7 +708,7 @@ priv fn NextHour.with_layers(slot: HourSlot, source: Source, at: map.hour.Moment
 /// 28 December that counted as the same room, and an hour that was put into its place named the 809th of 798 columns, which ended the program.
 fn NextHour.fits(next: NextHour, rooms: u64) -> bool { next.base == rooms && next.slot.rooms == rooms }
 
-/// A step may have changed the runs or lanes since this hour was made. Then following the history would forget the columns the file gave it, even when its layers still match.
+/// A step may have changed the runs or lanes since this hour was made. It follows that first, and lacks what does not count any more (`HourColumns.follow`), even when its layers still match.
 /// Check before offering the hour to the clock, and again before exchanging either a playing hour or the same hour made for more of the map.
 fn NextHour.serves_picture(next: NextHour, slot: HourSlot, history: map.hour.History, world: map.world.World, options: map.layers.run.MapOptions) -> bool {
     next.fits(slot.rooms) && next.options == options && next.slot.layers.are_made_with(history, world) && next.slot.pair.shown.has_all(history, if next.is_ground { slot.with_names() } else { slot.every.clone() })
@@ -829,6 +829,7 @@ fn HourSlot.goal_for(mut slot: HourSlot, mut lane: NextLane, source: Source, ask
     for own in move come {
         // A start that a step joined may come after the hand or its session has moved.
         let left = own.is_sought && own.starts_from is .Some(_) && (own.at != asked || source.knows_next(own.at.at.run))
+        let _ = own.slot.pair.shown.follow(own.source_of(source).held.history)
         if !left && own.serves_picture(slot, own.source_of(source).held.history, ask.world, ask.options) && (own.is_ground || !slot.layers.shows_more_than(own.slot.layers)) && own.serves_all(lane.followers) { lane.come.push(own) } else { lane.idle.push(own) }
     }
     match lane.goal(if shown.line == source.line.id || plays.is_sought { .Some(before) } else { .None }, source.line.id, slot.rooms, asked, plays) {

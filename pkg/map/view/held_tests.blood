@@ -2558,6 +2558,57 @@ test "a play keeps the whole picture when the memory changes between making the 
     }
 }
 
+test "an hour that the file told stays whole while the memory fills, and has the right cells when more of it is asked for behind any step" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
+        std.sys.Fs.write("following", file)?
+        write_far_and_near_recording("sessions", [1, 2])?
+        for (path, place, hour) in [("sessions", 1u64, 9_000i32), ("following", 0, 1_700)] {
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+            defer on.close()
+            on.hold_epochs()
+            let options = shown_options("default")
+            let (held, _) = Held.at_first(on, options, at_height(1800.0f32), CUTOFFS, moment_in(on.runs[0].directory, on.runs[0].directory.first))
+            held.hold_all()
+            let at = moment_in(on.runs[place].directory, hour)
+            // What the first one asks for, and somebody else behind it.
+            let few = map.hour.Wanted.nothing()
+            for table in held.all.tables { if !table.fields.is_empty() { few.add(record.file.Column { table: table.table, field: table.fields[0] }) } }
+            let (steps, stayed): (u64, u64) = (0, 0)
+            let kept: Vec<map.hour.Pair> = []
+            while true {
+                let pair = map.hour.Pair.of(held.history, held.all)
+                let some = pair.shown.choose(few)
+                map.hour.show(on, held.history, held.near, at, some, mut pair.shown)
+                assert pair.shown.has_all(held.history, some)
+                kept.push(pair)
+                let .Some(step) = held.next() else { break }
+                assert held.take(held.read(on, step)) is .Some(_) && steps < 400
+                steps += 1
+                let before = kept[kept.len() - 1].shown.has(some)
+                for pair in mut kept {
+                    let _ = pair.shown.follow(held.history)
+                    let (told, _) = pair.shown.part(some)
+                    let cells: u64 = 0
+                    assert pair.shown.differences(held.history, on, told, mut cells).all({ one => one.contains("stands differently") })
+                    if before && pair.shown.has_all(held.history, some) { stayed += 1 }
+                }
+                // The oldest one is asked for everything, a few steps behind.
+                if kept.len() > 3 {
+                    let pair = (try kept.remove(0))?
+                    let all = pair.shown.choose(held.all)
+                    map.hour.show(on, held.history, held.near, at, all, mut pair.shown)
+                    let cells: u64 = 0
+                    assert pair.shown.has(all) && pair.shown.differences(held.history, on, all, mut cells).all({ one => one.contains("stands differently") }) && cells > 0
+                }
+            }
+            assert stayed > 0
+        }
+    }
+}
+
 test "a hand or a play that sets out before the hours of the campaign were taken in shows every hour that it asks for" {
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, sys.process.Native } {
         write_far_and_near_recording("r")?

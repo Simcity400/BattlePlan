@@ -12,6 +12,7 @@ pub fn show(on: record.file.Recording, history: History, near: Near, moment: Mom
 /// Reads what the history left, for whoever asked it in parts, and what it does not know of the run and of the tables' rows. So every hour
 /// is exact from the first moment on, whatever the history has by then, and only slower.
 pub fn HourColumns.finish(mut out: HourColumns, on: record.file.Recording, history: History, near: Near, chosen: Chosen, stands: Option<view record.hour.Kept> = .None) needs { record.file.Reading, std.tasks.Tasks } {
+    out.count_alike(history, chosen)
     let left = out.left(chosen)
     let lacks = out.lacks(on, history, left)
     if left.is_empty() && lacks.is_empty() { return }
@@ -31,6 +32,7 @@ fn HourColumns.finish_first(mut out: HourColumns, on: record.file.Recording, nob
 /// The same out of the state of this very hour, which lies decoded in the memory: for a picture that must not wait for the file. False: the state lacks some of them, and nothing was read.
 pub fn HourColumns.finish_by_state(mut out: HourColumns, on: record.file.Recording, kept: record.hour.Kept, history: History, chosen: Chosen) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     let .At(moment) = out.shown else { return false }
+    out.count_alike(history, chosen)
     let left = out.left(chosen)
     if left.is_empty() { return true }
     let columns: Vec<record.file.Column> = [out.columns[at].column for at in left]

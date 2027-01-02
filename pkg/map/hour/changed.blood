@@ -9,7 +9,7 @@ pub struct RowsHour { recording: u64, run: u32, chapter: u64, pub hour: i32 }
 pub fn Hour.rows_hour(hour: Hour) -> Option<RowsHour> {
     let .Some(moment) = hour.columns.moment() else { return .None }
     let chapter = hour.chapter_id()
-    if chapter == 0 || !hour.columns.is_of(hour.history) { return .None }
+    if chapter == 0 || !hour.columns.is_of(hour.history) || hour.columns.tables.any({ table => table.is_read && table.is_own }) { return .None }
     .Some(RowsHour { recording: hour.recording(), run: moment.at.run, chapter, hour: moment.at.hour })
 }
 
