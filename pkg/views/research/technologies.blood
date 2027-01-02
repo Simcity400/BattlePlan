@@ -131,7 +131,12 @@ fn technologies(options: views.shared.Options, on: views.shared.Ground, mut work
     let researched_group: Option<u64> = if done > 0 { .Some(table.group(widget.table.Group { key: "completed", label: plain_words("Completed"), order: 0 })) } else { .None }
     let working_group: Option<u64> = if done < items.len() { .Some(table.group(widget.table.Group { key: "researching", label: plain_words("Researching"), order: 1 })) } else { .None }
     let has_techs = work.answer_or_why(TECHNOLOGIES_ASK) is .Ok(_)
-    let asks: Vec<u64> = if has_techs { [TECHNOLOGIES_ASK] } else { [] }
+    let asks: Vec<(u64, Vec<u32>)> = []
+    if has_techs {
+        let shown_rows: Vec<u32> = []
+        for item in items { if technology_row(work.given(TECHNOLOGIES_ASK).answer, item.technology) is .Some(at) { shown_rows.push(at.to_u32()) } }
+        asks.push((TECHNOLOGIES_ASK, shown_rows))
+    }
     let stamps = views.shared.begin_rows(on, options, asks, mut work, mut table)?
     if work.answer_or_why(TECHNOLOGIES_ASK) is .Err(missing) { stamps.add(missing.why.text()) }
     let shown: Vec<ShownTech> = []
@@ -152,8 +157,7 @@ fn technologies(options: views.shared.Options, on: views.shared.Ground, mut work
         feed_figure(item.days, mut into)
         if has_techs {
             let tech_answer: view facts.kit.Answer = work.given(TECHNOLOGIES_ASK).answer
-            let at = tech_answer.keys.view_of().partition_point({ key => key.low < item.technology })
-            if at < tech_answer.keys.len() && tech_answer.keys[at].low == item.technology {
+            if technology_row(tech_answer, item.technology) is .Some(at) {
                 into.u8(1)
                 stamps.of[0].feed(tech_answer, at, mut into)
             } else { into.u8(0) }
@@ -186,6 +190,11 @@ fn technologies(options: views.shared.Options, on: views.shared.Ground, mut work
     views.shared.built(move table)?
 }
 
+/// Where the answer has a technology.
+priv fn technology_row(answer: facts.kit.Answer, technology: u64) -> Option<u64> {
+    let at = answer.keys.view_of().partition_point({ key => key.low < technology })
+    if at < answer.keys.len() && answer.keys[at].low == technology { .Some(at) } else { .None }
+}
 /// Entries that are counted together. `latest`: the hour and the technology of the last one that was completed.
 struct ResearchGroup { key: str, name: value.Value<value.Text>, completed: u64, active: u64, latest: Option<(i32, u64)> }
 /// The entries by slot, or by the folder of their technology, by the keys of the groups.

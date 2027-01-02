@@ -30,6 +30,10 @@ pub fn return_freed() needs { Native } {
     Native.return_kept()
 }
 
+/// So long nobody has asked a worker for anything before it gives back what it freed (`return_freed`), in nanoseconds: once it rests, and not each time that it has done an order. While time plays the next order comes a moment later
+/// and takes the same memory again, and everybody who allocates waits meanwhile.
+pub const RESTS: u64 = 1_000_000_000
+
 /// The bytes the heap has from the system, or nothing when it does not say.
 pub fn committed() -> Option<u64> needs { Native } {
     let bytes = Native.committed()

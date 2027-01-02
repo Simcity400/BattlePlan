@@ -147,7 +147,7 @@ test "names, keys and order of an answer can be asked for between a new opening 
         }
         let first = Answers.nothing()
         first.of.push(Given { dataset: .PoliticalPower, which: .All, lists: [], entry: .Some(0), hour: 1, answer, book: facts.kit.NameBook.new(), kept: .Nothing })
-        first.start_anew(0, { _ => .Nothing }, { _ => false })
+        first.start_anew(0, false, { _ => .Nothing }, { _ => false })
         assert !first.of[0].answer.held.holds(6_500)
         // Each of them may be the first that asks.
         for what in 0..4u8 {
@@ -172,8 +172,18 @@ test "a page that is told by a country's part stays when more of the game's file
         let given = Answers.nothing()
         given.pages.push(GivenPage { dataset: .Decisions, ask: facts.kit.PageAsk { limit: 9 }, line: 0, page, book: facts.kit.NameBook.new(), aside: .None, of_part: .Some(3) })
         given.hear(has_all)
-        given.start_anew(0, { _ => .Nothing }, { _ => has_more })
+        given.start_anew(0, false, { _ => .Nothing }, { _ => has_more })
         assert given.pages[0].page.answer.held.holds(6_500) == stays
+    }
+}
+test "the tables of an hour stay when only more of the game's files come, and go with another recording" {
+    for is_same in [true, false] {
+        let given = Answers.nothing()
+        given.make_room(0)
+        given.hours[0] = facts.kit.standing(50, Dataset.ProductionLines.reads(), [])
+        let held = given.tables_held()
+        given.start_anew(0, is_same, { _ => .Nothing }, { _ => false })
+        assert held > 0 && given.tables_held() == (if is_same { held } else { 0 })
     }
 }
 test "a finding that comes later joins those that are there" {

@@ -22,6 +22,31 @@ test "words are found by their spelling while more come, and anew when one is sp
     assert spelling(words_at(5, [(1, "infantry"), (2, "")]), 1) == .Ok(.Some("infantry")) && spelling(words_at(5, [(2, "")]), 2) == .Ok(.None)
 }
 
+test "words that come, go and are spelled otherwise are found as in a list that is made from nothing" {
+    // By hour the words in their rows, where an empty one is not there, and the rows that are others than an hour before.
+    let hours: [([str], [u32])] = [
+        (["gun", "tank", "ship"], []), (["gun", "", "ship"], [1]), (["gun", "tank", "ship"], [1]), (["gun", "ship_2", "ship"], [1]), (["", "ship_2", "", "gun"], [0, 2, 3])
+        (["Gun", "ship_2", "", "gun"], [0]), (["", "ship_2", "", "gun"], [0]), (["", "ship_2", "tank", "gun"], [2]), (["old", "ship_2", "tank", "gun"], [0]), (["Gun", "ship_2", "tank", "gun"], [0]), (["ship_2", "", "tank", "gun"], [0, 1])
+    ]
+    let words = Words.nothing()
+    let taken: u64 = 0
+    for at in 0..hours.len() {
+        let rows = hours[at].0
+        let made: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, row + 1), [facts.kit.text(rows[row])]) for row in 0..rows.len()]
+        let table = facts.kit.made_table([LITERAL], .Complete, made)
+        for row in 0..rows.len() { if rows[row].is_empty() { table = facts.kit.without(move table, row) } }
+        let tables = facts.kit.standing(at.to_i32(), [LITERAL], [table])
+        if at > 0 && words.go_on_by(tables.at(facts.kit.LEXICAL_TOKENS), hours[at].1.to_vec()) { taken += 1 } else { words.follow(tables) }
+        let fresh = Words.nothing()
+        fresh.follow(tables)
+        for name in ["gun", "tank", "ship", "ship_2", "plane"] {
+            let (own, its): (Result<Option<u32>, game.Refused>, Result<Option<u32>, game.Refused>) = (try words.number(name), try fresh.number(name))
+            assert match own { .Ok(number) => its == .Ok(number), .Err(why) => if its is .Err(other) { why.why == other.why } else { false } }
+        }
+    }
+    assert taken == hours.len() - 1
+}
+
 /// Country 1 stands in slot 10, country 2 in slot 300, which is only kept free, and country 3 has no slot that anybody holds.
 priv fn placed_tables() -> facts.kit.Tables {
     let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 10, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 300, 2), [facts.kit.text("D01")])])

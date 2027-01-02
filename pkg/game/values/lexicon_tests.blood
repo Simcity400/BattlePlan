@@ -9,6 +9,49 @@ test "a word is found whatever its letters' size, and one that several numbers s
     assert (try words.token_of("ger")) is .Err(refused) && refused.why == "GeR names several lexer tokens"
     assert words.word(1) == std.bytes.of_str("bismarck") && words.word(3) == std.bytes.of_str("Ger")
 }
+test "a word that is taken out is not found until it comes again" {
+    let words = game.values.lexicon.Spellings.new()
+    let (gun, tank) = (words.add(1, "gun"), words.add(2, "tank"))
+    for at in 3u32..20 { let _ = words.add(at, "word_$at") }
+    assert words.remove(gun) && words.token_of("GUN")? is .None && words.token_of("tank")? == .Some(2)
+    assert !words.remove(gun)
+    // More slots are made meanwhile, and the word comes under another number.
+    for at in 20u32..60 { let _ = words.add(at, "word_$at") }
+    let _ = words.add(99, "Gun")
+    assert words.token_of("gun")? == .Some(99) && words.token_of("word_40")? == .Some(40)
+    // Of two numbers with one word the other one has it alone again.
+    let _ = words.add(100, "TANK")
+    assert (try words.token_of("tank")) is .Err(_) && words.remove(tank) && words.token_of("tank")? == .Some(100)
+}
+test "words that come and go by turns have the answers of a list that is made from nothing" {
+    let names: [str; 7] = ["a", "A", "b", "", "ab", "aB", "c"]
+    let drawn: u64 = 2_463_534_242
+    for _ in 0u64..200 {
+        let words = game.values.lexicon.Spellings.new()
+        // By number the word it has now and where that stands, in the order in which they came.
+        let held: Vec<(u32, str, u32)> = []
+        for turn in 0u32..40 {
+            drawn = drawn ^ (drawn << 13)
+            drawn = drawn ^ (drawn >> 7)
+            drawn = drawn ^ (drawn << 17)
+            if drawn % 3 == 0 && !held.is_empty() {
+                let at = (drawn >> 8) % held.len()
+                if !words.remove(held[at].2) { break }
+                let _ = held.try_remove(at)
+            } else {
+                let name: str = names[(drawn >> 8) % names.len()].clone()
+                let place = words.add(turn, name)
+                held.push((turn, name, place))
+            }
+            let fresh = game.values.lexicon.Spellings.new()
+            for own in held { let _ = fresh.add(own.0, own.1) }
+            for name in names {
+                let (own, its): (Result<Option<u32>, game.Refused>, Result<Option<u32>, game.Refused>) = (try words.token_of(name), try fresh.token_of(name))
+                assert match own { .Ok(token) => its == .Ok(token), .Err(why) => if its is .Err(other) { why.why == other.why } else { false } }
+            }
+        }
+    }
+}
 test "a hundred thousand words take one list and an index, and no allocation each" {
     let count: u64 = 100_000
     let names: Vec<str> = ["Made_word_$at" for at in 0..count]

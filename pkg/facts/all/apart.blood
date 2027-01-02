@@ -1,5 +1,5 @@
 /// Taking the answers of some widgets out from among those of a page and back, so that each makes its picture in a task of its own. Nothing of an answer is copied: it goes and comes back. The tables that names are read from
-/// are lent, for a task shows itself other columns than the next one.
+/// stay where they are, and all tasks look at them there (`look_at_lent`). Only where something of them could not be read a task takes its own, for then each has to be told of its own columns.
 namespace facts.all
 
 fn empty_given(like: Given) -> Given { Given { dataset: like.dataset, which: .All, lists: [], entry: .None, hour: 0, answer: facts.kit.Answer.new(like.answer.at, []), book: facts.kit.NameBook.new(), kept: .Nothing } }
@@ -38,11 +38,12 @@ pub fn Answers.bring_names(mut out: Answers, on: record.file.Recording, kept: re
         out.hours[hour].bring(on, kept, read, own)?
         let parts: Vec<facts.shared.DeskPart> = []
         for place in places.rows { if out.of[place].hour == hour { let known = out.known.place(out.of[place].dataset); for part in out.known.of[known].desk { if !parts.contains(part) { parts.push(part) } } } }
+        out.desks[hour].go_on_by_words(out.hours[hour], parts, own)
         out.desks[hour].lay(out.hours[hour], parts, own)
     }
 }
 /// The answers at these places, at the same places among empty ones, which stand here in their stead until they are back (`take_back`). No two parts that are out at once may have a place in common.
-/// The tables that they look at are not among them yet: the task takes those itself (`borrow_tables`), beside all others.
+/// The tables that they look at are not among them: the task looks at those that stayed.
 pub fn Answers.take_apart(mut out: Answers, places: Places) -> Answers {
     let own = Answers.nothing()
     own.borrows = [out.names_read(places, hour) for hour in 0..out.hours.len()]
@@ -53,14 +54,30 @@ pub fn Answers.take_apart(mut out: Answers, places: Places) -> Answers {
     for at in 0..out.spans.len() { let empty = empty_spans(out.spans[at]); own.spans.push(if places.spans.contains(at) { std.mem.replace(mut out.spans[at], move empty) } else { empty }) }
     own
 }
-/// What names and keys of the answers that were taken apart look at, out of the tables of those that stayed.
-pub fn Answers.borrow_tables(mut own: Answers, stayed: Answers) {
-    for hour in 0..own.borrows.len() {
-        let borrow: view (Vec<facts.kit.Wanted>, Vec<facts.shared.DeskPart>) = own.borrows[hour]
-        own.hours.push(if borrow.0.is_empty() { facts.kit.Tables.none() } else { stayed.hours[hour].lent(borrow.0.view_of()) })
-        own.desks.push(if borrow.0.is_empty() { facts.shared.Desk.empty() } else { stayed.desks[hour].only(borrow.1.view_of()) })
+/// The last thing before the tasks: the tables show what any of them names by. Nobody changes them until all are back.
+pub fn Answers.show_to_all(mut out: Answers, places: Places) {
+    for hour in 0..out.hours.len() {
+        let (read, _) = out.names_read(places, hour)
+        if !read.is_empty() && out.hours[hour].has_tables(read) { out.hours[hour].turn_to(read) }
     }
-    own.borrows = []
+}
+/// The tables and the desk of an hour where they stand.
+struct Look { tables: view facts.kit.Tables, desk: view facts.shared.Desk }
+/// What a task looks at for these columns and parts: that of the answers that stayed (`lent`), if it is all there.
+fn look_at_lent(lent: Option<view Answers>, hour: u64, at: record.file.RunHour, wanted: [facts.kit.Wanted], parts: [facts.shared.DeskPart]) -> Option<Look> from { lent } {
+    let .Some(stayed) = lent else { return .None }
+    if hour >= stayed.hours.len() || hour >= stayed.desks.len() || !stayed.hours[hour].can_be_looked_at(wanted, at) || !stayed.desks[hour].is_ready(parts, at) { return .None }
+    .Some(Look { tables: stayed.hours[hour], desk: stayed.desks[hour] })
+}
+/// Takes what this task names by at an hour for itself, once.
+fn Answers.borrow_hour(mut own: Answers, lent: Option<view Answers>, hour: u64) {
+    let .Some(stayed) = lent else { return }
+    if hour >= own.borrows.len() || hour >= stayed.hours.len() { return }
+    let (wanted, parts) = std.mem.replace(mut own.borrows[hour], ([], []))
+    own.make_room(hour)
+    if wanted.is_empty() { return }
+    own.hours[hour] = stayed.hours[hour].lent(wanted)
+    own.desks[hour] = stayed.desks[hour].only(parts)
 }
 /// Lets go of what was borrowed. The answers stay.
 pub fn Answers.return_tables(mut own: Answers) { own.hours = []; own.desks = [] }

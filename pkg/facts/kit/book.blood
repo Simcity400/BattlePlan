@@ -117,6 +117,24 @@ priv fn value_mark(own: value.Value<value.Text>) -> u64 {
         .Absent { gap, reason } => reason_mark(reason, match gap { .Pending => 8, .NotRecorded => 9, .NotApplicable => 10 })
     }
 }
+/// All that is said at one place, in one number.
+pub fn Names.mark_at(names: Names, at: u64) -> u64 {
+    let all: u64 = 9
+    for column in names.texts { all = std.hash.wymix(all ^ 0x9e37_79b9_7f4a_7c15, Marked.mark(column[at])) }
+    for column in names.arts { all = std.hash.wymix(all ^ 0x9e37_79b9_7f4a_7c15, Marked.mark(column[at])) }
+    for column in names.paints { all = std.hash.wymix(all ^ 0x9e37_79b9_7f4a_7c15, Marked.mark(column[at])) }
+    for column in names.lists { all = std.hash.wymix(all ^ 0x9e37_79b9_7f4a_7c15, Marked.mark(column[at])) }
+    all
+}
+impl Marked for Option<PartPaint> {
+    fn mark(x: Option<PartPaint>) -> u64 {
+        match x {
+            .None => 11
+            .Some(.Series(number)) => (number.to_u64() << 8) | 12
+            .Some(.Recorded(own)) => (own.red.to_u64() << 24) | (own.green.to_u64() << 16) | (own.blue.to_u64() << 8) | 13
+        }
+    }
+}
 impl Marked for Option<value.Value<value.Text>> { fn mark(x: Option<value.Value<value.Text>>) -> u64 { if x is .Some(own) { value_mark(own) } else { 1 } } }
 impl Marked for Option<value.Art> { fn mark(x: Option<value.Art>) -> u64 { if x is .Some(own) { std.hash.wymix(text_mark(own.handle, 6), text_mark(own.short, 7)) } else { 1 } } }
 impl Marked for Vec<value.Value<value.Text>> {

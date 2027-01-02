@@ -425,9 +425,13 @@ test "commanders whose names come of other files are all called anew, also in th
         // An hour later the page still has the model of before, and only the first general is another one.
         let later = provide { facts.kit.Plain(.Ok(12)) } { generals_with(recording, 2, [5, 4], .Some(shown)) }
         assert ranks_of(later) == ["The cc_leader", "The cc_leader"]
-        // With the names as they are, the row that says the same stays.
-        let hour_after = provide { NoFiles } { generals_with(recording, 2, [6, 4], .Some(later)) }
-        assert ranks_of(hour_after) == ["cc_leader", "The cc_leader"]
+        // The row that says the same stays: it is the very one that the model before had.
+        later.rows[1].info.hour = .Some(7)
+        let hour_after = provide { facts.kit.Plain(.Ok(12)) } { generals_with(recording, 2, [6, 4], .Some(later)) }
+        assert ranks_of(hour_after) == ["The cc_leader", "The cc_leader"] && [row.info.hour for row in hour_after.rows] == [Option<i32>.None, .Some(7)]
+        // A row whose figures stay is another one where its name is.
+        let renamed = provide { NoFiles } { generals_with(recording, 2, [6, 4], .Some(hour_after)) }
+        assert ranks_of(renamed) == ["cc_leader", "cc_leader"]
     }
 }
 

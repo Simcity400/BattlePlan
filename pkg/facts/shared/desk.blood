@@ -86,6 +86,19 @@ pub fn Desk.lay(mut desk: Desk, tables: facts.kit.Tables, parts: [DeskPart], at:
         desk.held[place] = tables.held(part.reads())
     }
 }
+/// For a page that plays, before `lay`: the words go on from the hour that they are of by the rows that are others since, where the table can say which. Charts never ask for words.
+pub fn Desk.go_on_by_words(mut desk: Desk, tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) {
+    let place = std.arena.Ordinal.index(DeskPart.Words)
+    if !parts.any({ part => part == .Words }) || desk.at.run != at.run || desk.held[place] == NOT_LAID || desk.held[place].holds(at.hour) || desk.words.refused is .Some(_) { return }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !table.complete() { return }
+    let (.Some(spelled), .Some(moved)) = (table.rows_since(LITERAL.column, desk.held[place].from), table.rows_since(facts.kit.LEXICAL_TOKENS.rows().column, desk.held[place].from)) else { return }
+    let rows = spelled
+    rows.append_copy(moved)
+    if desk.words.go_on_by(table, rows) { desk.held[place] = tables.held(DeskPart.Words.reads()) }
+}
+/// Whether these parts are right for an hour.
+pub fn Desk.is_ready(desk: Desk, parts: [DeskPart], at: record.file.RunHour) -> bool { desk.at.run == at.run && parts.all({ part => desk.held[std.arena.Ordinal.index(part)].holds(at.hour) }) }
 /// A desk for one question, for whoever has none to keep.
 pub fn Desk.of(tables: facts.kit.Tables, parts: [DeskPart], at: record.file.RunHour) -> Desk {
     let desk = Desk.empty()
@@ -244,8 +257,8 @@ pub fn SlotCountries.of(countries: SlotCountries, slot: u32) -> Vec<u32> {
     ids
 }
 
-/// The words of the game by their spelling, small and large letters alike: Rust's `Lexicon`. Words are only ever added, so an hour in which
-/// some came costs a look at the table and those that are new; only when one is gone or spelled anew all are taken in again.
+/// The words of the game by their spelling, small and large letters alike: Rust's `Lexicon`. There are some 100,000, and while time plays a few come or go in nearly every hour that is shown: those alone are looked at, where the
+/// table can say which they are.
 pub struct Words {
     spellings: game.values.lexicon.Spellings
     refused: Option<str>
@@ -281,6 +294,26 @@ fn Words.follow(mut words: Words, tables: facts.kit.Tables) {
         words.places[at] = words.spellings.add(table.key(row).low.to_u32(), literal)
     }
 }
+/// Takes in what stands now in these rows, in which alone something may be another one than before. Answers whether it could; if not, all have to be taken in again.
+fn Words.go_on_by(mut words: Words, table: facts.kit.TableAt, move rows: Vec<u32>) -> bool {
+    let moved = rows
+    moved.sort()
+    moved.dedup()
+    // First those that go: a word often goes under one number and comes under another in the same hour.
+    for row in moved {
+        let at = row.to_u64()
+        while words.places.len() <= at { words.places.push(NO_WORD) }
+        if words.places[at] == NO_WORD || literal_now(table, row) is .Some(literal) && literal == words.spellings.word(words.places[at]) { continue }
+        if !words.spellings.remove(words.places[at]) { words.places.clear(); words.spellings.clear(); return false }
+        words.places[at] = NO_WORD
+    }
+    for row in moved {
+        let at = row.to_u64()
+        if words.places[at] == NO_WORD && literal_now(table, row) is .Some(literal) { words.places[at] = words.spellings.add(table.key(row).low.to_u32(), literal) }
+    }
+    true
+}
+priv fn literal_now(table: facts.kit.TableAt, row: u32) -> Option<[u8]> from { table } { if table.holds(row) { table.bytes(LITERAL, row) } else { .None } }
 /// Whether every word that was taken in still stands in the table as it did.
 priv fn Words.stand_in(words: Words, table: facts.kit.TableAt, rows: [u32]) -> bool {
     let (taken, same) = (0u64, 0u64)

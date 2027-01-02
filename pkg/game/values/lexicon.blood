@@ -11,8 +11,10 @@ pub struct Spellings {
     priv tokens: Vec<u32>
     /// A power of two of slots. A word is looked for from the slot of its hash on; there stands its place counted from one, 0 where the search ends.
     priv slots: Vec<u32>
-    /// Words that several numbers share, by the place of the first: the place of the last one.
-    priv shared: Map<u32, u32>
+    /// Words that several numbers share, by the place of the first: the places of the others, as they came.
+    priv shared: Map<u32, Vec<u32>>
+    /// The places of words that were taken out. Their letters stay, and their slot finds them until the word comes again.
+    priv gone: Set<u32>
 }
 priv const FEWEST_SLOTS: u64 = 16
 
@@ -28,13 +30,14 @@ priv fn is_same(a: [u8], b: [u8]) -> bool {
     true
 }
 
-pub fn Spellings.new() -> Spellings { Spellings { letters: [], ends: [], tokens: [], slots: [], shared: Map.new() } }
+pub fn Spellings.new() -> Spellings { Spellings { letters: [], ends: [], tokens: [], slots: [], shared: Map.new(), gone: Set.new() } }
 /// Forgets all words and keeps the room that they took, for those of another run are about as many.
 pub fn Spellings.clear(mut spellings: Spellings) {
     spellings.letters.clear()
     spellings.ends.clear()
     spellings.tokens.clear()
     spellings.shared = Map.new()
+    spellings.gone = Set.new()
     for slot in mut spellings.slots { slot = 0 }
 }
 /// Room for so many more words of so many letters in all, so that nothing is moved while they are added.
@@ -51,6 +54,7 @@ priv fn Spellings.make_slots(mut spellings: Spellings, words: u64) {
     if count == spellings.slots.len() { return }
     spellings.slots = Vec.filled(count, 0u32)
     for place in 0..spellings.tokens.len() {
+        if spellings.gone.contains(place.to_u32()) { continue }
         // One that stands there already shares its word with an earlier one.
         let (slot, found) = spellings.find(spellings.word(place.to_u32()))
         if found is .None { spellings.slots[slot] = place.to_u32() + 1 }
@@ -77,16 +81,45 @@ pub fn Spellings.add(mut spellings: Spellings, token: u32, literal: [u8]) -> u32
     spellings.make_slots(spellings.tokens.len() + 1)
     let place = spellings.tokens.len().to_u32()
     let (slot, found) = spellings.find(literal)
-    if found is .Some(first) { spellings.shared.insert(first, place) } else { spellings.slots[slot] = place + 1 }
+    if found is .Some(first) && !spellings.gone.contains(first) {
+        let others = spellings.shared.remove(first) ?? []
+        others.push(place)
+        spellings.shared.insert(first, others)
+    } else { spellings.slots[slot] = place + 1 }
     for letter in literal { spellings.letters.push(letter) }
     spellings.ends.push(spellings.letters.len().to_u32())
     spellings.tokens.push(token)
     place
 }
+/// Takes the word at a place out, once. Answers whether it could: with many that are gone it is time to begin anew (`clear`).
+pub fn Spellings.remove(mut spellings: Spellings, place: u32) -> bool {
+    if spellings.gone.len() >= FEWEST_SLOTS + spellings.tokens.len() / MANY_GONE { return false }
+    let (slot, found) = spellings.find(spellings.word(place))
+    let .Some(first) = found else { return false }
+    if spellings.gone.contains(first) { return false }
+    let others = spellings.shared.remove(first) ?? []
+    if first == place {
+        // The next one that has this word stands for it from now on.
+        if !others.is_empty() {
+            first = others[0]
+            spellings.slots[slot] = first + 1
+            others = others.view_of()[1..].to_vec()
+        }
+    } else { others.retain { own => own != place } }
+    if !others.is_empty() { spellings.shared.insert(first, others) }
+    spellings.gone.insert(place)
+}
+priv const MANY_GONE: u64 = 4
 /// `.None` for a word the game does not know. A word that several numbers share has a reason in place of its number.
 pub fn Spellings.token_of(spellings: Spellings, name: [u8]) -> Option<u32> fails { game.Refused } {
     if spellings.slots.is_empty() { return .None }
     let .Some(place) = spellings.find(name).1 else { return .None }
-    if spellings.shared.get_view(place) is .Some(last) { fail game.Refused { why: "${std.text.from_utf8_lossy(spellings.word(last))} names several lexer tokens" } }
+    if spellings.gone.contains(place) { return .None }
+    if spellings.shared.get_view(place) is .Some(others) {
+        // The one with the highest number is named, in whichever order they came.
+        let last = place
+        for other in others[..] { if spellings.tokens[other.to_u64()] > spellings.tokens[last.to_u64()] { last = other } }
+        fail game.Refused { why: "${std.text.from_utf8_lossy(spellings.word(last))} names several lexer tokens" }
+    }
     .Some(spellings.tokens[place.to_u64()])
 }

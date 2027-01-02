@@ -156,10 +156,18 @@ struct LaneOwn {
     is_over: bool = false
 }
 /// Takes in everything that has come. `sleeps`: until something does.
-priv fn hear_all(given: LaneGiven, from_: std.sync.Channel<LaneWork>, mut lane: LaneOwn, mut own: campaign.content.Content, sleeps: bool) {
+priv fn hear_all(given: LaneGiven, from_: std.sync.Channel<LaneWork>, mut lane: LaneOwn, mut own: campaign.content.Content, sleeps: bool) needs { sys.heap.Native } {
     let is_first = sleeps
     loop {
-        let next: Option<LaneWork> = if is_first { match move (try from_.recv()) { .Ok(work) => .Some(move work), .Err(_) => .Some(.End) } } else { match move from_.try_recv() { .Ok(work) => .Some(move work), .Err(_) => .None } }
+        let next: Option<LaneWork> = if is_first {
+            match move from_.recv_timeout(sys.heap.RESTS) {
+                .Ok(work) => .Some(move work)
+                .Err(_) => {
+                    sys.heap.return_freed()
+                    match move (try from_.recv()) { .Ok(work) => .Some(move work), .Err(_) => .Some(.End) }
+                }
+            }
+        } else { match move from_.try_recv() { .Ok(work) => .Some(move work), .Err(_) => .None } }
         is_first = false
         let .Some(work) = move next else { return }
         match move work {
@@ -269,7 +277,6 @@ fn do_lane(which: Lane, given: LaneGiven) needs { Outside } {
     let pictures = if which == .Pictures { given.lists.kept.try_recv().ok() ?? campaign.art.Pictures.new() } else { campaign.art.Pictures.new() }
     loop {
         let is_idle = lane.next(given.since) is .None
-        if is_idle && list.len() == 0 { let _ = std.mem.trim_heap() }
         hear_all(given, list, mut lane, mut own, is_idle)
         if lane.is_over || given.stops.files.requested() { break }
         let .Some(at) = lane.next(given.since) else { continue }

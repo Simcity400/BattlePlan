@@ -250,13 +250,13 @@ priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut bo
         let (is_same, renewed) = (board.recorded == campaign.recorded && board.state != campaign.came_from && board.line == own.id, board.renewed)
         // Names may have come with it, and one part of the files can be news for both.
         let is_named_anew = board.named != campaign.named
-        board.given.start_anew(from, { dataset => if !is_same { .Nothing } else if is_named_anew { campaign.stays_since(dataset, renewed).without_names(dataset) } else { campaign.stays_since(dataset, renewed) } }, { dataset => is_same && is_only_more && !(dataset.descriptor().needs_content && campaign.rests_on_news(dataset, renewed)) })
-        board.ahead.start_anew(from, { _ => .Nothing }, { dataset => is_same && is_only_more && !(dataset.descriptor().needs_content && campaign.rests_on_news(dataset, renewed)) })
+        board.given.start_anew(from, is_same, { dataset => if !is_same { .Nothing } else if is_named_anew { campaign.stays_since(dataset, renewed).without_names(dataset) } else { campaign.stays_since(dataset, renewed) } }, { dataset => is_same && is_only_more && !(dataset.descriptor().needs_content && campaign.rests_on_news(dataset, renewed)) })
+        board.ahead.start_anew(from, is_same, { _ => .Nothing }, { dataset => is_same && is_only_more && !(dataset.descriptor().needs_content && campaign.rests_on_news(dataset, renewed)) })
         if is_same {
             board.drawing.away.go_on(board.state, renewed, campaign)
             board.whole.away.go_on(board.state, renewed, campaign)
         }
-        board.whole.answers.start_anew(from, { dataset => if !is_same { .Nothing } else if is_named_anew { campaign.stays_since(dataset, renewed).without_names(dataset) } else { campaign.stays_since(dataset, renewed) } }, { _ => false })
+        board.whole.answers.start_anew(from, is_same, { dataset => if !is_same { .Nothing } else if is_named_anew { campaign.stays_since(dataset, renewed).without_names(dataset) } else { campaign.stays_since(dataset, renewed) } }, { _ => false })
         if board.state == campaign.came_from {
             let orders_from = campaign.orders_anew_from(own.id)
             if orders_from < from {
@@ -268,9 +268,9 @@ priv fn Campaign.begin_turn(campaign: Campaign, line: u64, now: PageHour, mut bo
     } else if board.named != campaign.named {
         // Figures are what they were, so the whole steps of charts stay, and all of those that never go by the game's files.
         let all: facts.all.Stays = .All
-        board.given.start_anew(std.i32.MAX, { dataset => all.without_names(dataset) }, { _ => is_only_more })
-        board.ahead.start_anew(std.i32.MAX, { dataset => all.without_names(dataset) }, { _ => is_only_more })
-        board.whole.answers.start_anew(std.i32.MAX, { dataset => all.without_names(dataset) }, { _ => is_only_more })
+        board.given.start_anew(std.i32.MAX, true, { dataset => all.without_names(dataset) }, { _ => is_only_more })
+        board.ahead.start_anew(std.i32.MAX, true, { dataset => all.without_names(dataset) }, { _ => is_only_more })
+        board.whole.answers.start_anew(std.i32.MAX, true, { dataset => all.without_names(dataset) }, { _ => is_only_more })
     }
     if is_other {
         board.is_laid = false

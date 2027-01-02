@@ -65,7 +65,7 @@ priv fn spans_from(own: campaign.open.Campaign, line: u64, hour: i32, dataset: C
             ask(own, line, hour, facts.all.Questions { spans: [facts.all.SpansQuestion { dataset: dataset.dataset }] }, mut answers)?
         }
         if !naming.read_lacking(own)? { return }
-        answers.start_anew(std.i32.MIN, { _ => .Nothing }, { _ => false })
+        answers.start_anew(std.i32.MIN, false, { _ => .Nothing }, { _ => false })
     }
 }
 /// Asks until every name is there. An answer never reads a file of the game itself: it says that a part is missing and notes it, and `naming` reads it.
@@ -74,7 +74,7 @@ priv fn sheet_from(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour
         let sheet = provide { campaign.content.Recorded(naming.read, naming.countries, naming.telling, own.recording, own.lines[line], naming.is_all_shown) } { one_sheet(own, line, dataset, hour, mut answers)? }
         if !naming.read_lacking(own)? { return sheet }
         // The names that were given meanwhile say that something is missing.
-        answers.start_anew(std.i32.MIN, { _ => .Nothing }, { _ => false })
+        answers.start_anew(std.i32.MIN, false, { _ => .Nothing }, { _ => false })
     }
 }
 priv fn one_sheet(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour: i32, mut answers: facts.all.Answers) -> Sheet needs { app.agent.Outside, facts.kit.Content } fails { agent.Failure } {
@@ -92,7 +92,7 @@ priv fn page_from(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour:
     loop {
         let page = provide { campaign.content.Recorded(naming.read, naming.countries, naming.telling, own.recording, own.lines[line], naming.is_all_shown) } { one_page(own, line, dataset, hour, wanted, is_bare, mut answers)? }
         if is_bare || !naming.read_lacking(own)? { return page }
-        answers.start_anew(std.i32.MIN, { _ => .Nothing }, { _ => false })
+        answers.start_anew(std.i32.MIN, false, { _ => .Nothing }, { _ => false })
     }
 }
 priv fn one_page(own: campaign.open.Campaign, line: u64, dataset: Chosen, hour: i32, wanted: facts.kit.PageAsk, is_bare: bool, mut answers: facts.all.Answers) -> LogPage needs { app.agent.Outside, facts.kit.Content } fails { agent.Failure } {

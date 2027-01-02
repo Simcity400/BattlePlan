@@ -12,21 +12,42 @@ priv fn Tri.of(answer: Option<bool>) -> Tri { if answer is .Some(yes) { if yes {
 priv fn Tri.number(tri: Tri) -> u8 { match tri { .Unknown => 0, .No => 1, .Yes => 2 } }
 priv fn Tri.told(tri: Tri) -> Option<bool> { match tri { .Unknown => .None, .No => .Some(false), .Yes => .Some(true) } }
 
-/// It rests on `VariantDefinitions` and `LexicalTokens` alone and costs a pass over all designs and an order of them, more than all
-/// else that a list of made equipment costs. So it is kept until a design is made (`ReworksKept`).
+/// It rests on `VariantDefinitions` and `LexicalTokens` alone. To read all designs costs more than all else that a list of made equipment costs, and while time plays one is made in nearly every hour that is shown: so what was
+/// read of them is kept, and only those that are other ones now are read again (`ReworksKept`).
 pub struct ReworkTargets {
     /// By type, then as `Lineage` orders them.
     designs: Vec<Lineage>
     /// Some design is of a type whose word was not recorded, so it may belong to any type.
     has_unknown: bool
 }
-/// What an answer keeps of them for the next hour, and for which hours they are right.
-pub struct ReworksKept { run: u32, held: record.hour.Held, targets: Vec<ReworkTargets> }
-pub fn ReworksKept.nothing() -> ReworksKept { ReworksKept { run: 0, held: facts.kit.no_hour(0), targets: [] } }
+/// What an answer keeps of them for the next hour, and for which hours they are right. `read`: by row of the table what stood there at `hour`.
+pub struct ReworksKept { run: u32, held: record.hour.Held, targets: Vec<ReworkTargets>, hour: i32, read: Vec<DesignRead> }
+pub fn ReworksKept.nothing() -> ReworksKept { ReworksKept { run: 0, held: facts.kit.no_hour(0), targets: [], hour: 0, read: [] } }
 /// Before the answer of an hour.
 fn ReworksKept.go_to(mut kept: ReworksKept, at: record.file.RunHour) {
     if kept.run != at.run || !kept.held.holds(at.hour) { kept.targets = [] }
+    if kept.run != at.run { kept.read = [] }
     kept.run = at.run
+}
+/// Makes the targets of the tables' hour, out of what was read before where the tables can say what is another one since.
+priv fn ReworksKept.renew(mut kept: ReworksKept, tables: facts.kit.Tables) {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let moved: Option<Vec<u32>> = if kept.read.is_empty() || !definitions.complete() { .None } else { .Some([]) }
+    for field in REWORK_READS {
+        if field.table != facts.kit.VARIANT_DEFINITIONS.id { continue }
+        moved = both_moved(move moved, definitions.rows_since(field.column, kept.hour))
+    }
+    moved = both_moved(move moved, definitions.rows_since(facts.kit.VARIANT_DEFINITIONS.rows().column, kept.hour))
+    read_designs(definitions, moved, mut kept.read)
+    kept.targets = [ReworkTargets.out_of(tables, kept.read)]
+    kept.held = tables.held(REWORK_READS)
+    kept.hour = tables.hour
+}
+/// Nothing where one of them cannot say.
+priv fn both_moved(move one: Option<Vec<u32>>, move other: Option<Vec<u32>>) -> Option<Vec<u32>> {
+    let (.Some(rows), .Some(more)) = (one, other) else { return .None }
+    rows.append_copy(more)
+    .Some(rows)
 }
 pub const REWORK_READS: [facts.kit.Field; 6] = [ARCHETYPE, DESIGN_TOKEN, DESIGN_FLAGS, REWORK_ORIGIN, DESIGN_RECORD, facts.shared.LITERAL]
 priv const REWORK_ORIGIN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("origin_link")
@@ -34,35 +55,51 @@ priv const REWORK_ORIGIN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field(
 /// `parent`: nothing where it was not recorded, otherwise the design it was made from, 0 for none.
 @derive(Copy)
 priv struct Hull { variant: u64, parent: Option<u64>, naval: Tri }
+/// What counts here of the design in a row.
+@derive(Copy, Eq)
+struct DesignRead { variant: u64 = 0, archetype: u32 = 0, equipment: u32 = 0, parent: Option<u64> = .None, naval: Tri = .Unknown, domestic: Tri = .Unknown }
+priv fn DesignRead.at(definitions: facts.kit.TableAt, row: u32) -> DesignRead {
+    let (flags, origin) = (definitions.number(DESIGN_FLAGS, row), definitions.number(REWORK_ORIGIN, row))
+    DesignRead {
+        variant: definitions.key(row).low, archetype: (definitions.number(ARCHETYPE, row) ?? 0).to_u32(), equipment: (definitions.number(DESIGN_TOKEN, row) ?? 0).to_u32(), parent: parent_of(definitions, row)
+        naval: if flags is .Some(own) { Tri.of(.Some(record.tables.domains.economy.EquipmentDomain.of(own.to_u64()) == .Naval)) } else { .Unknown }
+        domestic: if origin is .Some(link) { Tri.of(.Some(link.to_i32() <= 0)) } else { .Unknown }
+    }
+}
+/// `moved`: the rows that may be other ones since, or nothing where all have to be read.
+fn read_designs(definitions: facts.kit.TableAt, moved: Option<Vec<u32>>, mut read: Vec<DesignRead>) {
+    if moved is .None { read.clear() }
+    if !definitions.complete() { return }
+    for row in moved ?? definitions.rows() {
+        if !definitions.holds(row) { continue }
+        while read.len() <= row.to_u64() { read.push(DesignRead {}) }
+        read[row.to_u64()] = DesignRead.at(definitions, row)
+    }
+}
 
 pub fn ReworkTargets.at(tables: facts.kit.Tables) -> ReworkTargets {
+    let read: Vec<DesignRead> = []
+    read_designs(tables.at(facts.kit.VARIANT_DEFINITIONS), .None, mut read)
+    ReworkTargets.out_of(tables, read)
+}
+/// `read`: by row, and right for all that are there.
+fn ReworkTargets.out_of(tables: facts.kit.Tables, read: [DesignRead]) -> ReworkTargets {
     let targets = ReworkTargets { designs: [], has_unknown: false }
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     if !definitions.complete() { return targets }
     let rows = definitions.rows()
     // By the number of the design, as the table has them.
-    let hulls: Vec<Hull> = Vec.with_capacity(rows.len())
-    for row in rows {
-        let flags = definitions.number(DESIGN_FLAGS, row)
-        let naval: Option<bool> = if flags is .Some(own) { .Some(record.tables.domains.economy.EquipmentDomain.of(own.to_u64()) == .Naval) } else { .None }
-        hulls.push(Hull { variant: definitions.key(row).low, parent: parent_of(definitions, row), naval: Tri.of(naval) })
-    }
+    let hulls: Vec<Hull> = [Hull { variant: read[row.to_u64()].variant, parent: read[row.to_u64()].parent, naval: read[row.to_u64()].naval } for row in rows]
     let (roots, shared, uncertain) = roots_of(hulls)
     // Of thousands of designs some hundred are of another kind than all before them, and only those are put in order.
     let met: Set<(u32, u32, u8)> = Set.new()
     for at in 0..rows.len() {
-        let row = rows[at]
-        let hull = hulls[at]
+        let own = read[rows[at].to_u64()]
         let relative: Tri = if roots[at] == NO_ROOT { .Unknown } else {
             let is_shared = shared[roots[at].to_u64()] > 1
             if is_shared || !uncertain { Tri.of(.Some(is_shared)) } else { .Unknown }
         }
-        let origin = definitions.number(REWORK_ORIGIN, row)
-        let one = Lineage {
-            archetype: (definitions.number(ARCHETYPE, row) ?? 0).to_u32(), equipment: (definitions.number(DESIGN_TOKEN, row) ?? 0).to_u32()
-            parent: if hull.parent is .Some(parent) { Tri.of(.Some(parent != 0)) } else { .Unknown }, shared_hull: relative
-            domestic: if origin is .Some(link) { Tri.of(.Some(link.to_i32() <= 0)) } else { .Unknown }
-        }
+        let one = Lineage { archetype: own.archetype, equipment: own.equipment, parent: if own.parent is .Some(parent) { Tri.of(.Some(parent != 0)) } else { .Unknown }, shared_hull: relative, domestic: own.domestic }
         if met.insert((one.archetype, one.equipment, one.parent.number() * 9 + one.shared_hull.number() * 3 + one.domestic.number())) { targets.designs.push(one) }
     }
     targets.designs.sort()
@@ -127,10 +164,7 @@ fn word_can_be_reworked(tables: facts.kit.Tables, kind: str, token: u32, mut kep
         .Ok(.Some(yes)) => return .Known(if yes { 1 } else { 0 })
         .Ok(.None) => ()
     }
-    if kept.targets.is_empty() {
-        kept.targets.push(ReworkTargets.at(tables))
-        kept.held = tables.held(REWORK_READS)
-    }
+    if kept.targets.is_empty() { kept.renew(tables) }
     let unknown = "The recording lacks the design lineage for equipment type $kind"
     let first = kept.targets[0].designs.view_of().partition_point({ one => one.archetype < token })
     if first == kept.targets[0].designs.len() || kept.targets[0].designs[first].archetype != token { return facts.kit.Figure.missing(unknown) }

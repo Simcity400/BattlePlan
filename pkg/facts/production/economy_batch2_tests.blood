@@ -710,6 +710,45 @@ test "main7: produced_models counts country zero rocket output except world sent
     }
 }
 
+/// The record of a design that was made out of this one, or of none at 0: of all its fields that one alone.
+priv fn b2_made_from(parent: u64) -> facts.kit.Made {
+    let bytes = std.bytes.Bytes.new()
+    let own: Option<u64> = .Some(parent)
+    bytes.push_byte(if parent == 0 { 0u8 } else { 1 })
+    if parent != 0 { record.rows.Value.put(own, mut bytes) catch { _ => assert false } }
+    .Bytes(bytes.into_vec())
+}
+/// Designs of two ships' types and of a gun, by their numbers: what each is made out of, and who it came from. `gone`: the places of those that are not there.
+priv fn b2_designs(hour: i32, parents: [u64], origins: [i64], gone: [u64]) -> facts.kit.Tables {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for at in 0..parents.len() {
+        let kind: i64 = if at == 3 { 3 } else if at < 2 { 1 } else { 2 }
+        rows.push((facts.kit.key(0, at + 100), [b2_num(kind), b2_num(kind + 10), b2_num(if at == 3 { 0 } else { game.values.native.equipment_type.SHIP_MASK.to_i64() }), b2_num(origins[at]), b2_made_from(parents[at])]))
+    }
+    let defs = facts.kit.made_table([ARCHETYPE, DESIGN_TOKEN, DESIGN_FLAGS, REWORK_ORIGIN, DESIGN_RECORD], .Complete, rows)
+    for at in gone { defs = facts.kit.without(move defs, at) }
+    let words = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 1), [facts.kit.text("one")]), (facts.kit.key(0, 2), [facts.kit.text("two")]), (facts.kit.key(0, 3), [facts.kit.text("gun")])])
+    facts.kit.standing(hour, REWORK_READS, [defs, words])
+}
+test "which designs can be reworked is the same out of those that were read before and the few that are others now" {
+    // A design is made out of the first, then another one of the gun's, one is of another origin, one goes, and all comes back.
+    let hours: [([u64], [i64], [u64], [u32]); 5] = [
+        ([0, 0, 0, 0], [0, 0, 0, 0], [], []), ([0, 100, 0, 0], [0, 0, 0, 0], [], [1]), ([0, 100, 0, 0], [0, 0, 7, 0], [0], [0, 2])
+        ([0, 100, 100, 0], [0, 0, 7, 0], [], [0, 2]), ([0, 0, 0, 0], [0, 0, 0, 0], [3], [1, 2, 3])
+    ]
+    let read: Vec<DesignRead> = []
+    let seen: Vec<Vec<Lineage>> = []
+    for at in 0..hours.len() {
+        let own = hours[at]
+        let tables = b2_designs(at.to_i32(), own.0, own.1, own.2)
+        read_designs(tables.at(facts.kit.VARIANT_DEFINITIONS), if at == 0 { .None } else { .Some(own.3.to_vec()) }, mut read)
+        let (kept, fresh) = (ReworkTargets.out_of(tables, read), ReworkTargets.at(tables))
+        assert kept.designs == fresh.designs && kept.has_unknown == fresh.has_unknown && !kept.designs.is_empty()
+        seen.push(kept.designs.clone())
+    }
+    for at in 1..seen.len() { assert seen[at] != seen[at - 1] }
+}
+
 priv fn named_at(hour: i32, token: u32, word: str) -> FoundTypeName { FoundTypeName { hour, token, word: std.bytes.of_str(word) } }
 test "a type that keeps its word over a cut of the run is not named again, and one that gets another is" {
     let parts: Vec<TypeNameSweep> = []

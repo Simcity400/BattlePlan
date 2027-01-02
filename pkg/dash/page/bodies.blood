@@ -170,6 +170,18 @@ fn Bodies.show_table(mut bodies: Bodies, move now: Option<widget.table.Model>, m
             .None => table.show_next(std.mem.replace(mut next, .None))
         }
     }
+    bodies.keep_undrawn()
+}
+/// A model that nobody shows any more, for the next one to take its rows over. The newest two.
+priv fn Bodies.keep_spare(mut bodies: Bodies, move model: widget.table.Model) {
+    if !model.lends_rows() { return }
+    if bodies.spare.len() == 2 { let _ = bodies.spare.try_remove(0) }
+    bodies.spare.push(model)
+}
+priv fn Bodies.keep_undrawn(mut bodies: Bodies) {
+    let gone: Vec<widget.table.Model> = []
+    for table in mut bodies.tables { gone = std.mem.replace(mut table.undrawn, []) }
+    for model in move gone { bodies.keep_spare(model) }
 }
 /// The hour that was read ahead has come: what was shown as the next one is what is shown now. Answers whether there was one.
 fn Bodies.step_on(mut bodies: Bodies) -> bool {
@@ -183,8 +195,10 @@ fn Bodies.step_on(mut bodies: Bodies) -> bool {
     for own in mut bodies.timelines { if std.mem.replace(mut own.given.next, .None) is .Some(next) { own.given.now = next; return true } }
     for own in mut bodies.matrices { if own.given.next.try_pop() is .Some(next) { own.given.now = next; return true } }
     for own in mut bodies.lanes { if own.given.next.try_pop() is .Some(next) { own.given.now = next; return true } }
-    for table in mut bodies.tables { if table.step_on() { return true } }
-    false
+    let is_on = false
+    for table in mut bodies.tables { is_on = table.step_on() }
+    if is_on { bodies.keep_undrawn() }
+    is_on
 }
 /// There is no next hour that shows something else.
 fn Bodies.drop_next(mut bodies: Bodies) {
@@ -427,8 +441,8 @@ fn Bodies.build(mut bodies: Bodies, given: widget.core.WidgetGiven, fades: draw.
 priv fn Bodies.draw_given(mut bodies: Bodies, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     for table in mut bodies.tables {
         let widget.table.Source { model, next, .. } = table.build(given, fades, cx, design)
-        if bodies.spare.len() < 2 && model.lends_rows() { bodies.spare.push(model) }
-        if bodies.spare.len() < 2 && next is .Some(more) && more.lends_rows() { bodies.spare.push(more) }
+        bodies.keep_spare(model)
+        if next is .Some(more) { bodies.keep_spare(more) }
         return
     }
     for own in mut bodies.bars {

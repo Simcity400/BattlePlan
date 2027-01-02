@@ -456,7 +456,7 @@ priv fn page_of(on: record.file.Recording, kept: record.hour.Kept, source: Found
     if !ask.sift.is_plain() {
         let all = source.every(runs, ask, at, std.mem.replace(mut before, .None))
         if facts.kit.wants_words(ask.sift, all.cells.columns) {
-            let names = name_with(on, kept, source.found, mut known, mut laid.tables, mut laid.desk, source.dataset, all.cells.answer, mut index, all.cells.places, brings)?
+            let names = name_with(on, kept, source.found, mut known, mut laid.tables, mut laid.desk, source.dataset, all.cells.answer, mut index, all.cells.places, brings, .None)?
             named = names.held
             all.cells.names = .Some(names)
         }
@@ -486,7 +486,7 @@ fn names_ahead(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
     let refused: Option<record.file.Refused> = .None
     while from < count {
         let until = std.num.min(from + NAMED_AHEAD, count)
-        let named = try name_with(on, kept, found, mut out.known, mut laid.tables, mut laid.desk, dataset, all.cells.answer, mut index, all.cells.places.view_of()[from..until], has_all())
+        let named = try name_with(on, kept, found, mut out.known, mut laid.tables, mut laid.desk, dataset, all.cells.answer, mut index, all.cells.places.view_of()[from..until], has_all(), .None)
         if named is .Err(why) { refused = .Some(why.clone()) }
         if refused is .Some(_) { break }
         from = until
@@ -520,7 +520,7 @@ priv fn page_of_moments(on: record.file.Recording, kept: record.hour.Kept, found
     let all = facts.kit.every_row(source, runs, at, ask.filter, decimals, Dataset.FeedMoments.sift_columns())
     let named = record.hour.Held.EVER
     if facts.kit.wants_words(ask.sift, all.cells.columns) {
-        let names = name_with(on, kept, found, mut known, mut laid.tables, mut laid.desk, .FeedMoments, all.cells.answer, mut index, all.cells.places, brings)?
+        let names = name_with(on, kept, found, mut known, mut laid.tables, mut laid.desk, .FeedMoments, all.cells.answer, mut index, all.cells.places, brings, .None)?
         named = names.held
         all.cells.names = .Some(names)
     }
@@ -557,7 +557,7 @@ priv fn GivenPage.in_sight(given: GivenPage, rows: [u32]) -> (Vec<u32>, Vec<u32>
 }
 
 /// The names of some rows of a page, counted as in its answer.
-pub fn page_names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { names_of_page(on, kept, found, mut out, place, rows, true)? }
+pub fn page_names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32], lent: Option<view Answers> = .None) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { names_of_page(on, kept, found, mut out, place, rows, true, lent)? }
 /// Names whatever is new on these pages and is said there, and reads the worlds of the hours that a text is told from. For whoever has several pictures made side by side behind it: none of them reads a world, so one with a text that waited would be made twice.
 /// Answers those for which a file of the game is lacking.
 pub fn name_pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, places: [u64]) -> Vec<u64> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
@@ -575,14 +575,14 @@ pub fn name_pages(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
         if given.ask.is_unnamed || given.is_told && out.searches.makes_logs && !out.searches.is_played { continue }
         let rows: Vec<u32> = if given.dataset is .FeedMoments { facts.politics.feed_rows_told(given.page, []) } else { [row.to_u32() for row in 0..given.page.answer.keys.len()] }
         let fresh = given.book.unnamed(given.page.answer, rows, given.page.answer.at)
-        if !fresh.is_empty() { let _ = names_of_page(on, kept, found, mut out, place, fresh, true)? }
+        if !fresh.is_empty() { let _ = names_of_page(on, kept, found, mut out, place, fresh, true, .None)? }
         if !was_short && facts.kit.Content.lacks_files() { short.push(place) }
     }
     short
 }
 /// Puts them into the page's book as far as they are told already. A text that waits for the world of its hour waits on.
-fn name_what_is_told(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { let _ = names_of_page(on, kept, found, mut out, place, rows, false)? }
-priv fn names_of_page(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32], is_bringing: bool) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+fn name_what_is_told(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { let _ = names_of_page(on, kept, found, mut out, place, rows, false, .None)? }
+priv fn names_of_page(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32], is_bringing: bool, lent: Option<view Answers>) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let brings = is_bringing && !out.is_apart
     let at = out.pages[place].page.answer.at
     let dataset = out.pages[place].dataset
@@ -590,6 +590,9 @@ priv fn names_of_page(on: record.file.Recording, kept: record.hour.Kept, found: 
     let book = std.mem.replace(mut out.pages[place].book, facts.kit.NameBook.new())
     let aside = std.mem.replace(mut out.pages[place].aside, .None)
     let is_aside = aside is .Some(_)
+    let known = out.known.place(dataset)
+    let look = if is_aside { Option<Look>.None } else { look_at_lent(lent, 0, at, out.known.of[known].names, out.known.of[known].desk) }
+    if look is .None && !is_aside { out.borrow_hour(lent, 0) }
     let laid = if is_aside { move aside ?? Laid.nothing() } else { out.lend_first() }
     let newest: Option<view NewestLog> = if out.pages[place].by_newest { newest_of(found, dataset, out.pages[place].line) } else { .None }
     let focus: Option<Focus> = if out.pages[place].of_part.is_some() { PageQuestion { dataset, ask: out.pages[place].ask.clone() }.focus() } else { .None }
@@ -603,14 +606,14 @@ priv fn names_of_page(on: record.file.Recording, kept: record.hour.Kept, found: 
     let fresh = book.unnamed(answer, unseen, at)
     if !fresh.is_empty() {
         let has_waited = facts.kit.Content.awaits_worlds()
-        let below = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, fresh, false)
+        let below = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, fresh, false, look)
         if below is .Ok(_) { book.put_off(answer, fresh, at.hour) }
         // Others name rows at the same time, and what they wait for stays.
         if !out.is_apart && !has_waited { facts.kit.Content.forget_worlds() }
     }
-    let names = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, seen, brings)
+    let names = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, seen, brings, look)
     if out.is_apart && names is .Ok(told) && told.await_worlds() { out.lacks_worlds = true }
-    if !unseen.is_empty() && names is .Ok(_) { names = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, false) }
+    if !unseen.is_empty() && names is .Ok(_) { names = try name_with(on, kept, source, mut out.known, mut laid.tables, mut laid.desk, dataset, answer, mut book, rows, false, look) }
     if out.lacks_worlds { book.forget_awaited() }
     out.put_back(place, is_aside, move laid)
     out.pages[place].page.answer = move answer
