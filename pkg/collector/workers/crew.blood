@@ -114,10 +114,10 @@ pub struct CrewReport {
 }
 
 /// How many threads the readers' crew has, from the processors that this process may use and from the cores, if Windows tells them. With
-/// the thread that asks there is one for each core, and two processors stay free. The numbers are Rust's (`worker_count_for_topology`), without its
-/// 15 as the highest.
+/// the thread that asks there is one for each core, and two processors stay free: one for the game, one for the thread that reads. Where there are no more than these two nobody helps. One who did was woken into the jobs
+/// while the game stood, took one, and wasn't let on: 2 ms an hour of June 1942 for 2 of 190 jobs.
 pub fn reader_threads(processors: u32, cores: Option<u32>) -> u32 {
-    let allowed = std.num.max(processors.saturating_sub(2), 1)
+    let allowed = processors.saturating_sub(2)
     if cores is .Some(known) { std.num.min(allowed, std.num.max(known.saturating_sub(1), 4)) } else { allowed }
 }
 /// How many of them work beside the game, which keeps a core for itself.
